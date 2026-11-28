@@ -35,7 +35,7 @@ _"Ever since the first MVP was shipped, Code-Automata™ has started modifying i
 
 ## Install
 
-| Platform | Download from the [latest release](https://github.com/danted4/Code-Automata/releases/latest) | Notes |
+| Platform&nbsp;/&nbsp;system | Download from the [latest release](https://github.com/danted4/Code-Automata/releases/latest) | Notes |
 | --- | --- | --- |
 | <img src="docs/images/os-windows.svg" alt="Windows" width="22" height="22" align="absmiddle">&nbsp;**[Windows](#windows)** | `Code-Automata-<version>-windows-x64-setup.exe` | Windows 10 or 11, x64; installs for your user, no admin |
 | <img src="docs/images/os-macos.svg" alt="macOS" width="22" height="22" align="absmiddle">&nbsp;**[macOS](#macos)** | `Code-Automata-<version>-macos-universal.dmg` | macOS 11 or newer, Apple silicon and Intel |
