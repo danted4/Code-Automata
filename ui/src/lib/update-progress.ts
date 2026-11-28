@@ -2,7 +2,7 @@
  * What the update panel shows while an accepted update downloads and installs (desktop app only).
  */
 
-import type { UpdateEvent } from '@/lib/native';
+import type { UpdateEvent, UpdateMessage } from '@/lib/native';
 import { formatBytes } from '@/lib/worktree-view';
 
 export type UpdateProgressView = {
@@ -55,4 +55,13 @@ export function updateProgressView(event: UpdateEvent | null): UpdateProgressVie
 /** Whether the app is looking for a new version right now (at launch, or from Settings). */
 export function isCheckingForUpdates(event: UpdateEvent | null): boolean {
   return event?.phase === 'checking';
+}
+
+/**
+ * Whether a message from the app should replace the one shown (numbered `currentSeq`, 0 for none
+ * yet). An older one never does, so a reloaded page cannot step back from "Installing" to
+ * "Downloading"; an equal number is the same event replayed, which is harmless.
+ */
+export function isNewerUpdate(currentSeq: number, incoming: UpdateMessage): boolean {
+  return incoming.seq >= currentSeq;
 }

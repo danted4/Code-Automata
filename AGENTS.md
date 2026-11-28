@@ -58,7 +58,7 @@ yarn typecheck
 yarn test           # Vitest
 yarn build          # typecheck + vite build into ui/dist
 yarn format         # Prettier
-yarn e2e            # after `cargo build` and `yarn build`: fourteen agent-browser scenarios
+yarn e2e            # after `cargo build` and `yarn build`: fifteen agent-browser scenarios
 yarn demo           # the README's video and screenshots, into ui/e2e/artifacts/demo/
 ```
 
@@ -85,7 +85,7 @@ CI: `.github/workflows/rust.yml` (macOS, Ubuntu, Windows) and `ui.yml` fail on a
 ## Testing
 
 - Rust: unit tests beside the code; acceptance tests in `crates/core/tests/` run the whole engine on the mock agent. Live tests (`#[ignore]`) make real model calls.
-- UI: Vitest, colocated in `ui/src/**/__tests__`.
+- UI: Vitest, colocated beside the code (`*.test.ts`) or in `ui/src/**/__tests__`. The default environment is node; component tests (`*.test.tsx`) start with `// @vitest-environment jsdom` and use testing-library (no jest-dom: plain `expect` on the DOM).
 - End-to-end: `ui/e2e/app.e2e.mjs` (Node's test runner) drives Chrome with agent-browser against the built UI, a real `ca-server` and the mock agent; one server and throwaway repository per scenario. Not Playwright. CI: `.github/workflows/e2e.yml`.
 
 ## Style

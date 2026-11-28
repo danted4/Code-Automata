@@ -239,13 +239,11 @@ pub fn validate_servers(servers: &McpServers) -> Result<(), String> {
 /// Whether a server may set `var`: an identifier, and none that would change how the agent itself
 /// runs.
 pub fn check_env_var(var: &str) -> Result<(), String> {
-    let identifier = var
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !identifier {
-        return Err(format!("{var:?} is not a variable name"));
+    if !is_identifier(var) {
+        return Err(format!(
+            "{} is not a variable name (letters, digits and _ only)",
+            shown_var(var)
+        ));
     }
     let upper = var.to_ascii_uppercase();
     if RESERVED_ENV.contains(&upper.as_str())
@@ -258,19 +256,79 @@ pub fn check_env_var(var: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_identifier(s: &str) -> bool {
+    s.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A variable's name as it may be shown: a key that is not a name may hold a value typed into the
+/// wrong field ("API_TOKEN=sk-…"), so only a name before `=` or a space is kept, and nothing else.
+fn shown_var(var: &str) -> String {
+    if is_identifier(var) {
+        return var.to_string();
+    }
+    let head = var
+        .split(|c: char| c == '=' || c.is_whitespace())
+        .next()
+        .unwrap_or("");
+    if is_identifier(head) {
+        format!("{head}…")
+    } else {
+        "a variable whose name is not valid".to_string()
+    }
+}
+
+/// The server set later in the first variable two servers set to different values (the order
+/// `validate_servers` checks them in).
+fn later_clashing_server(servers: &McpServers) -> Option<String> {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for (name, server) in servers {
+        if let McpServer::Stdio { env, .. } = server {
+            for (var, value) in env {
+                match seen.get(var.as_str()) {
+                    Some(v) if *v != value.as_str() => return Some(name.clone()),
+                    Some(_) => {}
+                    None => {
+                        seen.insert(var, value);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A saved MCP server, or one of its variables, that today's rules refuse and that was left out
+/// when the settings were read. The reason names servers and variables, never a value.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDropped {
+    pub server: String,
+    /// The variable left out; `None` when the whole server was.
+    pub variable: Option<String>,
+    pub reason: String,
+}
+
 /// Make saved servers usable under today's rules, which may be stricter than when they were saved
 /// (a project must still open): variables now refused are dropped, then any server still refused.
-/// Returns what was dropped, for a warning.
-pub fn drop_unusable(servers: &mut McpServers) -> Vec<String> {
+/// Returns what was dropped, for the user.
+pub fn drop_unusable(servers: &mut McpServers) -> Vec<McpDropped> {
     let mut dropped = Vec::new();
     for (name, server) in servers.iter_mut() {
         if let McpServer::Stdio { env, .. } = server {
-            env.retain(|var, _| {
-                let ok = check_env_var(var).is_ok();
-                if !ok {
-                    dropped.push(format!("{name}: variable {var}"));
+            env.retain(|var, _| match check_env_var(var) {
+                Ok(()) => true,
+                Err(why) => {
+                    dropped.push(McpDropped {
+                        server: name.clone(),
+                        variable: Some(shown_var(var)),
+                        reason: why,
+                    });
+                    false
                 }
-                ok
             });
         }
     }
@@ -287,16 +345,36 @@ pub fn drop_unusable(servers: &mut McpServers) -> Vec<String> {
         .collect();
     for (name, why) in refused {
         servers.remove(&name);
-        dropped.push(format!("server {name} ({why})"));
+        dropped.push(McpDropped {
+            server: name,
+            variable: None,
+            reason: why,
+        });
     }
     while let Err(why) = validate_servers(servers) {
-        let Some(last) = servers.keys().next_back().cloned() else {
+        // Only a clash is left (each server passed alone): the later server in it goes.
+        let Some(later) =
+            later_clashing_server(servers).or_else(|| servers.keys().next_back().cloned())
+        else {
             break;
         };
-        servers.remove(&last);
-        dropped.push(format!("server {last} ({why})"));
+        servers.remove(&later);
+        dropped.push(McpDropped {
+            server: later,
+            variable: None,
+            reason: why,
+        });
     }
     dropped
+}
+
+impl std::fmt::Display for McpDropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.variable {
+            Some(var) => write!(f, "{}: variable {var} ({})", self.server, self.reason),
+            None => write!(f, "server {} ({})", self.server, self.reason),
+        }
+    }
 }
 
 /// A server name must be a plain identifier: it becomes a JSON key and a TOML key.
@@ -624,5 +702,120 @@ mod tests {
         ]);
         let err = validate_servers(&clash).unwrap_err();
         assert!(err.contains("different values"), "{err}");
+    }
+
+    #[test]
+    fn what_is_dropped_is_reported_without_values() {
+        let stdio = |command: &str, env: &[(&str, &str)]| McpServer::Stdio {
+            command: command.into(),
+            args: vec![],
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let mut servers = McpServers::from([
+            (
+                "git".to_string(),
+                stdio(
+                    "git-mcp",
+                    &[("SSH_AUTH_SOCK", "/secret-sock"), ("TOKEN", "tok-a")],
+                ),
+            ),
+            ("bad.name".to_string(), stdio("x", &[])),
+            ("empty".to_string(), stdio("  ", &[])),
+            ("other".to_string(), stdio("o", &[("TOKEN", "tok-b")])),
+        ]);
+        let dropped = drop_unusable(&mut servers);
+        let shape: Vec<(&str, Option<&str>)> = dropped
+            .iter()
+            .map(|d| (d.server.as_str(), d.variable.as_deref()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("git", Some("SSH_AUTH_SOCK")),
+                ("bad.name", None),
+                ("empty", None),
+                ("other", None),
+            ]
+        );
+        assert!(dropped[0].reason.contains("SSH_AUTH_SOCK"), "{dropped:?}");
+        assert!(dropped[1].reason.contains("bad.name"), "{dropped:?}");
+        assert!(dropped[2].reason.contains("needs a command"), "{dropped:?}");
+        assert!(
+            dropped[3].reason.contains("different values") && dropped[3].reason.contains("TOKEN"),
+            "{dropped:?}"
+        );
+        for d in &dropped {
+            assert!(!d.reason.is_empty());
+            for value in ["/secret-sock", "tok-a", "tok-b"] {
+                assert!(!d.reason.contains(value), "{d:?} holds {value}");
+                assert!(!d.to_string().contains(value), "{d} holds {value}");
+            }
+        }
+        // What is left is usable: git without the refused variable.
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["git"]);
+        assert!(validate_servers(&servers).is_ok());
+        assert!(drop_unusable(&mut servers).is_empty());
+    }
+
+    #[test]
+    fn a_clash_drops_the_later_server_in_it_not_the_last_one() {
+        let stdio = |env: &[(&str, &str)]| McpServer::Stdio {
+            command: "x".into(),
+            args: vec![],
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let mut servers = McpServers::from([
+            ("a".to_string(), stdio(&[("TOKEN", "1")])),
+            ("b".to_string(), stdio(&[("TOKEN", "2")])),
+            ("zeta".to_string(), stdio(&[])),
+        ]);
+        let dropped = drop_unusable(&mut servers);
+        assert_eq!(
+            dropped
+                .iter()
+                .map(|d| d.server.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["a", "zeta"]);
+    }
+
+    #[test]
+    fn a_key_that_is_not_a_name_is_never_shown_whole() {
+        let mut servers = McpServers::from([(
+            "git".to_string(),
+            McpServer::Stdio {
+                command: "git-mcp".into(),
+                args: vec![],
+                env: BTreeMap::from([
+                    ("API_TOKEN=sk-live-123".to_string(), String::new()),
+                    ("sk-live-456".to_string(), String::new()),
+                ]),
+            },
+        )]);
+        let dropped = drop_unusable(&mut servers);
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        for d in &dropped {
+            for secret in ["sk-live-123", "sk-live-456"] {
+                let shown = format!("{d} {:?}", d.variable);
+                assert!(!shown.contains(secret), "{shown}");
+            }
+        }
+        assert_eq!(dropped[0].variable.as_deref(), Some("API_TOKEN…"));
+        assert_eq!(
+            dropped[1].variable.as_deref(),
+            Some("a variable whose name is not valid")
+        );
+        assert!(
+            check_env_var("API_TOKEN=sk-live-123")
+                .unwrap_err()
+                .starts_with("API_TOKEN… is not a variable name")
+        );
     }
 }

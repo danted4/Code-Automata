@@ -4,7 +4,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import {
@@ -467,4 +467,85 @@ test('14. what an agent learns lands in the project memory, which can be edited'
     () => readFileSync(file, 'utf8'),
     (t) => t === '- by hand: Use pnpm'
   );
+
+  // An agent adds to the file while the user edits it: the save is refused and the text is kept.
+  const agentLine = (text) => {
+    const now = readFileSync(file, 'utf8');
+    appendFileSync(file, `${now.endsWith('\n') ? '' : '\n'}- 2026-11-28 · task-x: ${text}\n`);
+  };
+  const editor = () =>
+    js(`document.querySelector('[data-testid="settings-memory-text"]')?.value ?? ''`);
+  const added = () =>
+    js(`document.querySelector('[data-testid="settings-memory-added"]')?.innerText ?? ''`);
+  fill('settings-memory-text', '- mine: keep me');
+  agentLine('Agent line');
+  const changed = readFileSync(file, 'utf8');
+  click('settings-memory-save');
+  await until('the conflict notice', () => exists('settings-memory-conflict'));
+  assert.equal(editor(), '- mine: keep me');
+  assert.match(added(), /Agent line/);
+  assert.equal(readFileSync(file, 'utf8'), changed);
+
+  // It changes again before "Save mine over it": refused again, and the notice lists both.
+  agentLine('Second line');
+  click('settings-memory-overwrite');
+  await until('the refreshed notice', added, (t) => t.includes('Second line'));
+  assert.match(added(), /Agent line/);
+  assert.ok(exists('settings-memory-conflict'));
+  assert.equal(editor(), '- mine: keep me');
+
+  click('settings-memory-overwrite');
+  await until(
+    'memory.md',
+    () => readFileSync(file, 'utf8'),
+    (t) => t.trimEnd() === '- mine: keep me'
+  );
+  await until('the notice to go', () => !exists('settings-memory-conflict'));
+  assert.equal(editor(), '- mine: keep me');
+});
+
+test('15. MCP settings no longer allowed are reported', async () => {
+  const repo = makeRepo({
+    mcpServers: {
+      git: {
+        type: 'stdio',
+        command: 'git-mcp',
+        env: { SSH_AUTH_SOCK: '/secret-sock', TOKEN: 't' },
+      },
+      'bad.name': { type: 'stdio', command: 'x' },
+    },
+  });
+  server = await startServer(rules(1));
+  await openProject(repo.path);
+  await until(
+    'the MCP toast',
+    () =>
+      js(
+        `Array.from(document.querySelectorAll('[data-sonner-toast]')).map((t) => t.innerText).join('\\n')`
+      ),
+    (t) => /MCP settings are no longer allowed/.test(t)
+  );
+
+  ab('open', `${BASE}/settings`);
+  await until('the dropped notice', () => exists('settings-mcp-dropped'));
+  const notice = js(`document.querySelector('[data-testid="settings-mcp-dropped"]').innerText`);
+  for (const name of ['git', 'SSH_AUTH_SOCK', 'bad.name']) assert.ok(notice.includes(name), notice);
+  assert.ok(!notice.includes('/secret-sock'), notice);
+  assert.ok(!js(`document.body.innerText.includes('/secret-sock')`));
+
+  // Saving, even with nothing edited, removes them from the file and clears the notice.
+  click('settings-save');
+  await until('the notice to go', () => !exists('settings-mcp-dropped'));
+  const file = path.join(repo.path, '.code-automata', 'settings.json');
+  const saved = await until(
+    'settings.json',
+    () => readFileSync(file, 'utf8'),
+    (t) => !t.includes('SSH_AUTH_SOCK') && !t.includes('bad.name')
+  );
+  assert.equal(JSON.parse(saved).mcpServers?.git?.env?.TOKEN, 't');
+
+  ab('open', `${BASE}/settings`);
+  await until('the settings', () => exists('settings-save'));
+  await until('the MCP section', () => js(`document.body.innerText.includes('MCP servers')`));
+  assert.ok(!exists('settings-mcp-dropped'));
 });

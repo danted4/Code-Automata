@@ -5,7 +5,7 @@
  */
 
 import { useState } from 'react';
-import { Download, Loader2, Plus, X } from 'lucide-react';
+import { AlertTriangle, Download, Loader2, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,7 +13,8 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { api, errorMessage } from '@/lib/api';
 import type { McpCandidate } from '@/lib/api/types/McpCandidate';
-import { EMPTY_MCP_ROW, type McpRow, mcpRow } from '@/lib/settings-form';
+import type { McpDropped } from '@/lib/api/types/McpDropped';
+import { EMPTY_MCP_ROW, type McpRow, mcpDroppedLines, mcpRow } from '@/lib/settings-form';
 
 const muted = { color: 'var(--color-text-muted)' };
 const errorStyle = { color: 'var(--color-destructive)' };
@@ -22,10 +23,13 @@ const selectClass = 'h-9 rounded-md border bg-transparent px-2 text-sm';
 export function McpServers({
   rows,
   errors,
+  dropped,
   onChange,
 }: {
   rows: McpRow[];
   errors?: Record<number, string>;
+  /** What was left out when the settings were read (names and reasons only, never a value). */
+  dropped: McpDropped[];
   onChange: (rows: McpRow[]) => void;
 }) {
   const [candidates, setCandidates] = useState<McpCandidate[] | null>(null);
@@ -48,6 +52,21 @@ export function McpServers({
 
   return (
     <div className="space-y-3" data-testid="settings-mcp">
+      {dropped.length > 0 && (
+        <div
+          className="space-y-1 rounded-md border p-3 text-sm"
+          style={{ borderColor: 'var(--color-warning)', color: 'var(--color-warning)' }}
+          data-testid="settings-mcp-dropped"
+        >
+          {mcpDroppedLines(dropped).map((line, i) => (
+            <p key={i} className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="break-words">{line}</span>
+            </p>
+          ))}
+          <p>They are still in the settings file; saving the settings removes them.</p>
+        </div>
+      )}
       {rows.length === 0 && (
         <p className="text-sm" style={muted}>
           None: agents get no MCP servers, not even your own.

@@ -19,6 +19,7 @@ async fn response(engine: &Engine) -> Json<SettingsResponse> {
             subtasks: DEFAULT_SUBTASKS_TEMPLATE.to_string(),
         },
         repo_checks: engine.repo_checks().await,
+        mcp_dropped: engine.mcp_dropped(),
     })
 }
 

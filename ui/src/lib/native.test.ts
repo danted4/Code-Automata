@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { native, tauriNative, updateCheckMessage, type UpdateEvent } from './native';
+import { native, tauriNative, updateCheckMessage, type UpdateMessage } from './native';
 
 function fakeInvoke(answers: Record<string, unknown>) {
   const calls: Array<[string, Record<string, unknown> | undefined]> = [];
@@ -69,11 +69,11 @@ describe('native', () => {
       deliver = onMessage as (m: unknown) => void;
       return 'the-channel';
     };
-    const seen: UpdateEvent[] = [];
-    await tauriNative(call, channel).watchUpdates((e) => seen.push(e));
+    const seen: UpdateMessage[] = [];
+    await tauriNative(call, channel).watchUpdates((m) => seen.push(m));
     expect(calls).toEqual([['watch_updates', { onEvent: 'the-channel' }]]);
-    deliver!({ phase: 'installing', version: '3.1.1' });
-    expect(seen).toEqual([{ phase: 'installing', version: '3.1.1' }]);
+    deliver!({ seq: 3, event: { phase: 'installing', version: '3.1.1' } });
+    expect(seen).toEqual([{ seq: 3, event: { phase: 'installing', version: '3.1.1' } }]);
   });
 
   it('turns a refused open into a failed result instead of a rejection', async () => {

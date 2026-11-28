@@ -18,7 +18,9 @@
 //!
 //! After "Install and restart" the page shows the download's progress, then that it is installing
 //! (`UpdateEvent`, sent through the channel the page gives `watch_updates`). The download is about
-//! 15 MB; without it the app looked stuck until the restart.
+//! 15 MB; without it the app looked stuck until the restart. Each event goes out numbered
+//! (`UpdateMessage`) and is sent while the watch's lock is held, so a reloaded page gets the last
+//! event before any newer one and can ignore anything older than what it shows.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -86,15 +88,26 @@ pub enum UpdateEvent {
     Cancelled { version: String },
 }
 
-/// The page's channel for `UpdateEvent`s (the latest `watch_updates` call: a reload sends a new
-/// one) and the last event, which a new channel is sent first.
+/// An `UpdateEvent` as the page gets it: numbered from 1 in the order the app recorded them, so
+/// the page can ignore one older than what it shows.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UpdateMessage {
+    pub seq: u64,
+    pub event: UpdateEvent,
+}
+
+/// The page's channel for `UpdateMessage`s (the latest `watch_updates` call: a reload sends a new
+/// one) and the last message, which a new channel is sent first. Every send happens with the lock
+/// held, so a channel gets its messages in order: the replay before anything newer.
+/// `Channel::send` is synchronous and never re-enters this lock.
 #[derive(Default)]
-pub struct UpdateWatch(Mutex<Watch<Channel<UpdateEvent>>>);
+pub struct UpdateWatch(Shared<Channel<UpdateMessage>>);
 
 #[derive(Debug)]
 struct Watch<C> {
     channel: Option<C>,
-    last: Option<UpdateEvent>,
+    last: Option<UpdateMessage>,
+    seq: u64,
 }
 
 impl<C> Default for Watch<C> {
@@ -102,48 +115,73 @@ impl<C> Default for Watch<C> {
         Self {
             channel: None,
             last: None,
+            seq: 0,
         }
     }
 }
 
-impl<C: Clone> Watch<C> {
-    /// A new channel replaces the old one; returns the event to send it first, if any.
-    fn watch(&mut self, channel: C) -> Option<UpdateEvent> {
+impl<C> Watch<C> {
+    /// Send the last message (if any) to a new channel, which then replaces the old one.
+    fn watch(&mut self, channel: C, send: impl FnOnce(&C, &UpdateMessage)) {
+        if let Some(last) = &self.last {
+            send(&channel, last);
+        }
         self.channel = Some(channel);
-        self.last.clone()
     }
 
-    /// Remember the event; returns the channel to send it to, if the page gave one.
-    fn record(&mut self, event: &UpdateEvent) -> Option<C> {
-        self.last = Some(event.clone());
-        self.channel.clone()
+    /// Number the event, send it to the page's channel (if any) and remember it.
+    fn record(&mut self, event: UpdateEvent, send: impl FnOnce(&C, &UpdateMessage)) {
+        self.seq += 1;
+        let message = UpdateMessage {
+            seq: self.seq,
+            event,
+        };
+        if let Some(channel) = &self.channel {
+            send(channel, &message);
+        }
+        self.last = Some(message);
     }
 }
 
-/// The page asks to be told about update progress.
-#[tauri::command]
-pub fn watch_updates(app: AppHandle, on_event: Channel<UpdateEvent>) {
-    let replay = match app.state::<UpdateWatch>().0.lock() {
-        Ok(mut watch) => watch.watch(on_event.clone()),
-        Err(_) => None,
-    };
-    if let Some(event) = replay {
-        send(&on_event, event);
+/// A `Watch` behind a lock that is held while sending.
+#[derive(Debug)]
+struct Shared<C>(Mutex<Watch<C>>);
+
+impl<C> Default for Shared<C> {
+    fn default() -> Self {
+        Self(Mutex::new(Watch::default()))
     }
+}
+
+impl<C> Shared<C> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Watch<C>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn watch(&self, channel: C, send: impl FnOnce(&C, &UpdateMessage)) {
+        self.lock().watch(channel, send);
+    }
+
+    fn notify(&self, event: UpdateEvent, send: impl FnOnce(&C, &UpdateMessage)) {
+        self.lock().record(event, send);
+    }
+}
+
+/// The page asks to be told about update progress. Async, so it runs off the main thread: it may
+/// wait for the lock while another thread sends under it.
+#[tauri::command]
+pub async fn watch_updates(app: AppHandle, on_event: Channel<UpdateMessage>) {
+    app.state::<UpdateWatch>().0.watch(on_event, send);
 }
 
 fn notify(app: &AppHandle, event: UpdateEvent) {
-    let channel = match app.state::<UpdateWatch>().0.lock() {
-        Ok(mut watch) => watch.record(&event),
-        Err(_) => None,
-    };
-    if let Some(channel) = channel {
-        send(&channel, event);
-    }
+    app.state::<UpdateWatch>().0.notify(event, send);
 }
 
-fn send(channel: &Channel<UpdateEvent>, event: UpdateEvent) {
-    if let Err(e) = channel.send(event) {
+fn send(channel: &Channel<UpdateMessage>, message: &UpdateMessage) {
+    if let Err(e) = channel.send(message.clone()) {
         log::warn!("could not show the update's progress: {e}");
     }
 }
@@ -597,6 +635,7 @@ fn remember_failed(app: &AppHandle, version: &str) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn progress_is_sent_first_then_at_most_every_interval_and_at_the_end() {
@@ -629,22 +668,89 @@ mod tests {
     }
 
     #[test]
-    fn a_new_channel_gets_the_last_event_first() {
+    fn a_new_channel_gets_the_last_message_first_and_numbers_go_up() {
         let mut watch = Watch::<&str>::default();
+        let mut sent: Vec<(&str, UpdateMessage)> = Vec::new();
         let downloading = UpdateEvent::Downloading {
             version: "3.1.1".into(),
             downloaded: 5,
             total: Some(10),
             attempt: 1,
         };
-        assert_eq!(watch.record(&downloading), None, "no page yet");
-        assert_eq!(watch.watch("page"), Some(downloading));
+        watch.record(downloading.clone(), |c, m| sent.push((c, m.clone())));
+        assert!(sent.is_empty(), "no page yet");
+        watch.watch("page", |c, m| sent.push((c, m.clone())));
         let installing = UpdateEvent::Installing {
             version: "3.1.1".into(),
         };
-        assert_eq!(watch.record(&installing), Some("page"));
-        assert_eq!(watch.watch("reloaded page"), Some(installing));
-        assert_eq!(Watch::<&str>::default().watch("page"), None);
+        watch.record(installing.clone(), |c, m| sent.push((c, m.clone())));
+        watch.watch("reloaded page", |c, m| sent.push((c, m.clone())));
+        let msg = |seq, event| UpdateMessage { seq, event };
+        assert_eq!(
+            sent,
+            vec![
+                ("page", msg(1, downloading)),
+                ("page", msg(2, installing.clone())),
+                ("reloaded page", msg(2, installing)),
+            ]
+        );
+        let mut nothing = true;
+        Watch::<&str>::default().watch("page", |_, _| nothing = false);
+        assert!(nothing, "nothing to replay");
+    }
+
+    #[test]
+    fn every_channel_gets_its_messages_in_order_while_pages_come_and_go() {
+        type Received = Arc<Mutex<Vec<u64>>>;
+        let push = |c: &Received, m: &UpdateMessage| c.lock().unwrap().push(m.seq);
+        // The race is narrow, so it is run several times; the old send-after-unlock shape failed
+        // within a few rounds.
+        for _round in 0..20 {
+            let shared = Arc::new(Shared::<Received>::default());
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let recorder = {
+                let (shared, start) = (Arc::clone(&shared), Arc::clone(&start));
+                std::thread::spawn(move || {
+                    start.wait();
+                    for i in 0..2_000u64 {
+                        shared.notify(
+                            UpdateEvent::Downloading {
+                                version: "3.1.1".into(),
+                                downloaded: i,
+                                total: None,
+                                attempt: 1,
+                            },
+                            push,
+                        );
+                    }
+                })
+            };
+            let mut channels: Vec<Received> = Vec::new();
+            start.wait();
+            // Bounded, so a slow recorder cannot make the test hold channels without end.
+            while !recorder.is_finished() && channels.len() < 10_000 {
+                let channel = Received::default();
+                shared.watch(Arc::clone(&channel), push);
+                channels.push(channel);
+            }
+            recorder.join().unwrap();
+            let channel = Received::default();
+            shared.watch(Arc::clone(&channel), push);
+            channels.push(channel);
+            for channel in &channels {
+                let seqs = channel.lock().unwrap();
+                assert!(
+                    seqs.windows(2).all(|w| w[0] < w[1]),
+                    "out of order: {seqs:?}"
+                );
+            }
+            let last = channels.last().unwrap().lock().unwrap().clone();
+            assert_eq!(
+                last,
+                vec![2_000],
+                "a page opened afterwards gets the last message"
+            );
+        }
     }
 
     #[test]
@@ -825,6 +931,16 @@ mod tests {
                 version: "3.1.1".into()
             }),
             serde_json::json!({"phase": "cancelled", "version": "3.1.1"})
+        );
+        assert_eq!(
+            serde_json::to_value(UpdateMessage {
+                seq: 3,
+                event: UpdateEvent::Installing {
+                    version: "3.1.1".into()
+                }
+            })
+            .unwrap(),
+            serde_json::json!({"seq": 3, "event": {"phase": "installing", "version": "3.1.1"}})
         );
     }
 }

@@ -2,18 +2,22 @@
  * Desktop app only: after "Install and restart", a panel over the app with the download's
  * progress, then that it is installing. It cannot be closed; the app restarts when it is done,
  * and a failure is explained in the app's own dialog (the panel then goes away). While it shows,
- * the app under it is inert, so neither the mouse nor the keyboard reaches it.
+ * every other child of `body` is inert (`blockBehind`): the app, and also any dialog, menu or toast
+ * portalled there, open before or opened meanwhile, so neither the mouse nor the keyboard reaches
+ * them.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Download } from 'lucide-react';
+import { blockBehind } from '@/lib/block-behind';
 import { native } from '@/lib/native';
 import { updateProgressView } from '@/lib/update-progress';
 import { useUpdateStore } from '@/store/update-store';
 
 export function UpdateProgress() {
   const event = useUpdateStore((s) => s.event);
+  const panel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     native?.watchUpdates(useUpdateStore.getState().set).catch((e: unknown) => {
@@ -25,20 +29,18 @@ export function UpdateProgress() {
   const view = updateProgressView(event);
   const showing = view !== null;
 
-  useEffect(() => {
-    const root = document.getElementById('root');
-    if (!root || !showing) return;
-    root.inert = true;
-    return () => {
-      root.inert = false;
-    };
+  useLayoutEffect(() => {
+    if (!showing || !panel.current) return;
+    return blockBehind(panel.current);
   }, [showing]);
 
   if (!view) return null;
-  // Outside #root, which is inert meanwhile.
+  // A direct child of body, the one blockBehind leaves reachable.
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60"
+      ref={panel}
+      tabIndex={-1}
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 outline-none"
       data-testid="update-progress"
     >
       <div

@@ -24,6 +24,7 @@ import { api, errorMessage } from '@/lib/api';
 import type { SettingsResponse } from '@/lib/api/types/SettingsResponse';
 import {
   fromForm,
+  MCP_DROPPED_TOAST,
   isFormDirty,
   toForm,
   validateForm,
@@ -206,6 +207,8 @@ export default function SettingsPage() {
   const errors = validateForm(form);
   const shown = showErrors ? errors : {};
   const dirty = isFormDirty(form, settings, promptDefaults);
+  // Saving also rewrites the file without what was left out, so it is allowed with an unchanged form.
+  const canSave = dirty || loaded.mcpDropped.length > 0;
   const update = (patch: Partial<SettingsForm>) => setForm({ ...form, ...patch });
 
   const save = async () => {
@@ -223,6 +226,8 @@ export default function SettingsPage() {
       setShowErrors(false);
       useSyncStore.getState().setSettings(response.settings);
       toast.success('Settings saved');
+      // The save removed what the toast was about.
+      toast.dismiss(MCP_DROPPED_TOAST);
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
@@ -273,7 +278,7 @@ export default function SettingsPage() {
           <Button
             size="sm"
             onClick={save}
-            disabled={!dirty || saving}
+            disabled={!canSave || saving}
             data-testid="settings-save"
             style={{ background: 'var(--color-primary)', color: 'var(--color-primary-text)' }}
           >
@@ -492,7 +497,12 @@ export default function SettingsPage() {
               change things outside the task's worktree, which no discard undoes. Cursor and Amp use
               their own settings.
             </p>
-            <McpServers rows={form.mcp} errors={shown.mcp} onChange={(mcp) => update({ mcp })} />
+            <McpServers
+              rows={form.mcp}
+              errors={shown.mcp}
+              dropped={loaded.mcpDropped}
+              onChange={(mcp) => update({ mcp })}
+            />
           </Section>
 
           <Section title="Project memory">

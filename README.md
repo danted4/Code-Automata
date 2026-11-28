@@ -4,6 +4,11 @@
     <p>&nbsp;&nbsp;&nbsp;&nbsp;Code-Automata ™ </p>
     <p></p>
   </h2>
+  <p>
+    <a href="#windows"><img src="docs/images/os-windows.svg" alt="Windows" width="28" height="28"></a>&nbsp;&nbsp;
+    <a href="#macos"><img src="docs/images/os-macos.svg" alt="macOS" width="28" height="28"></a>&nbsp;&nbsp;
+    <a href="#linux"><img src="docs/images/os-linux.svg" alt="Linux" width="28" height="28"></a>
+  </p>
 </div>
 
 <a href="https://youtu.be/ZijFk_1N7qY" target="_blank" rel="noopener noreferrer">
@@ -30,23 +35,94 @@ _"Ever since the first MVP was shipped, Code-Automata™ has started modifying i
 
 ## Install
 
-Download the installer for your platform from the [latest release](https://github.com/danted4/Code-Automata/releases/latest):
+| Platform | Download from the [latest release](https://github.com/danted4/Code-Automata/releases/latest) | Notes |
+| --- | --- | --- |
+| <img src="docs/images/os-windows.svg" alt="Windows" width="22" height="22" align="absmiddle">&nbsp;**[Windows](#windows)** | `Code-Automata-<version>-windows-x64-setup.exe` | Windows 10 or 11, x64; installs for your user, no admin |
+| <img src="docs/images/os-macos.svg" alt="macOS" width="22" height="22" align="absmiddle">&nbsp;**[macOS](#macos)** | `Code-Automata-<version>-macos-universal.dmg` | macOS 11 or newer, Apple silicon and Intel |
+| <img src="docs/images/os-linux.svg" alt="Linux" width="22" height="22" align="absmiddle">&nbsp;**[Linux](#linux)** | `Code-Automata-<version>-linux-x86_64.AppImage` or `-linux-amd64.deb` | x64; the deb for Debian and Ubuntu |
 
-| Platform | File |
-| --- | --- |
-| macOS 11 or newer (Apple Silicon and Intel) | `Code-Automata-<version>-macos-universal.dmg` |
-| Windows 10 or 11 | `Code-Automata-<version>-windows-x64-setup.exe` (installs for your user, no admin) |
-| Linux | `Code-Automata-<version>-linux-x86_64.AppImage` or `-linux-amd64.deb` |
+You also need:
 
-You also need Git and at least one agent CLI, logged in: Claude Code, Cursor's `agent` or Amp.
+- **Git.**
+- **At least one agent CLI, logged in:** Claude Code, Codex, Cursor's `agent`, Amp, or Gemini CLI (experimental).
+- **The [GitHub CLI](https://cli.github.com/)** (`gh`, logged in), to open pull requests on GitHub.
 
-The installers are not code-signed, so the first launch needs one extra step:
+The installers are not code-signed, so Windows and macOS warn on the first launch. The steps below get past that once. Updates the app installs itself need no such step.
 
-- **macOS:** open the DMG and drag Code-Automata to Applications. The first time you open it, macOS refuses because it cannot verify the developer. Open System Settings → Privacy & Security and click **Open Anyway**.
-- **Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
-- **Linux:** `chmod +x Code-Automata-*.AppImage` and run it, or `sudo apt install ./Code-Automata-*.deb`.
+### Windows
 
-Check a download against `checksums.sha256` from the same release: `shasum -a 256 -c checksums.sha256 --ignore-missing`.
+1. Download `Code-Automata-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/danted4/Code-Automata/releases/latest).
+2. Double-click it. It installs for your user, without admin rights, and adds Code-Automata to the Start menu. On a Windows 10 PC without the WebView2 runtime, the installer fetches it first.
+
+> [!IMPORTANT]
+> Windows SmartScreen often shows **Windows protected your PC**, because the installer is not code-signed. The installer did not fail; SmartScreen stopped it.
+>
+> | ⚠️ | Do this or the installer **never starts** |
+> |---:|:---|
+> | 1️⃣ | Click **More info** |
+> | 2️⃣ | Click **Run anyway** |
+
+If Explorer still blocks the file: right-click it → **Properties** → tick **Unblock** → **OK**, and run it again. Microsoft Defender may scan it the first time.
+
+### macOS
+
+1. Download `Code-Automata-<version>-macos-universal.dmg` from the [latest release](https://github.com/danted4/Code-Automata/releases/latest). One file serves Apple silicon and Intel Macs.
+2. Open the DMG and drag **Code-Automata** to **Applications**.
+3. Open Code-Automata from Applications.
+
+> [!IMPORTANT]
+> The first time, macOS says **"Code-Automata" Not Opened** (or that Apple could not verify it is free of malware), because the app is not signed with an Apple Developer ID. On macOS 15 and later, right-click → **Open** no longer gets past this.
+>
+> | ⚠️ | Do this or the app **never opens** |
+> |---:|:---|
+> | 1️⃣ | Click **Done** (**Cancel** on macOS 14 and earlier) |
+> | 2️⃣ | Open **System Settings → Privacy & Security**, scroll down to the message about Code-Automata |
+> | 3️⃣ | Click **Open Anyway**, enter your password, then click **Open** |
+
+Or clear the quarantine flag macOS puts on downloaded files, then open the app:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Code-Automata.app
+open /Applications/Code-Automata.app
+```
+
+Git: `xcode-select --install` gives you Apple's, or use Homebrew's (`brew install git`).
+
+### Linux
+
+Linux shows no warning for unsigned files. Take the AppImage or the deb.
+
+**AppImage** (any x64 distribution):
+
+1. Download `Code-Automata-<version>-linux-x86_64.AppImage` from the [latest release](https://github.com/danted4/Code-Automata/releases/latest).
+2. Make it executable and run it:
+
+   ```bash
+   chmod +x Code-Automata-*-linux-x86_64.AppImage
+   ./Code-Automata-*-linux-x86_64.AppImage
+   ```
+
+3. If it says it needs FUSE, install FUSE 2. On Ubuntu 22.04: `sudo apt install libfuse2`; on Ubuntu 24.04 and later: `sudo apt install libfuse2t64`.
+
+**deb** (Debian, Ubuntu and their relatives):
+
+1. Download `Code-Automata-<version>-linux-amd64.deb`.
+2. Install it with its dependencies (Git and the system web view come with it):
+
+   ```bash
+   sudo apt install ./Code-Automata-*-linux-amd64.deb
+   ```
+
+3. Start Code-Automata from your applications menu.
+
+### Checksums
+
+Each release has `checksums.sha256`, the SHA-256 of every file. Put it next to your download, then:
+
+- macOS and Linux: `shasum -a 256 -c checksums.sha256 --ignore-missing`
+- Windows (PowerShell): `Get-FileHash .\Code-Automata-<version>-windows-x64-setup.exe -Algorithm SHA256`, and compare it with the file's line in `checksums.sha256`.
+
+### Updates
 
 The app checks for a new version once at launch and asks before installing it. Updating restarts the app; tasks that were running stop where they are and continue with Resume. Only stable releases are offered: a pre-release (`3.0.0-rc.1`, say) is installed by hand and is offered the next stable version.
 
