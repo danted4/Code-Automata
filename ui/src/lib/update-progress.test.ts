@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isCheckingForUpdates, updateProgressView } from './update-progress';
+import { isCheckingForUpdates, isNewerUpdate, updateProgressView } from './update-progress';
 
 describe('updateProgressView', () => {
   it('shows the download against its size', () => {
@@ -107,5 +107,25 @@ describe('isCheckingForUpdates', () => {
     expect(isCheckingForUpdates({ phase: 'idle' })).toBe(false);
     expect(isCheckingForUpdates({ phase: 'installing', version: '3.1.2' })).toBe(false);
     expect(isCheckingForUpdates(null)).toBe(false);
+  });
+});
+
+describe('isNewerUpdate', () => {
+  const installing = (seq: number) => ({
+    seq,
+    event: { phase: 'installing' as const, version: '3.2.1' },
+  });
+
+  it('refuses an older message', () => {
+    expect(isNewerUpdate(5, installing(4))).toBe(false);
+  });
+
+  it('accepts the same message replayed and a newer one', () => {
+    expect(isNewerUpdate(5, installing(5))).toBe(true);
+    expect(isNewerUpdate(5, installing(6))).toBe(true);
+  });
+
+  it('accepts anything before the first message', () => {
+    expect(isNewerUpdate(0, installing(1))).toBe(true);
   });
 });

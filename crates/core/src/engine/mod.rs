@@ -138,6 +138,9 @@ pub(crate) struct Inner {
     closing: AtomicBool,
     /// Serialises changes to the project memory.
     pub memory_lock: tokio::sync::Mutex<()>,
+    /// Saved MCP servers and variables today's rules refuse, left out when the settings were read
+    /// at open; cleared by the next save, which removes them from the file.
+    pub mcp_dropped: StdMutex<Vec<crate::agent::mcp::McpDropped>>,
     _lock: ProjectLock,
 }
 
@@ -480,7 +483,7 @@ impl Engine {
     ) -> Result<Engine> {
         let boot_id = format!("boot-{}-{}", now_ms(), random_base36(6));
         let lock = ProjectLock::acquire(&project, &boot_id).await?;
-        let settings = Settings::load(&project).await?;
+        let (settings, mcp_dropped) = Settings::load_reporting(&project).await?;
         let store = TaskStore::new(&project);
         let report = reconcile::reconcile(&store, &boot_id).await?;
         let (events, _) = broadcast::channel(1024);
@@ -499,6 +502,7 @@ impl Engine {
             wakeups: StdMutex::new(HashMap::new()),
             closing: AtomicBool::new(false),
             memory_lock: tokio::sync::Mutex::new(()),
+            mcp_dropped: StdMutex::new(mcp_dropped),
             project,
             _lock: lock,
         };
@@ -866,7 +870,23 @@ impl Engine {
             .settings
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = settings;
+        // The file no longer holds what was left out.
+        self.inner
+            .mcp_dropped
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         Ok(())
+    }
+
+    /// The saved MCP servers and variables left out when the project was opened (today's rules
+    /// refuse them), until the settings are saved.
+    pub fn mcp_dropped(&self) -> Vec<crate::agent::mcp::McpDropped> {
+        self.inner
+            .mcp_dropped
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// The project memory as Settings shows it.
@@ -890,7 +910,7 @@ impl Engine {
             if memory::read(&self.inner.project).await? != base {
                 return Err(CoreError::Invalid(
                     "the project memory changed since you opened it (an agent added to it); \
-                     your edit was not saved. Look at it again and redo the change."
+                     your edit was not saved."
                         .into(),
                 ));
             }

@@ -4,6 +4,20 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.2.1
+
+Fixes for problems found after 3.2.0. If you have 3.2.0 installed, it offers this update when it starts.
+
+### Fixed
+
+- **The update progress panel no longer goes backwards.** If the app's page reloaded while an update was downloading or installing, the panel could briefly show an older step ("Downloading" after "Installing"). It now always shows the newest step.
+- **Nothing behind the update progress panel can be reached.** A dialog or toast that was already open when the panel appeared could still be reached with Tab, and Escape closed it (losing what was typed). Everything behind the panel is now blocked, including anything that opens while it shows.
+- **The project memory editor keeps your text.** If an agent added to the project memory while you were editing it, Save was refused and your unsaved text was replaced by the file. Your text is now kept, a notice says the file changed meanwhile and lists the lines that were added, and you choose "Reload the file" or "Save mine over it".
+- **MCP servers are no longer left out silently.** When a saved MCP server, or one of its variables, is no longer allowed, Settings → MCP servers for agents shows which one was left out and why (never a variable's value), and a notice appears when the project opens. Saving the settings removes them from the file.
+- **An MCP clash no longer drops an unrelated server.** When two saved servers gave one variable different values, the server that sorted last was left out, even if it was not one of the two, and saving the settings deleted it. Now the later of the two is left out. A variable key that is not a name (for example a value typed into the name) is no longer shown whole.
+
+---
+
 ## 3.2.0
 
 Rate limits, Codex, an agent per phase, and project memory. If you have an earlier 3.x installed, it offers this update when it starts.

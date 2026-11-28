@@ -4,6 +4,9 @@ import type { RepoChecks } from '@/lib/api/types/RepoChecks';
 import type { Settings } from '@/lib/api/types/Settings';
 import {
   EMPTY_MCP_ROW,
+  mcpDroppedLines,
+  mcpDroppedToast,
+  memoryAddedLines,
   memoryNote,
   type McpRow,
   checkSourceText,
@@ -309,5 +312,64 @@ describe('memoryNote', () => {
     expect(memoryNote({ text: '', bytes: 0, truncated: false })).toBe('Empty.');
     expect(memoryNote({ text: 'x', bytes: 300, truncated: false })).toMatch(/300 bytes.*all of it/);
     expect(memoryNote({ text: 'x', bytes: 20480, truncated: true })).toMatch(/20\.0 KB.*prune/);
+  });
+});
+
+describe('memoryAddedLines', () => {
+  it('lists appended lines in file order', () => {
+    expect(memoryAddedLines('- a\n', '- a\n- b\n- c\n')).toEqual(['- b', '- c']);
+    expect(memoryAddedLines('', '- a\n')).toEqual(['- a']);
+  });
+
+  it('ignores blank lines', () => {
+    expect(memoryAddedLines('- a\n', '- a\n\n   \n- b\n\n')).toEqual(['- b']);
+  });
+
+  it('counts repeated lines', () => {
+    expect(memoryAddedLines('- a\n', '- a\n- b\n- a\n')).toEqual(['- b', '- a']);
+    expect(memoryAddedLines('- a\n- a\n', '- a\n- a\n')).toEqual([]);
+  });
+
+  it('gives nothing for a removed line and only the new one for a changed line', () => {
+    expect(memoryAddedLines('- a\n- b\n', '- a\n')).toEqual([]);
+    expect(memoryAddedLines('- a\n- b\n', '- a\n- B\n')).toEqual(['- B']);
+  });
+});
+
+describe('mcpDroppedLines', () => {
+  it('names the server, the variable and the reason', () => {
+    expect(
+      mcpDroppedLines([
+        { server: 'git', variable: 'SSH_AUTH_SOCK', reason: 'SSH_AUTH_SOCK may not be set.' },
+        { server: 'bad.name', variable: null, reason: 'Bad name.' },
+      ])
+    ).toEqual([
+      'Server git: variable SSH_AUTH_SOCK was left out. SSH_AUTH_SOCK may not be set.',
+      'Server bad.name was left out. Bad name.',
+    ]);
+  });
+
+  it('gives nothing for an empty list', () => {
+    expect(mcpDroppedLines([])).toEqual([]);
+  });
+});
+
+describe('mcpDroppedToast', () => {
+  const one = { server: 'x', variable: null, reason: 'r' };
+
+  it('is null when nothing was left out', () => {
+    expect(mcpDroppedToast([])).toBeNull();
+  });
+
+  it('uses the singular for one', () => {
+    expect(mcpDroppedToast([one])).toBe(
+      '1 MCP setting is no longer allowed and was left out. See Settings → MCP servers for agents.'
+    );
+  });
+
+  it('counts several', () => {
+    expect(mcpDroppedToast([one, { ...one, variable: 'V' }])).toBe(
+      '2 MCP settings are no longer allowed and were left out. See Settings → MCP servers for agents.'
+    );
   });
 });

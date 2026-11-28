@@ -1132,6 +1132,49 @@ async fn settings_round_trip_with_the_default_prompts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn mcp_settings_no_longer_allowed_are_reported_until_saved() {
+    let h = Harness::new(true);
+    let repo = Repo::new().await;
+    let p = &repo.path;
+    // Saved under older rules, before the first request opens the project.
+    let file = p.join(".code-automata/settings.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    saved["mcpServers"] = json!({
+        "git": { "type": "stdio", "command": "git-mcp",
+                 "env": { "SSH_AUTH_SOCK": "/secret-sock", "TOKEN": "t" } },
+        "bad.name": { "type": "stdio", "command": "x" }
+    });
+    std::fs::write(&file, saved.to_string()).unwrap();
+
+    let got = h.ok("GET", "/api/settings", p, None).await;
+    assert!(!got.to_string().contains("/secret-sock"), "{got}");
+    let dropped = got["mcpDropped"].as_array().unwrap();
+    assert_eq!(dropped.len(), 2, "{got}");
+    assert_eq!(dropped[0]["server"], "git");
+    assert_eq!(dropped[0]["variable"], "SSH_AUTH_SOCK");
+    assert!(!dropped[0]["reason"].as_str().unwrap().is_empty());
+    assert_eq!(dropped[1]["server"], "bad.name");
+    assert_eq!(dropped[1]["variable"], Value::Null);
+    assert!(!dropped[1]["reason"].as_str().unwrap().is_empty());
+    assert_eq!(
+        got["settings"]["mcpServers"],
+        json!({ "git": { "type": "stdio", "command": "git-mcp", "env": { "TOKEN": "t" } } })
+    );
+
+    let put = h
+        .ok("PUT", "/api/settings", p, Some(got["settings"].clone()))
+        .await;
+    assert_eq!(put["mcpDropped"], json!([]));
+    let again = h.ok("GET", "/api/settings", p, None).await;
+    assert_eq!(again["mcpDropped"], json!([]));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        !text.contains("SSH_AUTH_SOCK") && !text.contains("bad.name"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)] // the fake CLI is a shell script
 async fn an_agent_cli_file_can_be_chosen_and_cleared() {
     let h = Harness::new(true);
@@ -1696,6 +1739,30 @@ async fn the_project_memory_can_be_read_and_edited() {
         .call("PUT", "/api/memory", p, Some(json!({ "words": "x" })))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // After a refusal, saving over the file as it is now (what the UI's "Save mine over it"
+    // sends) is accepted.
+    let (status, _) = h
+        .call(
+            "PUT",
+            "/api/memory",
+            p,
+            Some(json!({ "text": "- mine: keep me\n", "base": "" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let now = h.ok("GET", "/api/memory", p, None).await;
+    assert_eq!(now["text"], text);
+    let mine = "# Project memory\n\n- mine: keep me\n";
+    let over = h
+        .ok(
+            "PUT",
+            "/api/memory",
+            p,
+            Some(json!({ "text": mine, "base": now["text"] })),
+        )
+        .await;
+    assert_eq!(over["text"], mine);
 }
 
 #[tokio::test(flavor = "multi_thread")]

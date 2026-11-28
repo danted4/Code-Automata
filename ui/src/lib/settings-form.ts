@@ -6,6 +6,7 @@
  */
 
 import type { CheckCommand } from '@/lib/api/types/CheckCommand';
+import type { McpDropped } from '@/lib/api/types/McpDropped';
 import type { McpServer } from '@/lib/api/types/McpServer';
 import type { MemoryView } from '@/lib/api/types/MemoryView';
 import type { PrHost } from '@/lib/api/types/PrHost';
@@ -415,4 +416,46 @@ export function memoryNote(view: MemoryView): string {
   return view.truncated
     ? `${size}. Memory is full: prompts get only the newest entries; prune it.`
     : `${size}. Every prompt gets all of it.`;
+}
+
+/**
+ * The lines `current` has that `base` does not: non-empty, counted (a line twice in `current` and
+ * once in `base` is listed once), in file order. Shown when a memory save was refused, to say what
+ * an agent added meanwhile.
+ */
+export function memoryAddedLines(base: string, current: string): string[] {
+  const left = new Map<string, number>();
+  for (const line of base.split('\n')) {
+    if (line.trim()) left.set(line, (left.get(line) ?? 0) + 1);
+  }
+  const added: string[] = [];
+  for (const line of current.split('\n')) {
+    if (!line.trim()) continue;
+    const n = left.get(line) ?? 0;
+    if (n > 0) left.set(line, n - 1);
+    else added.push(line);
+  }
+  return added;
+}
+
+/** One line per MCP server or variable left out when the settings were read, with the reason. */
+export function mcpDroppedLines(dropped: McpDropped[]): string[] {
+  return dropped.map((d) =>
+    d.variable === null
+      ? `Server ${d.server} was left out. ${d.reason}`
+      : `Server ${d.server}: variable ${d.variable} was left out. ${d.reason}`
+  );
+}
+
+/** The id of that toast: one at a time, dismissed by a save or another project. */
+export const MCP_DROPPED_TOAST = 'mcp-dropped';
+
+/** The toast shown when a project is opened whose settings held something now refused; null if none. */
+export function mcpDroppedToast(dropped: McpDropped[]): string | null {
+  if (dropped.length === 0) return null;
+  const what =
+    dropped.length === 1
+      ? '1 MCP setting is no longer allowed and was left out.'
+      : `${dropped.length} MCP settings are no longer allowed and were left out.`;
+  return `${what} See Settings → MCP servers for agents.`;
 }

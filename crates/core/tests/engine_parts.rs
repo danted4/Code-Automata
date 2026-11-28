@@ -82,16 +82,32 @@ async fn settings_saved_under_older_rules_still_load() {
     .unwrap();
     let s = Settings::load(&project).await.unwrap();
     assert_eq!(s.mcp_servers.len(), 1);
+    let (loaded, dropped) = Settings::load_reporting(&project).await.unwrap();
+    assert_eq!(loaded.mcp_servers, s.mcp_servers);
+    let shape: Vec<(&str, Option<&str>)> = dropped
+        .iter()
+        .map(|d| (d.server.as_str(), d.variable.as_deref()))
+        .collect();
+    assert_eq!(shape, [("git", Some("SSH_AUTH_SOCK")), ("bad.name", None)]);
+    assert!(dropped.iter().all(|d| !d.reason.is_empty()), "{dropped:?}");
     match &s.mcp_servers["git"] {
         ca_core::agent::mcp::McpServer::Stdio { env, .. } => {
             assert_eq!(env.keys().collect::<Vec<_>>(), ["TOKEN"]);
         }
         other => panic!("{other:?}"),
     }
-    // The project opens.
-    ca_core::engine::Engine::open(project, ca_core::agent::Binaries::from_env())
-        .await
-        .unwrap();
+    // The project opens, and the engine keeps what was left out until the next save.
+    let engine =
+        ca_core::engine::Engine::open(project.clone(), ca_core::agent::Binaries::from_env())
+            .await
+            .unwrap();
+    assert_eq!(engine.mcp_dropped(), dropped);
+    engine.save_settings(engine.settings()).await.unwrap();
+    assert!(engine.mcp_dropped().is_empty());
+    let file = std::fs::read_to_string(Settings::path(&project)).unwrap();
+    assert!(!file.contains("SSH_AUTH_SOCK"), "{file}");
+    assert!(!file.contains("bad.name"), "{file}");
+    assert!(file.contains("TOKEN"), "{file}");
 }
 
 #[tokio::test]

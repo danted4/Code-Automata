@@ -123,6 +123,8 @@ pub struct SettingsResponse {
     pub prompt_defaults: PromptDefaults,
     /// Each repository's check commands as a task would run them, and where they come from.
     pub repo_checks: Vec<ca_core::engine::RepoChecks>,
+    /// Saved MCP servers and variables today's rules refuse, left out until the next save.
+    pub mcp_dropped: Vec<ca_core::agent::mcp::McpDropped>,
 }
 
 /// `PUT /api/memory`: the project memory's new text.

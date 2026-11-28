@@ -2261,6 +2261,41 @@ async fn learnings_go_into_the_project_memory_and_later_prompts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_the_memory_from_before_a_learning_is_refused() {
+    let env = Env::new().await;
+    let engine = env.engine().await;
+    let file = env.repo.path.join(".code-automata/memory.md");
+    let start = "- 2026-11-01 · t: First\n";
+    engine.save_memory(start, "").await.unwrap();
+
+    // An agent adds a learning while the user edits from `start`.
+    let learn = json!({ "whenPrompt": "(dev-1)", "onceFile": env.once("learn"), "steps": [
+        structured(json!({ "summary": "did dev-1", "handoff": "",
+            "learnings": ["Agent line"] }))
+    ]});
+    let task = engine
+        .create_task("Learner", "", env.agent(1, vec![learn]), false)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        now.starts_with(start) && now.contains("Agent line"),
+        "{now}"
+    );
+
+    // Saving over the old base is refused and leaves the file alone.
+    let refused = engine.save_memory("- mine: keep me\n", start).await;
+    assert!(matches!(refused, Err(CoreError::Invalid(_))), "{refused:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), now);
+
+    // Over the file as it is now, it is saved.
+    let saved = engine.save_memory("- mine: keep me\n", &now).await.unwrap();
+    assert_eq!(saved.text, "- mine: keep me\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "- mine: keep me\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_run_names_the_model_it_used() {
     let env = Env::new().await;
     let engine = env.engine().await;

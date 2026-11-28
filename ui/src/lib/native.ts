@@ -64,6 +64,13 @@ export type UpdateEvent =
   | { phase: 'failed'; version: string }
   | { phase: 'cancelled'; version: string };
 
+/**
+ * One update event as the app sends it (`UpdateMessage` in `crates/app/src/update.rs`): numbered
+ * from 1 in the order the app recorded them. A newly registered channel first gets the last one
+ * again with its number.
+ */
+export type UpdateMessage = { seq: number; event: UpdateEvent };
+
 export interface NativeApi {
   openFolderDialog: () => Promise<string | null>;
   /** A file picker (an agent's CLI); null when cancelled. */
@@ -83,7 +90,7 @@ export interface NativeApi {
   setAppSettings: (settings: AppSettings) => Promise<void>;
   checkForUpdates: () => Promise<UpdateCheck>;
   /** Hear about an accepted update's download and install; a later call replaces the listener. */
-  watchUpdates: (onEvent: (event: UpdateEvent) => void) => Promise<void>;
+  watchUpdates: (onMessage: (message: UpdateMessage) => void) => Promise<void>;
 }
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -123,7 +130,7 @@ export function tauriNative(call: Invoke, channel: MakeChannel = tauriChannel): 
     getAppSettings: () => call<AppSettings>('get_app_settings'),
     setAppSettings: (settings) => call<void>('set_app_settings', { settings }),
     checkForUpdates: () => call<UpdateCheck>('check_for_updates'),
-    watchUpdates: (onEvent) => call<void>('watch_updates', { onEvent: channel(onEvent) }),
+    watchUpdates: (onMessage) => call<void>('watch_updates', { onEvent: channel(onMessage) }),
   };
 }
 

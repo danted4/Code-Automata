@@ -174,6 +174,14 @@ impl Settings {
 
     /// The project's settings, or defaults when there is no file.
     pub async fn load(project: &ProjectDir) -> Result<Settings> {
+        Ok(Self::load_reporting(project).await?.0)
+    }
+
+    /// [`Settings::load`], also returning the saved MCP servers and variables today's rules refuse
+    /// and that were left out (still in the file until the next save).
+    pub async fn load_reporting(
+        project: &ProjectDir,
+    ) -> Result<(Settings, Vec<crate::agent::mcp::McpDropped>)> {
         Self::load_file(Self::path(project)).await
     }
 
@@ -185,7 +193,7 @@ impl Settings {
             return None;
         }
         match Self::load_file(path).await {
-            Ok(s) => Some(s),
+            Ok((s, _)) => Some(s),
             Err(e) => {
                 log::warn!("ignoring a repository's own settings: {e}");
                 None
@@ -202,10 +210,14 @@ impl Settings {
         }
     }
 
-    async fn load_file(path: std::path::PathBuf) -> Result<Settings> {
+    async fn load_file(
+        path: std::path::PathBuf,
+    ) -> Result<(Settings, Vec<crate::agent::mcp::McpDropped>)> {
         let bytes = match tokio::fs::read(&path).await {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Settings::default(), Vec::new()));
+            }
             Err(e) => return Err(CoreError::Io { path, source: e }),
         };
         let mut settings: Settings =
@@ -220,11 +232,15 @@ impl Settings {
             log::warn!(
                 "{}: MCP settings no longer allowed were left out: {}",
                 path.display(),
-                dropped.join("; ")
+                dropped
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ")
             );
         }
         settings.validate()?;
-        Ok(settings)
+        Ok((settings, dropped))
     }
 
     pub async fn save(&self, project: &ProjectDir) -> Result<()> {

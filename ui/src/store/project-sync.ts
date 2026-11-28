@@ -12,6 +12,7 @@ import { followEvents, type StreamState } from '@/lib/api/events';
 import type { Settings } from '@/lib/api/types/Settings';
 import type { ServerEvent } from '@/lib/api/types/ServerEvent';
 import { publishAgentEvent } from '@/lib/agent-events';
+import { MCP_DROPPED_TOAST, mcpDroppedToast } from '@/lib/settings-form';
 import { useProjectStore } from '@/store/project-store';
 import { useTaskStore } from '@/store/task-store';
 import { useTaskViewStore } from '@/store/task-view-store';
@@ -83,12 +84,17 @@ export function useProjectSync() {
     useTaskStore.getState().clear();
     useTaskViewStore.getState().close();
     useSyncStore.getState().setSettings(null);
+    // It was about the project open before.
+    toast.dismiss(MCP_DROPPED_TOAST);
     if (!projectPath) return;
     api.settings
       .get()
       .then((r) => {
         if (useProjectStore.getState().projectPath === projectPath) {
           useSyncStore.getState().setSettings(r.settings);
+          const dropped = mcpDroppedToast(r.mcpDropped);
+          // A fixed id, so a remount while the toast shows does not add a second one.
+          if (dropped) toast.warning(dropped, { id: MCP_DROPPED_TOAST });
         }
       })
       .catch(() => {});
