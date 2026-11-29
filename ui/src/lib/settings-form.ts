@@ -140,7 +140,8 @@ export function toForm(
       total: String(t.totalMinutes),
       check: String(t.checkMinutes),
     },
-    reworkLimit: String(settings.reworkLimit),
+    // Blank: the default (5); the engine keeps no number then.
+    reworkLimit: typeof settings.reworkLimit === 'number' ? String(settings.reworkLimit) : '',
     triageOnResume: settings.triageOnResume,
     prompts: {
       plan: settings.prompts?.plan ?? defaults.plan,
@@ -286,8 +287,8 @@ export function validateForm(form: SettingsForm): FormErrors {
   if (parseCount(form.maxConcurrentAgents, 1) === null) {
     errors.maxConcurrentAgents = 'A whole number, 1 or more.';
   }
-  if (parseCount(form.reworkLimit, 0) === null) {
-    errors.reworkLimit = 'A whole number, 0 or more.';
+  if (form.reworkLimit.trim() !== '' && parseCount(form.reworkLimit, 0) === null) {
+    errors.reworkLimit = 'A whole number, 0 or more, or blank for the default (5).';
   }
   for (const key of TIMEOUT_KEYS) {
     if (parseMinutes(form.timeouts[key]) === null) {
@@ -346,7 +347,7 @@ export function fromForm(
     schema: base.schema,
     maxConcurrentAgents: Number(form.maxConcurrentAgents.trim()),
     timeouts,
-    reworkLimit: Number(form.reworkLimit.trim()),
+    reworkLimit: form.reworkLimit.trim() === '' ? null : Number(form.reworkLimit.trim()),
     triageOnResume: form.triageOnResume,
     useProjectMemory: form.useProjectMemory,
   };

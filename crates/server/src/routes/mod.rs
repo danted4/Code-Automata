@@ -37,11 +37,26 @@ pub fn api() -> Router<Arc<AppState>> {
         .route("/api/tasks/{id}/start", post(tasks::start))
         .route("/api/tasks/{id}/pause", post(tasks::pause))
         .route("/api/tasks/{id}/resume", post(tasks::resume))
-        .route("/api/tasks/{id}/answers", post(tasks::answers))
+        .route("/api/tasks/{id}/discussion", get(tasks::discussion))
+        .route("/api/tasks/{id}/discussion/reply", post(tasks::reply))
+        .route(
+            "/api/tasks/{id}/discussion/skip",
+            post(tasks::skip_discussion),
+        )
         .route("/api/tasks/{id}/plan", axum::routing::put(tasks::edit_plan))
         .route("/api/tasks/{id}/plan/revise", post(tasks::revise_plan))
         .route("/api/tasks/{id}/plan/approve", post(tasks::approve_plan))
+        .route(
+            "/api/tasks/{id}/plan/fix-diagrams",
+            post(tasks::fix_diagrams),
+        )
         .route("/api/tasks/{id}/rework", post(tasks::rework))
+        .route("/api/tasks/{id}/decision/round", post(tasks::decide_round))
+        .route(
+            "/api/tasks/{id}/decision/accept",
+            post(tasks::accept_findings),
+        )
+        .route("/api/tasks/{id}/learnings", post(tasks::choose_learnings))
         .route(
             "/api/tasks/{id}/subtasks/{subtask}/skip",
             post(tasks::skip_subtask),

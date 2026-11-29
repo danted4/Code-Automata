@@ -8,7 +8,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,27 @@ const SERVER_PORT = Number(process.env.E2E_SERVER_PORT ?? 7878);
 const PREVIEW_PORT = Number(process.env.E2E_PREVIEW_PORT ?? 4173);
 const TOKEN = 'e2e-token';
 const SESSION = 'ca-e2e';
+
+/** Every temp folder the harness made, removed by `removeTempDirs` when the suite ends. */
+const tempDirs = [];
+
+/** A new temp folder named `prefix…`, removed when the suite ends. */
+function tempDir(prefix) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/** Remove the harness's temp folders (repositories, scenarios, once-markers). */
+export function removeTempDirs() {
+  for (const dir of tempDirs.splice(0)) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Left for the OS: a process may still hold a file there.
+    }
+  }
+}
 export const BASE = `http://localhost:${PREVIEW_PORT}`;
 
 /** Terminal colour codes: ESC [ ... m. */
@@ -103,7 +124,7 @@ export async function startPreview() {
 
 /** A `ca-server` with the mock agent playing `rules` for every mock task; `extraArgs` go last. */
 export async function startServer(rules, extraArgs = []) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'ca-e2e-scenario-'));
+  const dir = tempDir('ca-e2e-scenario-');
   const scenario = path.join(dir, 'scenario.json');
   writeFileSync(
     scenario,
@@ -137,7 +158,7 @@ export async function startServer(rules, extraArgs = []) {
 
 /** A throwaway repository with one commit, short timeouts and the given settings. */
 export function makeRepo(settings = {}) {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'ca-e2e-repo-')));
+  const dir = realpathSync(tempDir('ca-e2e-repo-'));
   const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
   git('init', '-q', '-b', 'main');
   git('config', 'user.name', 'E2E');
@@ -150,7 +171,7 @@ export function makeRepo(settings = {}) {
   writeFileSync(
     path.join(dir, '.code-automata', 'settings.json'),
     JSON.stringify({
-      schema: 1,
+      schema: 2,
       checks: [],
       timeouts: { idleMinutes: 1, totalMinutes: 3 },
       ...settings,
@@ -164,8 +185,8 @@ export function makeRepo(settings = {}) {
  * remote and the "other" host (push only), no checks, and short timeouts.
  */
 export function makeWorkspace(names) {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'ca-e2e-ws-')));
-  const remotes = realpathSync(mkdtempSync(path.join(tmpdir(), 'ca-e2e-remotes-')));
+  const dir = realpathSync(tempDir('ca-e2e-ws-'));
+  const remotes = realpathSync(tempDir('ca-e2e-remotes-'));
   const repos = {};
   for (const name of names) {
     const repo = path.join(dir, name);
@@ -186,7 +207,7 @@ export function makeWorkspace(names) {
   mkdirSync(path.join(dir, '.code-automata'), { recursive: true });
   writeFileSync(
     path.join(dir, '.code-automata', 'settings.json'),
-    JSON.stringify({ schema: 1, timeouts: { idleMinutes: 1, totalMinutes: 3 }, repos })
+    JSON.stringify({ schema: 2, timeouts: { idleMinutes: 1, totalMinutes: 3 }, repos })
   );
   const remoteGit = (name, ...args) =>
     execFileSync('git', args, { cwd: path.join(remotes, `${name}.git`), encoding: 'utf8' }).trim();
@@ -361,7 +382,7 @@ export function closeBrowser() {
 // --- mock scenarios --------------------------------------------------------------------------
 
 export const PLAN =
-  '# Plan\n\n## Overview\nWrite the greeting files.\n\n## Implementation Steps\n1. one.txt\n2. two.txt';
+  '# Plan\n\n## Overview\nWrite the greeting files.\n\n```mermaid\nflowchart LR\n  A[one.txt] --> B[two.txt]\n```\n\n## Implementation Steps\n1. one.txt\n2. two.txt';
 
 export const structured = (value) => ({ result: { text: 'done', structured: value } });
 
@@ -383,13 +404,35 @@ export function rules(devs, extra = []) {
       whenPrompt: 'You were interrupted before finishing',
       steps: [{ text: 'resuming' }, structured({ summary: 'resumed', handoff: 'resumed' })],
     },
+    // The planning discussion: a question, then a reopen of it, then done.
     {
-      whenPrompt: '# Planning: clarifying questions',
+      whenPrompt: '# Planning: discussion turn 1',
+      steps: [structured(turn('question', 'Which greeting should the files use?', 'open'))],
+    },
+    {
+      whenPrompt: '# Planning: discussion turn 2',
+      steps: [
+        structured(
+          turn('reopen', 'That conflicts with the file names: which greeting?', 'reopened')
+        ),
+      ],
+    },
+    {
+      whenPrompt: '# Planning: discussion turn 3',
       steps: [
         structured({
-          questions: [
-            { id: 'q1', text: 'Which greeting?', options: ['hello', 'hi'], required: true },
-            { id: 'q2', text: 'Anything else?', required: false },
+          kind: 'done',
+          message: 'Decided:\n1. Greeting: hello',
+          question: null,
+          nodes: [
+            {
+              id: 'D-1',
+              question: 'Which greeting?',
+              recommendation: 'hello',
+              dependsOn: [],
+              status: 'resolved',
+              decision: 'hello',
+            },
           ],
         }),
       ],
@@ -408,10 +451,8 @@ export function rules(devs, extra = []) {
         structured({ summary: 'fixed', handoff: 'fixed' }),
       ],
     },
-    {
-      whenPrompt: '(qa-1)',
-      steps: [structured({ passed: true, summary: 'all good', findings: [] })],
-    },
+    { whenPrompt: '(qa-1)', steps: [structured(qaPass('all good'))] },
+    { whenPrompt: '(qa-review)', steps: [structured(qaPass('the diff reads well'))] },
   ];
   for (let i = 1; i <= devs; i++) {
     out.push({
@@ -426,8 +467,39 @@ export function rules(devs, extra = []) {
   return out;
 }
 
+/** A discussion turn asking about the greeting (decision D-1 in `status`). */
+function turn(kind, message, status) {
+  return {
+    kind,
+    message,
+    question: {
+      text: 'Which greeting?',
+      options: ['hello', 'hi'],
+      recommendation: 'hello',
+      why: 'It matches the README',
+      node: 'D-1',
+    },
+    nodes: [
+      { id: 'D-1', question: 'Which greeting?', recommendation: 'hello', dependsOn: [], status },
+    ],
+  };
+}
+
+/**
+ * A QA answer with nothing new that closes whatever earlier rounds left open (rulings on findings
+ * that do not exist are ignored).
+ */
+export function qaPass(summary) {
+  const rulings = Array.from({ length: 6 }, (_, i) => ({
+    id: `F-${i + 1}`,
+    status: 'closed',
+    why: 'fixed',
+  }));
+  return { summary, findings: [], rulings };
+}
+
 /** A rule that plays `steps` the first time `whenPrompt` matches, then falls through. */
 export function once(whenPrompt, steps) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'ca-e2e-once-'));
+  const dir = tempDir('ca-e2e-once-');
   return { whenPrompt, onceFile: path.join(dir, 'played'), steps };
 }

@@ -5,7 +5,7 @@
 
 import { create } from 'zustand';
 
-export type TaskView = 'details' | 'questions' | 'plan' | 'review' | 'delete';
+export type TaskView = 'details' | 'plan' | 'decision' | 'review' | 'delete';
 
 interface TaskViewState {
   open: { taskId: string; view: TaskView } | null;

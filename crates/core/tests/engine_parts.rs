@@ -7,7 +7,7 @@ use ca_core::CoreError;
 use ca_core::agent::{Outcome, OutcomeKind};
 use ca_core::engine::lock::ProjectLock;
 use ca_core::engine::output::{
-    DevOut, PlanOut, QaOut, QuestionsOut, SubtasksOut, TriageOut, TriageVerdict, read_output,
+    DevOut, PlanOut, QaOut, SubtasksOut, TriageOut, TriageVerdict, TurnOut, read_output,
 };
 use ca_core::engine::settings::Settings;
 use common::TempRepo;
@@ -31,7 +31,8 @@ async fn settings_default_round_trip_and_strictness() {
     let s = Settings::load(&project).await.unwrap();
     assert_eq!(s, Settings::default());
     assert_eq!(s.max_concurrent_agents, 12);
-    assert_eq!(s.rework_limit, 2);
+    assert_eq!(s.rework_limit, None);
+    assert_eq!(s.rework_limit(), 5);
     assert!(!s.triage_on_resume);
     assert!(s.checks.is_none(), "default: detect checks");
 
@@ -62,8 +63,21 @@ async fn settings_default_round_trip_and_strictness() {
         Settings::load(&project).await,
         Err(CoreError::Invalid(_))
     ));
-    std::fs::write(&path, r#"{"schema": 2}"#).unwrap();
+    std::fs::write(&path, r#"{"schema": 3}"#).unwrap();
     assert!(Settings::load(&project).await.is_err());
+
+    // 3.2's files always carried reworkLimit; its default (2) reads as "not chosen".
+    std::fs::write(&path, r#"{"schema": 1, "reworkLimit": 2}"#).unwrap();
+    let old = Settings::load(&project).await.unwrap();
+    assert_eq!(
+        (old.schema, old.rework_limit, old.rework_limit()),
+        (2, None, 5)
+    );
+    std::fs::write(&path, r#"{"schema": 1, "reworkLimit": 3}"#).unwrap();
+    assert_eq!(
+        Settings::load(&project).await.unwrap().rework_limit,
+        Some(3)
+    );
 }
 
 #[tokio::test]
@@ -142,8 +156,19 @@ fn structured_output_is_used_and_validated() {
             json!({ "subtasks": [ { "id": "dev-1", "kind": "dev", "title": "a", "detail": "d" } ] }),
         ),
     );
-    let err = read_output::<SubtasksOut>(&no_qa).unwrap_err();
-    assert!(err.contains("qa"), "{err}");
+    assert!(
+        read_output::<SubtasksOut>(&no_qa).is_ok(),
+        "the engine adds its own review, so planner QA is optional"
+    );
+    let reserved = outcome(
+        "",
+        Some(json!({ "subtasks": [
+            { "id": "dev-1", "kind": "dev", "title": "a", "detail": "d" },
+            { "id": "qa-review", "kind": "qa", "title": "a", "detail": "d" }
+        ] })),
+    );
+    let err = read_output::<SubtasksOut>(&reserved).unwrap_err();
+    assert!(err.contains("engine's own review"), "{err}");
 
     // No upper limit: the planner judges how many the work needs.
     let mut many: Vec<serde_json::Value> = (1..=40)
@@ -202,26 +227,62 @@ fn validators_enforce_the_rules() {
     );
     assert!(read_output::<SubtasksOut>(&bad_id).is_err());
 
-    let fail_without_findings = outcome(
+    let fix_without_scenario = outcome(
         "",
-        Some(json!({ "passed": false, "summary": "bad", "findings": [] })),
+        Some(json!({ "summary": "bad", "rulings": [], "findings": [
+            { "kind": "fix", "title": "broken", "scenario": "" }
+        ] })),
     );
-    assert!(read_output::<QaOut>(&fail_without_findings).is_err());
+    assert!(read_output::<QaOut>(&fix_without_scenario).is_err());
+    let duplicate_without_of = outcome(
+        "",
+        Some(json!({ "summary": "s", "findings": [], "rulings": [
+            { "id": "F-1", "status": "duplicate", "why": "same" }
+        ] })),
+    );
+    assert!(read_output::<QaOut>(&duplicate_without_of).is_err());
     let pass = outcome(
         "",
-        Some(json!({ "passed": true, "summary": "all good", "findings": [] })),
+        Some(json!({ "summary": "all good", "findings": [], "rulings": [] })),
     );
-    assert!(read_output::<QaOut>(&pass).unwrap().passed);
+    assert!(read_output::<QaOut>(&pass).unwrap().findings.is_empty());
+    let in_text = outcome(
+        "Done.\n```json\n{\"summary\":\"s\",\"findings\":[{\"kind\":\"note\",\"title\":\"t\",\"file\":null,\"line\":null,\"scenario\":\"\"}],\"rulings\":[]}\n```",
+        None,
+    );
+    assert_eq!(read_output::<QaOut>(&in_text).unwrap().findings.len(), 1);
 
-    let q = outcome(
+    let turn = outcome(
         "",
         Some(
-            json!({ "questions": [ { "id": "q1", "text": "Which?", "options": ["a", "b"], "required": true } ] }),
+            json!({ "kind": "question", "message": "First:", "question": {
+            "text": "Which?", "options": ["a", "b"], "recommendation": "a", "why": "w", "node": "D-1" },
+            "nodes": [{ "id": "D-1", "question": "Which?", "recommendation": "a", "dependsOn": [], "status": "open" }] }),
         ),
     );
-    assert_eq!(read_output::<QuestionsOut>(&q).unwrap().questions.len(), 1);
-    let empty_q = outcome("", Some(json!({ "questions": [] })));
-    assert!(read_output::<QuestionsOut>(&empty_q).is_err());
+    assert_eq!(read_output::<TurnOut>(&turn).unwrap().nodes.len(), 1);
+    let no_question = outcome(
+        "",
+        Some(json!({ "kind": "question", "message": "m", "nodes": [] })),
+    );
+    assert!(read_output::<TurnOut>(&no_question).is_err());
+    // Codex sends optional fields as null.
+    let nulls = outcome(
+        "",
+        Some(
+            json!({ "kind": "done", "message": "Done", "question": null, "nodes": [
+            { "id": "D-1", "question": "Which?", "recommendation": "", "dependsOn": [],
+              "status": "resolved", "decision": "a", "prunedWhy": null }] }),
+        ),
+    );
+    assert!(read_output::<TurnOut>(&nulls).is_ok());
+    let missed = outcome(
+        "",
+        Some(
+            json!({ "plan": "", "missed": [{ "question": "Size?", "recommendation": "50", "why": "" }] }),
+        ),
+    );
+    assert_eq!(read_output::<PlanOut>(&missed).unwrap().missed.len(), 1);
 
     let dev = outcome("Done.\n{\"summary\": \"added x\", \"handoff\": \"\"}", None);
     assert_eq!(read_output::<DevOut>(&dev).unwrap().summary, "added x");

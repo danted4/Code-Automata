@@ -12,6 +12,7 @@ import { followEvents, type StreamState } from '@/lib/api/events';
 import type { Settings } from '@/lib/api/types/Settings';
 import type { ServerEvent } from '@/lib/api/types/ServerEvent';
 import { publishAgentEvent } from '@/lib/agent-events';
+import { attentionToast } from '@/lib/attention';
 import { MCP_DROPPED_TOAST, mcpDroppedToast } from '@/lib/settings-form';
 import { useProjectStore } from '@/store/project-store';
 import { useTaskStore } from '@/store/task-store';
@@ -42,8 +43,16 @@ function handle(project: string, event: ServerEvent) {
       void tasks.load();
       break;
     case 'task':
-      if (event.task) tasks.upsert(event.task);
-      else tasks.remove(event.taskId);
+      if (event.task) {
+        // A task that starts waiting for the user says so (the desktop app also notifies when
+        // its window is not focused).
+        const shown = attentionToast(
+          tasks.tasks.find((t) => t.id === event.taskId),
+          event.task
+        );
+        if (shown) toast.info(shown.title, { description: shown.description });
+        tasks.upsert(event.task);
+      } else tasks.remove(event.taskId);
       break;
     case 'reload':
       api.tasks

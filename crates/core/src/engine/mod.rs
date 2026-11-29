@@ -12,6 +12,8 @@
 //!   reset time, also after a restart, once its project is open again ([`limits`]).
 
 pub mod checks;
+pub mod diagrams;
+pub mod discussion;
 pub mod driver;
 pub mod extract;
 pub mod limits;
@@ -36,9 +38,7 @@ use crate::error::{CoreError, Result};
 use crate::git::{self, DeleteOptions, Worktrees};
 use crate::project::ProjectDir;
 use crate::store::TaskStore;
-use crate::task::{
-    Answer, Phase, PhaseAgents, PlanningStage, RunKind, RunState, SubtaskStatus, Task,
-};
+use crate::task::{Phase, PhaseAgents, PlanningStage, RunKind, RunState, SubtaskStatus, Task};
 use crate::transitions::Mover;
 use crate::util::{now_ms, random_base36};
 
@@ -386,7 +386,7 @@ fn resume_run(t: &mut Task) {
 /// The suffixes of the files a run writes beside its log (`CommandSpec::files`).
 const RUN_FILE_SUFFIXES: [&str; 3] = [".mcp.json", ".schema.json", ".gemini-settings.json"];
 
-/// Delete run files left in `tasks/*/runs/`.
+/// Delete run files left in `tasks/*/runs/`, and the scratch folders their markers name.
 async fn sweep_run_files(tasks_dir: &std::path::Path) {
     let Ok(mut tasks) = tokio::fs::read_dir(tasks_dir).await else {
         return;
@@ -399,6 +399,8 @@ async fn sweep_run_files(tasks_dir: &std::path::Path) {
             let name = file.file_name().to_string_lossy().into_owned();
             if RUN_FILE_SUFFIXES.iter().any(|s| name.ends_with(s)) {
                 let _ = tokio::fs::remove_file(file.path()).await;
+            } else if name.ends_with(crate::proc::SCRATCH_MARKER_SUFFIX) {
+                crate::proc::sweep_scratch(&file.path());
             }
         }
     }
@@ -580,10 +582,23 @@ impl Engine {
                 ));
             }
         }
+        let approval_before = self.inner.load(id).await?.require_plan_approval;
         let task = self.inner.store.apply_patch(id, patch).await?;
         self.inner.emit(EngineEvent::TaskChanged {
             task_id: id.to_string(),
         });
+        // Plan approval switched off (by this edit) mid-discussion: the plan is written from the
+        // decisions so far, now (nothing else would start it).
+        if approval_before
+            && task.phase == Phase::Planning
+            && task.planning.stage == PlanningStage::Discussing
+            && !task.require_plan_approval
+            && task.run.is_none()
+            && !self.is_running(id)
+        {
+            self.spawn_driver(id);
+            return Ok(task);
+        }
         // Moved off the limited CLI (or model) onto one that is free: go on now.
         if let Some(run) = task
             .run
@@ -909,8 +924,8 @@ impl Engine {
             let _guard = self.inner.memory_lock.lock().await;
             if memory::read(&self.inner.project).await? != base {
                 return Err(CoreError::Invalid(
-                    "the project memory changed since you opened it (an agent added to it); \
-                     your edit was not saved."
+                    "the project memory changed since you opened it (a task marked done added \
+                     to it); your edit was not saved."
                         .into(),
                 ));
             }
@@ -1022,39 +1037,95 @@ impl Engine {
         Ok(task)
     }
 
-    /// Record the user's answers and go on to the plan. Every required question needs an answer.
-    pub async fn answer_questions(&self, id: &str, answers: Vec<(String, Answer)>) -> Result<()> {
+    /// The user's reply in the planning discussion: written to the transcript, and the next turn
+    /// answers it.
+    pub async fn reply(&self, id: &str, text: &str) -> Result<()> {
+        let mut task = self.settle(id, "replying").await?;
+        // Refused replies leave no trace; an accepted one is in the transcript before the update
+        // whose event makes the page read it.
+        step::apply_reply(&mut task, text)?;
+        self.append_discussion(id, discussion::Speaker::User, text.trim())
+            .await;
         self.inner
-            .update(id, |t| {
-                if t.phase != Phase::Planning || t.planning.stage != PlanningStage::Questions {
-                    return Err(CoreError::Invalid("there are no questions waiting".into()));
-                }
-                for (qid, answer) in answers {
-                    let q = t
-                        .planning
-                        .questions
-                        .iter_mut()
-                        .find(|q| q.id == qid)
-                        .ok_or_else(|| CoreError::Invalid(format!("no question {qid:?}")))?;
-                    q.answer = Some(answer);
-                }
-                if let Some(q) = t
-                    .planning
-                    .questions
-                    .iter()
-                    .find(|q| q.required && q.answer.is_none())
-                {
-                    return Err(CoreError::Invalid(format!(
-                        "question {:?} needs an answer",
-                        q.id
-                    )));
-                }
-                t.planning.stage = PlanningStage::Answered;
-                Ok(())
-            })
+            .update(id, |t| step::apply_reply(t, text))
             .await?;
         self.spawn_driver(id);
         Ok(())
+    }
+
+    async fn append_discussion(&self, id: &str, by: discussion::Speaker, text: &str) {
+        let entry = discussion::DiscussionEntry {
+            at: now_ms(),
+            by,
+            kind: None,
+            text: text.to_string(),
+            question: None,
+        };
+        let written = match self.inner.store.task_dir(id) {
+            Ok(dir) => discussion::append(&dir, &entry).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = written {
+            log::warn!("task {id}: could not write the discussion: {e}");
+        }
+    }
+
+    /// "Skip to plan": the plan is written from the decisions so far.
+    pub async fn skip_discussion(&self, id: &str) -> Result<()> {
+        let mut task = self.settle(id, "skipping to the plan").await?;
+        step::apply_skip(&mut task)?;
+        self.append_discussion(id, discussion::Speaker::User, "Skipped to the plan.")
+            .await;
+        self.inner.update(id, step::apply_skip).await?;
+        self.spawn_driver(id);
+        Ok(())
+    }
+
+    /// The planning discussion's transcript, oldest first.
+    pub async fn discussion(&self, id: &str) -> Result<Vec<discussion::DiscussionEntry>> {
+        self.inner.load(id).await?;
+        discussion::read(&self.inner.store.task_dir(id)?).await
+    }
+
+    /// Diagrams of the plan the page could not draw: one narrow planning turn fixes them, each at
+    /// most once per plan text. Already tried ones are left as they are (shown as code).
+    pub async fn fix_diagrams(
+        &self,
+        id: &str,
+        blocks: &[crate::task::DiagramError],
+    ) -> Result<Task> {
+        let task = self
+            .inner
+            .update(id, |t| {
+                if t.phase != Phase::Planning
+                    || t.planning.stage != PlanningStage::PlanReady
+                    || t.planning.revision.is_some()
+                {
+                    // Nothing to fix now (the plan moved on): not an error for the page, which
+                    // only reports what it could not draw. While a fix runs, these queue up and
+                    // run after it.
+                    return Ok(());
+                }
+                let count =
+                    u32::try_from(diagrams::blocks(t.planning.plan.as_deref().unwrap_or("")).len())
+                        .unwrap_or(u32::MAX);
+                for b in blocks {
+                    if b.index < count && !t.planning.diagrams_tried.contains(&b.index) {
+                        t.planning.diagrams_tried.push(b.index);
+                        let error: String = b.error.trim().chars().take(2000).collect();
+                        t.planning.diagram_fix.push(crate::task::DiagramError {
+                            index: b.index,
+                            error,
+                        });
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        if !task.planning.diagram_fix.is_empty() {
+            self.spawn_driver(id);
+        }
+        Ok(task)
     }
 
     /// Ask for a revised plan from the user's feedback.
@@ -1075,15 +1146,11 @@ impl Engine {
 
     /// Replace the plan with the user's own text.
     pub async fn edit_plan(&self, id: &str, plan: &str) -> Result<Task> {
-        use self::output::AgentOutput as _;
-        let checked = output::PlanOut {
-            plan: plan.to_string(),
-        };
-        checked.validate().map_err(CoreError::Invalid)?;
+        output::check_plan_text(plan).map_err(CoreError::Invalid)?;
         self.inner
             .update(id, |t| {
                 require_plan_ready(t)?;
-                t.planning.plan = Some(plan.to_string());
+                t.planning.set_plan(plan.to_string());
                 Ok(())
             })
             .await
@@ -1116,6 +1183,37 @@ impl Engine {
             })
             .await?;
         self.spawn_driver(id);
+        Ok(())
+    }
+
+    /// The user's "one more round" at a review decision: the findings in `accept` (id, note) are
+    /// accepted as they are, the other open ones (and failing checks) go back to dev for exactly
+    /// one round, after which the user is asked again. With nothing left to send, the task goes on
+    /// to human review.
+    pub async fn decide_round(
+        &self,
+        id: &str,
+        accept: &[(String, String)],
+        note: &str,
+    ) -> Result<()> {
+        self.settle(id, "deciding").await?;
+        let settings = self.inner.settings();
+        self.inner
+            .update(id, |t| {
+                step::apply_decision_round(t, accept, note, &settings).map(drop)
+            })
+            .await?;
+        self.spawn_driver(id);
+        Ok(())
+    }
+
+    /// The user's "accept as is" at a review decision: every open finding to fix is accepted
+    /// with `note`, and the task moves to human review.
+    pub async fn accept_findings(&self, id: &str, note: &str) -> Result<()> {
+        self.settle(id, "accepting the findings").await?;
+        self.inner
+            .update(id, |t| step::apply_accept_all(t, note))
+            .await?;
         Ok(())
     }
 
@@ -1272,7 +1370,75 @@ impl Engine {
         self.inner.emit(EngineEvent::TaskChanged {
             task_id: id.to_string(),
         });
+        if to == Phase::Done {
+            return Ok(self.write_learnings(task).await);
+        }
         Ok(task)
+    }
+
+    /// A done task's kept learnings go into the project memory (outside the task's lock, under the
+    /// memory's), then are marked written. A memory that cannot be written is logged, and the
+    /// learnings stay for the next time the task is done.
+    async fn write_learnings(&self, task: Task) -> Task {
+        let settings = self.inner.settings();
+        let kept: Vec<String> = task
+            .learnings
+            .iter()
+            .filter(|l| l.keep && !l.written)
+            .map(|l| l.text.clone())
+            .collect();
+        if kept.is_empty() || !settings.use_project_memory {
+            return task;
+        }
+        let id = task.id.clone();
+        if let Err(e) =
+            memory::append(&self.inner.project, &self.inner.memory_lock, &kept, &id).await
+        {
+            log::warn!("task {id}: could not update the project memory: {e}");
+            return task;
+        }
+        match self
+            .inner
+            .update(&id, |t| {
+                for l in t
+                    .learnings
+                    .iter_mut()
+                    .filter(|l| l.keep && kept.contains(&l.text))
+                {
+                    l.written = true;
+                }
+                Ok(())
+            })
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                log::warn!("task {id}: could not mark its learnings written: {e}");
+                task
+            }
+        }
+    }
+
+    /// Keep or drop the task's learnings before it is done, each named by its text (a learning
+    /// the agent added since the page loaded is not changed by mistake).
+    pub async fn choose_learnings(&self, id: &str, choices: &[(String, bool)]) -> Result<Task> {
+        self.inner
+            .update(id, |t| {
+                for (text, keep) in choices {
+                    let l = t
+                        .learnings
+                        .iter_mut()
+                        .find(|l| !l.written && &l.text == text)
+                        .ok_or_else(|| {
+                            CoreError::Invalid(
+                                "the task's learnings changed; reload and choose again".into(),
+                            )
+                        })?;
+                    l.keep = *keep;
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// Open the task's pull request, or push new work to the one already open.
@@ -1359,14 +1525,23 @@ pub struct WorktreeEntry {
 /// How long a command waits for a driver that is between steps or on its way out.
 const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn require_plan_ready(t: &Task) -> Result<()> {
+/// The plan waits for the user. A diagram fix running meanwhile does not count as work on the
+/// plan: what the user does now wins, and the fix's result is dropped (`diagram_fix` cleared).
+fn require_plan_ready(t: &mut Task) -> Result<()> {
     if t.phase != Phase::Planning || t.planning.stage != PlanningStage::PlanReady {
         return Err(CoreError::Invalid(
             "there is no plan waiting for review".into(),
         ));
     }
-    if t.has_active_run() {
+    let fixing = !t.planning.diagram_fix.is_empty();
+    if t.has_active_run() && !fixing {
         return Err(CoreError::Invalid("an agent is working on the plan".into()));
     }
+    // A fix that stopped (paused, interrupted, waiting out a usage limit) goes with it, so the
+    // user's command is not left behind a halted run. An active one finishes and is dropped.
+    if fixing && t.run.as_ref().is_some_and(|r| !r.state.is_active()) {
+        t.run = None;
+    }
+    t.planning.diagram_fix.clear();
     Ok(())
 }

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use ca_core::engine::limits::{RateLimits, WakeTiming};
 use ca_core::engine::settings::{CheckCommand, Settings};
 use ca_core::engine::{Engine, EngineOptions};
-use ca_core::task::{Answer, Task};
+use ca_core::task::{DecisionReason, FindingStatus, Task};
 use ca_core::util::ROOT_REPO;
 use ca_core::{
     AgentConfig, CoreError, Phase, PlanningStage, ProjectDir, Provider, RunKind, RunState,
@@ -147,6 +147,35 @@ fn dev_answer(id: &str) -> Value {
     structured(json!({ "summary": format!("did {id}"), "handoff": format!("note from {id}") }))
 }
 
+/// A QA answer with nothing new that closes whatever earlier rounds left open (rulings on findings
+/// that do not exist are ignored).
+fn qa_pass() -> Value {
+    let rulings: Vec<Value> = (1..=6)
+        .map(|n| json!({ "id": format!("F-{n}"), "status": "closed", "why": "fixed" }))
+        .collect();
+    json!({ "summary": "works", "findings": [], "rulings": rulings })
+}
+
+/// A discussion turn asking `text` as decision `id`.
+fn turn_question(id: &str, text: &str) -> Value {
+    json!({ "kind": "question", "message": format!("Before the plan: {text}"),
+        "question": { "text": text, "options": ["cursor", "offset"], "recommendation": "cursor",
+                      "why": "stable", "node": id },
+        "nodes": [{ "id": id, "question": text, "recommendation": "cursor", "dependsOn": [], "status": "open" }] })
+}
+
+/// A discussion turn that ends it, with these (id, question, decision).
+fn turn_done(decided: &[(&str, &str, &str)]) -> Value {
+    let nodes: Vec<Value> = decided
+        .iter()
+        .map(|(id, q, d)| {
+            json!({ "id": id, "question": q, "recommendation": "", "dependsOn": [],
+                                   "status": "resolved", "decision": d })
+        })
+        .collect();
+    json!({ "kind": "done", "message": "Decided:\n1. cursor", "nodes": nodes })
+}
+
 fn standard_rules(devs: usize, _once_dir: &Path) -> Vec<Value> {
     let mut subtasks: Vec<Value> = (1..=devs)
         .map(|i| json!({ "id": format!("dev-{i}"), "kind": "dev", "title": format!("Step {i}"), "detail": format!("Do step {i}") }))
@@ -158,10 +187,11 @@ fn standard_rules(devs: usize, _once_dir: &Path) -> Vec<Value> {
             { "write": { "path": "resumed.txt", "content": "resumed" } },
             dev_answer("resumed")
         ]}),
-        json!({ "whenPrompt": "# Planning: clarifying questions", "steps": [
-            structured(json!({ "questions": [
-                { "id": "q1", "text": "Cursor or offset?", "options": ["cursor", "offset"], "required": true }
-            ]}))
+        json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+            structured(turn_question("D-1", "Cursor or offset?"))
+        ]}),
+        json!({ "whenPrompt": "# Planning: discussion turn 2", "steps": [
+            structured(turn_done(&[("D-1", "Cursor or offset?", "cursor")]))
         ]}),
         json!({ "whenPrompt": "Revise the implementation plan", "steps": [
             structured(json!({ "plan": format!("{PLAN}\n\nREVISED") }))
@@ -176,9 +206,8 @@ fn standard_rules(devs: usize, _once_dir: &Path) -> Vec<Value> {
             { "write": { "path": "fixed.txt", "content": "fixed" } },
             dev_answer("rework")
         ]}),
-        json!({ "whenPrompt": "(qa-1)", "steps": [
-            structured(json!({ "passed": true, "summary": "works", "findings": [] }))
-        ]}),
+        json!({ "whenPrompt": "(qa-1)", "steps": [structured(qa_pass())] }),
+        json!({ "whenPrompt": "(qa-review)", "steps": [structured(qa_pass())] }),
     ];
     for i in 1..=devs {
         rules.push(json!({ "whenPrompt": format!("(dev-{i})"), "steps": [
@@ -483,9 +512,10 @@ async fn later_subtasks_get_the_plan_and_handoffs_and_checkpoints_squash_into_th
     let t = engine.get_task(&task.id).await.unwrap().unwrap();
     assert_eq!(t.phase, Phase::HumanReview);
     assert!(
-        t.review.feedback.is_none(),
-        "a passing review must clear old findings"
+        t.open_fixes().next().is_none(),
+        "a passing review closes the user's request"
     );
+    assert_eq!(t.finding("F-1").unwrap().raised_by, "you");
     assert!(!current(&t), "not pushed yet: the PR lacks the rework");
     std::fs::remove_file(env.path("gh-args")).unwrap();
     assert_eq!(pr_url(&engine, &task.id).await, url);
@@ -873,17 +903,17 @@ async fn a_hanging_agent_fails_with_a_timeout() {
 // 7 ------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn planning_with_approval_asks_waits_revises_and_leaves_no_files() {
+async fn planning_with_approval_discusses_waits_revises_and_leaves_no_files() {
     let env = Env::new().await;
     let agent = env.agent(
         1,
-        vec![json!({ "whenPrompt": "# Planning: clarifying questions", "steps": [
-            { "spawnChild": { "command": "echo leak > leak.txt" } },
-            { "sleepMs": 200 },
-            structured(json!({ "questions": [
-                { "id": "q1", "text": "Cursor or offset?", "options": ["cursor", "offset"], "required": true }
-            ]}))
-        ]})],
+        vec![
+            json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+                { "spawnChild": { "command": "echo leak > leak.txt" } },
+                { "sleepMs": 200 },
+                structured(turn_question("D-1", "Cursor or offset?"))
+            ]}),
+        ],
     );
     let engine = env.engine().await;
     let task = engine
@@ -892,41 +922,47 @@ async fn planning_with_approval_asks_waits_revises_and_leaves_no_files() {
         .unwrap();
 
     let t = run_to_end(&engine, &task.id).await;
-    assert_eq!(t.planning.stage, PlanningStage::Questions);
-    assert_eq!(t.planning.questions.len(), 1);
+    assert_eq!(t.planning.stage, PlanningStage::Discussing);
+    let d = &t.planning.discussion;
+    assert_eq!(d.nodes.len(), 1);
+    assert_eq!(d.question.as_ref().unwrap().text, "Cursor or offset?");
+    assert!(d.pending.is_none() && d.session.is_some() && d.turns == 1);
     assert!(
         !env.worktree(&task.id).join("leak.txt").exists(),
         "a planning agent's file survived"
     );
+    assert!(
+        engine.reply(&task.id, "  ").await.is_err(),
+        "a reply needs words"
+    );
 
-    let unanswered = engine.answer_questions(&task.id, vec![]).await;
-    assert!(unanswered.is_err(), "a required question needs an answer");
-    engine
-        .answer_questions(
-            &task.id,
-            vec![(
-                "q1".into(),
-                Answer {
-                    choice: Some("cursor".into()),
-                    note: None,
-                },
-            )],
-        )
-        .await
-        .unwrap();
+    engine.reply(&task.id, "cursor, please").await.unwrap();
     engine.wait_idle(&task.id).await;
     let t = engine.get_task(&task.id).await.unwrap().unwrap();
     assert_eq!(
         t.planning.stage,
         PlanningStage::PlanReady,
-        "waits for approval"
+        "the discussion ended, and the plan waits for approval"
     );
+    // The second turn resumed the first turn's session and carried the reply.
+    let second = &env.prompts_with("# Planning: discussion turn 2")[0];
+    assert_eq!(second["resume"], true);
+    let second = second["prompt"].as_str().unwrap();
+    assert!(second.contains("# The user says\n\ncursor, please"));
+    assert!(
+        second.contains("**Task:** Plan me"),
+        "a resumed turn sees the task as it stands"
+    );
+    let words = engine.discussion(&task.id).await.unwrap();
+    let said: Vec<_> = words.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[1] == "cursor, please" && said[2].starts_with("Decided"));
     assert!(
         env.prompts_with("# Planning: implementation plan")[0]["prompt"]
             .as_str()
             .unwrap()
-            .contains("cursor"),
-        "the answer must reach the plan prompt"
+            .contains("**cursor**"),
+        "the decision must reach the plan prompt"
     );
 
     engine.revise_plan(&task.id, "more detail").await.unwrap();
@@ -939,6 +975,299 @@ async fn planning_with_approval_asks_waits_revises_and_leaves_no_files() {
     engine.wait_idle(&task.id).await;
     let t = engine.get_task(&task.id).await.unwrap().unwrap();
     assert_eq!(t.phase, Phase::HumanReview);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plan_step_sends_missed_decisions_back_once_and_skip_goes_straight_to_the_plan() {
+    let env = Env::new().await;
+    let missed = json!({ "whenPrompt": "# Planning: implementation plan", "onceFile": env.once("missed"),
+        "steps": [structured(json!({ "plan": "", "missed": [
+            { "question": "What page size?", "recommendation": "50", "why": "the plan needs it" }
+        ] }))] });
+    let third = json!({ "whenPrompt": "# Planning: discussion turn 3", "steps": [
+        structured(json!({ "kind": "done", "message": "Done", "nodes": [
+            { "id": "D-1", "question": "Cursor or offset?", "recommendation": "", "dependsOn": [],
+              "status": "resolved", "decision": "cursor" },
+            { "id": "D-2", "question": "What page size?", "recommendation": "50", "dependsOn": [],
+              "status": "resolved", "decision": "50" }
+        ] }))
+    ]});
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Missed", "", env.agent(1, vec![missed, third]), true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    engine.reply(&task.id, "cursor").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    // The plan step found D-2 missing: the discussion took it up on its own and settled it.
+    let d = &t.planning.discussion;
+    assert!(d.missed_used, "{t:?}");
+    assert_eq!(d.nodes.len(), 2);
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady, "{t:?}");
+    let turn3 = &env.prompts_with("# Planning: discussion turn 3")[0];
+    assert!(
+        turn3["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("# The plan step found\n\nBefore writing the plan")
+    );
+    // The second plan prompt may not send anything back again.
+    let plans = env.prompts_with("# Planning: implementation plan");
+    assert_eq!(plans.len(), 2);
+    assert!(
+        plans[1]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("`missed` stays empty")
+    );
+
+    // Skip: no turns at all, straight to the plan.
+    let skip = engine
+        .create_task("Skip", "", env.agent(1, vec![]), true)
+        .await
+        .unwrap();
+    engine.skip_discussion(&skip.id).await.unwrap();
+    engine.wait_idle(&skip.id).await;
+    let t = engine.get_task(&skip.id).await.unwrap().unwrap();
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady);
+    assert!(t.planning.discussion.skipped && t.planning.discussion.turns == 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diagram_the_page_could_not_draw_is_fixed_once_in_place() {
+    let env = Env::new().await;
+    let plan = "# Plan\n\n## Overview\nPage the list.\n\n```mermaid\nflowchart LR\n  A(list (old)) --> B\n```\n\n## Implementation Steps\n1. one\n";
+    let planned = json!({ "whenPrompt": "# Planning: implementation plan", "steps": [
+        structured(json!({ "plan": plan }))
+    ]});
+    let fix = json!({ "whenPrompt": "# Planning: fix diagrams", "steps": [
+        structured(json!({ "diagrams": [{ "index": 0, "code": "flowchart LR\n  A[\"list (old)\"] --> B" }] }))
+    ]});
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Diagram", "", env.agent(1, vec![planned, fix]), true)
+        .await
+        .unwrap();
+    engine.skip_discussion(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let blocks = vec![ca_core::task::DiagramError {
+        index: 0,
+        error: "Parse error on line 2".into(),
+    }];
+    let t = engine.fix_diagrams(&task.id, &blocks).await.unwrap();
+    assert_eq!(t.planning.diagrams_tried, [0]);
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    let plan_now = t.planning.plan.as_deref().unwrap();
+    assert!(plan_now.contains("A[\"list (old)\"] --> B"), "{plan_now}");
+    assert!(
+        plan_now.contains("## Implementation Steps\n1. one"),
+        "the rest is untouched"
+    );
+    assert!(t.planning.diagram_fix.is_empty() && t.run.is_none());
+    let prompt = &env.prompts_with("# Planning: fix diagrams")[0];
+    assert!(
+        prompt["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Parse error on line 2")
+    );
+    // Once per plan: asking again for the same diagram does nothing.
+    engine.fix_diagrams(&task.id, &blocks).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    assert_eq!(env.prompts_with("# Planning: fix diagrams").len(), 1);
+    // The plan is still waiting for approval.
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approving_while_a_diagram_fix_is_halted_drops_the_fix_and_goes_on() {
+    let env = Env::new().await;
+    let plan = "# Plan\n\n## Overview\nPage it.\n\n```mermaid\nflowchart LR\n  A(x (y)) --> B\n```\n\n## Steps\n1. one\n";
+    let planned = json!({ "whenPrompt": "# Planning: implementation plan", "steps": [
+        structured(json!({ "plan": plan }))
+    ]});
+    let hang = json!({ "whenPrompt": "# Planning: fix diagrams", "steps": [{ "hang": true }] });
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Halted fix", "", env.agent(1, vec![planned, hang]), true)
+        .await
+        .unwrap();
+    engine.skip_discussion(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let broken = vec![ca_core::task::DiagramError {
+        index: 0,
+        error: "Parse error".into(),
+    }];
+    engine.fix_diagrams(&task.id, &broken).await.unwrap();
+    for _ in 0..200 {
+        if engine
+            .get_task(&task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .has_active_run()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The user edits the plan while the fix runs: that drops the fix; the page reports the new
+    // text's broken diagram, which waits for the run to end instead of being lost.
+    let edited = plan.replace("Page it.", "Page it, edited.");
+    engine.edit_plan(&task.id, &edited).await.unwrap();
+    let t = engine.fix_diagrams(&task.id, &broken).await.unwrap();
+    assert_eq!(
+        t.planning.diagram_fix.len(),
+        1,
+        "queued behind the running fix"
+    );
+    assert!(t.has_active_run());
+    engine.pause(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.run.as_ref().map(|r| r.state), Some(RunState::Paused));
+    // Approving does not leave the task behind the paused fix.
+    engine.approve_plan(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.phase, Phase::HumanReview, "{t:?}");
+    assert_eq!(
+        t.planning.plan.as_deref(),
+        Some(edited.as_str()),
+        "the fix's result is not applied"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_drops_a_decision_gets_a_repair_and_a_lost_session_starts_fresh() {
+    let env = Env::new().await;
+    // Turn 2 first answers without D-1 (refused: repair), then properly.
+    let dropped = json!({ "whenPrompt": "# Planning: discussion turn 2", "onceFile": env.once("drop"),
+        "steps": [structured(json!({ "kind": "question", "message": "Next",
+            "question": { "text": "Size?", "options": [], "recommendation": "50", "why": "", "node": "D-2" },
+            "nodes": [{ "id": "D-2", "question": "Size?", "recommendation": "50", "dependsOn": [], "status": "open" }] }))] });
+    let repaired = json!({ "whenPrompt": "the tree lost D-1", "steps": [
+        structured(json!({ "kind": "question", "message": "Next",
+            "question": { "text": "Size?", "options": [], "recommendation": "50", "why": "", "node": "D-2" },
+            "nodes": [
+                { "id": "D-1", "question": "Cursor or offset?", "recommendation": "", "dependsOn": [],
+                  "status": "resolved", "decision": "cursor" },
+                { "id": "D-2", "question": "Size?", "recommendation": "50", "dependsOn": ["D-1"], "status": "open" }
+            ] }))
+    ]});
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Tree", "", env.agent(1, vec![dropped, repaired]), true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    engine.reply(&task.id, "cursor").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    let ids: Vec<_> = t
+        .planning
+        .discussion
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .collect();
+    assert_eq!(ids, ["D-1", "D-2"], "{t:?}");
+    assert_eq!(t.planning.stage, PlanningStage::Discussing);
+
+    // The planning CLI changed: the next turn starts a fresh session with the transcript.
+    TaskStore::new(&env.project)
+        .update(&task.id, |t| {
+            t.planning.discussion.session = Some(ca_core::task::DiscussionSession {
+                id: "other".into(),
+                provider: ca_core::Provider::Claude,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    engine.reply(&task.id, "50").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let turn3 = env.prompts_with("# Planning: discussion turn 3");
+    assert_eq!(
+        turn3[0]["resume"], false,
+        "a session from another CLI is not resumed"
+    );
+    let prompt = turn3[0]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("# The discussion so far") && prompt.contains("**The user:** cursor"));
+    assert!(
+        !prompt.contains("**The user:** 50"),
+        "the reply this turn answers is not repeated from the transcript"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_no_turn_answered_reaches_the_plan_and_only_turning_approval_off_starts_it() {
+    let env = Env::new().await;
+    // Turn 2 hangs, so the reply is never answered.
+    let hang =
+        json!({ "whenPrompt": "# Planning: discussion turn 2", "steps": [{ "hang": true }] });
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Offset", "", env.agent(1, vec![hang]), true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    // A refused reply leaves no trace in the transcript.
+    let before = engine.discussion(&task.id).await.unwrap().len();
+    assert!(engine.reply(&task.id, " ").await.is_err());
+    assert_eq!(engine.discussion(&task.id).await.unwrap().len(), before);
+    engine.reply(&task.id, "Offset, not cursor").await.unwrap();
+    for _ in 0..200 {
+        if engine
+            .get_task(&task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .has_active_run()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    engine.pause(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    // Paused mid-turn with the reply pending; drop the paused run, as if the user moved on.
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert!(t.planning.discussion.pending.is_some());
+    TaskStore::new(&env.project)
+        .update(&task.id, |t| {
+            t.run = None;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut title = serde_json::Map::new();
+    title.insert("title".into(), json!("Offset paging"));
+    engine.patch_task(&task.id, &title).await.unwrap();
+    assert!(
+        !engine.is_running(&task.id),
+        "an edit that leaves approval alone starts nothing"
+    );
+    // Switching approval off writes the plan, with the reply as the user's last word.
+    let mut off = serde_json::Map::new();
+    off.insert("requirePlanApproval".into(), json!(false));
+    engine.patch_task(&task.id, &off).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let plan_prompt = &env.prompts_with("# Planning: implementation plan")[0];
+    assert!(
+        plan_prompt["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("> Offset, not cursor")
+    );
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert!(
+        t.planning.discussion.pending.is_none(),
+        "cleared with the plan"
+    );
 }
 
 // 8 ------------------------------------------------------------------------------------------
@@ -966,7 +1295,7 @@ async fn failing_checks_start_a_rework_round_with_the_output() {
     assert_eq!(t.phase, Phase::HumanReview, "{t:?}");
     let rework = t.subtask("rework-1").unwrap();
     assert_eq!(rework.rework_round, Some(1));
-    assert_eq!(rework.title, "Reworking (1/2)");
+    assert_eq!(rework.title, "Rework round 1");
     assert!(
         env.prompts_with("(rework-1)")[0]["prompt"]
             .as_str()
@@ -979,13 +1308,14 @@ async fn failing_checks_start_a_rework_round_with_the_output() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn checks_that_never_pass_end_in_human_review_with_the_findings() {
+async fn checks_that_never_pass_wait_for_a_decision_after_the_limit() {
     let env = Env::new().await;
     env.settings(|s| {
         s.checks = Some(vec![CheckCommand {
             name: "always".into(),
             command: "echo broken&& exit 1".into(),
         }]);
+        s.rework_limit = Some(2);
     })
     .await;
     let engine = env.engine().await;
@@ -994,15 +1324,25 @@ async fn checks_that_never_pass_end_in_human_review_with_the_findings() {
         .await
         .unwrap();
     let t = run_to_end(&engine, &task.id).await;
-    assert_eq!(t.phase, Phase::HumanReview);
+    assert_eq!(t.phase, Phase::AiReview, "{t:?}");
     assert_eq!(t.review.rework_count, 2);
-    assert!(
-        t.review
-            .feedback
-            .as_deref()
-            .unwrap()
-            .contains("Unresolved after 2")
+    assert_eq!(
+        t.review.decision.as_ref().map(|d| d.reason),
+        Some(DecisionReason::Limit)
     );
+    assert!(
+        engine
+            .move_task(&task.id, Phase::HumanReview)
+            .await
+            .is_err(),
+        "a drag cannot skip the decision"
+    );
+    engine
+        .accept_findings(&task.id, "known flaky")
+        .await
+        .unwrap();
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.phase, Phase::HumanReview);
     let qa = t.subtask("qa-1").unwrap();
     assert_eq!(qa.status, SubtaskStatus::Skipped);
     assert!(qa.skipped_reason.is_some());
@@ -1018,7 +1358,10 @@ async fn a_failing_qa_verdict_starts_rework_and_qa_changes_are_discarded() {
         vec![json!({ "whenPrompt": "(qa-1)", "onceFile": env.once("qa"), "steps": [
             { "spawnChild": { "command": "echo x > qa-leak.txt&& git add -A&& git -c user.email=q@q -c user.name=q commit -qm qa-commit" } },
             { "sleepMs": 300 },
-            structured(json!({ "passed": false, "summary": "broken", "findings": ["the cursor is ignored"] }))
+            structured(json!({ "summary": "broken", "rulings": [], "findings": [
+                { "kind": "fix", "title": "the cursor is ignored", "file": "src/api.rs", "line": 4,
+                  "scenario": "GET /items?cursor=abc returns the first page" }
+            ] }))
         ]})],
     );
     let engine = env.engine().await;
@@ -1031,7 +1374,13 @@ async fn a_failing_qa_verdict_starts_rework_and_qa_changes_are_discarded() {
             .unwrap()
             .contains("the cursor is ignored")
     );
-    assert!(t.subtask("qa-1").unwrap().verdict.as_ref().unwrap().passed);
+    let f = t.finding("F-1").unwrap();
+    assert_eq!(
+        f.status,
+        FindingStatus::Closed,
+        "the second round closed it"
+    );
+    assert_eq!(t.subtask("rework-1").unwrap().fixes, ["F-1"]);
     let wt = env.worktree(&task.id);
     assert!(!wt.join("qa-leak.txt").exists());
     let log = git(&wt, &["log", "--format=%s"]);
@@ -1458,7 +1807,7 @@ async fn skipping_a_halted_subtask_drops_its_partial_work() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn answering_right_as_the_driver_stops_is_not_lost() {
+async fn replying_right_as_the_driver_stops_is_not_lost() {
     for _ in 0..5 {
         let env = Env::new().await;
         let engine = env.engine().await;
@@ -1468,33 +1817,21 @@ async fn answering_right_as_the_driver_stops_is_not_lost() {
             .unwrap();
         let mut events = engine.subscribe();
         engine.start(&task.id).await.unwrap();
-        // Answer the moment the questions are written, while the driver is still leaving.
+        // Reply the moment the first turn is written, while the driver is still leaving.
         loop {
             let _ = events.recv().await;
             let t = engine.get_task(&task.id).await.unwrap().unwrap();
-            if t.planning.stage == PlanningStage::Questions {
+            if t.planning.stage == PlanningStage::Discussing {
                 break;
             }
         }
-        engine
-            .answer_questions(
-                &task.id,
-                vec![(
-                    "q1".into(),
-                    Answer {
-                        choice: Some("cursor".into()),
-                        note: None,
-                    },
-                )],
-            )
-            .await
-            .unwrap();
+        engine.reply(&task.id, "cursor").await.unwrap();
         engine.wait_idle(&task.id).await;
         let t = engine.get_task(&task.id).await.unwrap().unwrap();
         assert_eq!(
             t.planning.stage,
             PlanningStage::PlanReady,
-            "the answer was dropped"
+            "the reply was dropped"
         );
     }
 }
@@ -2130,7 +2467,7 @@ prompt=$(cat)
 echo "$*" >> '{}'
 case "$prompt" in
   *"Break the approved plan"*) out='{{"subtasks":[{{"id":"dev-1","kind":"dev","title":"a","detail":"d"}},{{"id":"qa-1","kind":"qa","title":"q","detail":"d"}}]}}' ;;
-  *"(qa-1)"*) out='{{"passed":true,"summary":"ok","findings":[]}}' ;;
+  *"(qa-1)"*|*"(qa-review)"*) out='{{"summary":"ok","findings":[],"rulings":[]}}' ;;
   *"(dev-1)"*) out='{{"summary":"did it","handoff":""}}' ;;
   *) out='{{"plan":"# Plan\n\n## Steps\n1. do the thing, well enough to act on"}}' ;;
 esac
@@ -2190,13 +2527,97 @@ async fn opening_a_project_sweeps_run_files_a_crash_left() {
         std::fs::write(runs.join(name), "secret").unwrap();
     }
     std::fs::write(runs.join("r-1-run.events.ndjson"), "{}\n").unwrap();
+    // A crashed run's scratch folder, and a marker naming a folder that is not one.
+    // A crashed run's folder (the name a scratch folder has: ca- and 8 characters).
+    let scratch = tempfile::Builder::new()
+        .prefix("ca-")
+        .rand_bytes(8)
+        .tempdir_in(std::env::temp_dir())
+        .unwrap()
+        .keep();
+    std::fs::create_dir_all(scratch.join("sub")).unwrap();
+    std::fs::write(scratch.join("sub/f"), "x").unwrap();
+    std::fs::write(
+        runs.join("r-1-run.scratch"),
+        scratch.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let not_ours = env.path("keep-me");
+    std::fs::create_dir_all(&not_ours).unwrap();
+    std::fs::write(
+        runs.join("r-2-run.scratch"),
+        not_ours.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
     let _engine = env.engine().await;
+    assert!(!scratch.exists(), "the crash's scratch folder is removed");
+    assert!(
+        not_ours.exists(),
+        "only a scratch folder in the temp folder is ever removed"
+    );
     let left: Vec<String> = std::fs::read_dir(&runs)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left, ["r-1-run.events.ndjson"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn each_agent_run_gets_its_own_scratch_folder_which_goes_with_it() {
+    let env = Env::new().await;
+    let seen = env.path("scratch.txt");
+    let record = json!({ "whenPrompt": "(dev-1)", "steps": [
+        { "spawnChild": { "command": format!(
+            "echo \"$CODE_AUTOMATA_SCRATCH ${{TMPDIR:-unset}}\" >> '{}'", seen.display()) } },
+        { "sleepMs": 200 },
+        { "write": { "path": "dev-1.txt", "content": "1" } },
+        dev_answer("dev-1")
+    ]});
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Tmp", "", env.agent(1, vec![record]), false)
+        .await
+        .unwrap();
+    let t = run_to_end(&engine, &task.id).await;
+    assert_eq!(t.phase, Phase::HumanReview, "{t:?}");
+    let line = std::fs::read_to_string(&seen).unwrap();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(words.len(), 2, "{line}");
+    let dir = std::path::Path::new(words[0]);
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("ca-"),
+        "{line}"
+    );
+    // The temp folder tools use is left alone: a daemon the run starts may outlive it.
+    assert_ne!(
+        words[1], words[0],
+        "TMPDIR is not the scratch folder: {line}"
+    );
+    // Removed after the run (off the async runtime, so give it a moment).
+    for _ in 0..100 {
+        if !dir.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!dir.exists(), "removed after the run");
+    let runs = env.project.tasks_dir().join(&task.id).join("runs");
+    for _ in 0..100 {
+        let left = std::fs::read_dir(&runs)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".scratch"));
+        if !left {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("a marker was left");
 }
 
 // Project memory -----------------------------------------------------------------------------------
@@ -2208,7 +2629,7 @@ async fn learnings_go_into_the_project_memory_and_later_prompts() {
     let learn = json!({ "whenPrompt": "(dev-1)", "onceFile": env.once("learn"), "steps": [
         { "write": { "path": "dev-1.txt", "content": "1" } },
         structured(json!({ "summary": "did dev-1", "handoff": "",
-            "learnings": ["Tests need DATABASE_URL set", "  "] }))
+            "learnings": ["Tests need DATABASE_URL set", "  ", "The dev box runs Node 24", "a", "b"] }))
     ]});
     let first = engine
         .create_task("First", "", env.agent(1, vec![learn]), false)
@@ -2216,6 +2637,45 @@ async fn learnings_go_into_the_project_memory_and_later_prompts() {
         .unwrap();
     let done = run_to_end(&engine, &first.id).await;
     assert_eq!(done.phase, Phase::HumanReview, "{:?}", done.run);
+    // Held on the task, at most three from one run, until the task is done.
+    let held: Vec<&str> = done.learnings.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(
+        held,
+        [
+            "Tests need DATABASE_URL set",
+            "The dev box runs Node 24",
+            "a"
+        ]
+    );
+    assert_eq!(engine.memory().await.unwrap().text, "");
+    // The user drops the machine-specific one and the trivia, then marks it done.
+    assert!(
+        engine
+            .choose_learnings(&first.id, &[("Not one of them".into(), false)])
+            .await
+            .is_err(),
+        "a choice names a learning the task holds"
+    );
+    engine
+        .choose_learnings(
+            &first.id,
+            &[
+                ("The dev box runs Node 24".into(), false),
+                ("a".into(), false),
+            ],
+        )
+        .await
+        .unwrap();
+    let t = engine.move_task(&first.id, Phase::Done).await.unwrap();
+    assert!(t.learnings[0].written && !t.learnings[1].written);
+    let memory = engine.memory().await.unwrap();
+    assert!(!memory.text.contains("Node 24"), "{}", memory.text);
+    // Reopened and done again: nothing is written twice.
+    engine
+        .move_task(&first.id, Phase::HumanReview)
+        .await
+        .unwrap();
+    engine.move_task(&first.id, Phase::Done).await.unwrap();
     let memory = engine.memory().await.unwrap();
     assert!(
         memory
@@ -2256,7 +2716,9 @@ async fn learnings_go_into_the_project_memory_and_later_prompts() {
         .create_task("Third", "", env.agent(1, vec![note]), false)
         .await
         .unwrap();
-    run_to_end(&engine, &third.id).await;
+    let t = run_to_end(&engine, &third.id).await;
+    assert!(t.learnings.is_empty(), "with memory off nothing is held");
+    engine.move_task(&third.id, Phase::Done).await.unwrap();
     assert_eq!(engine.memory().await.unwrap().text, "");
 }
 
@@ -2278,6 +2740,7 @@ async fn an_edit_of_the_memory_from_before_a_learning_is_refused() {
         .await
         .unwrap();
     run_to_end(&engine, &task.id).await;
+    engine.move_task(&task.id, Phase::Done).await.unwrap();
     let now = std::fs::read_to_string(&file).unwrap();
     assert!(
         now.starts_with(start) && now.contains("Agent line"),

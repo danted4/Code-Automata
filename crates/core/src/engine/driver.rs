@@ -14,19 +14,22 @@ use serde_json::Value;
 
 use super::limits::{self, Limit, LimitScope, now_secs};
 use super::output::{
-    AgentOutput, DevOut, PlanOut, QaOut, QuestionsOut, SubtaskKindOut, SubtasksOut, TriageOut,
-    TriageVerdict, read_output,
+    AgentOutput, DevOut, PlanOut, QaOut, SubtaskKindOut, SubtasksOut, TriageOut, TriageVerdict,
+    TurnOut, read_output,
 };
 use super::reconcile::process_started;
 use super::runlog::{RunLogLine, RunLogWriter};
 use super::settings::Settings;
-use super::step::{AgentStep, Step, apply_finish_review, apply_rework, next_step};
+use super::step::{
+    AgentStep, Step, apply_decide, apply_dev_answers, apply_finish_review, apply_qa_answer,
+    apply_rework, next_step,
+};
 use super::{Control, EngineEvent, Halt, Inner, RepoWorktree, checks, prompts};
 use crate::agent::{self, Access, AgentEvent, Outcome, OutcomeKind, RunRequest};
 use crate::error::{CoreError, Result};
 use crate::git::{self, Worktrees};
 use crate::task::{
-    Phase, PlanningStage, QaVerdict, Question, Run, RunKind, RunState, Subtask, SubtaskKind,
+    ENGINE_REVIEW_ID, Phase, PlanningStage, Run, RunKind, RunState, Subtask, SubtaskKind,
     SubtaskStatus, Task,
 };
 use crate::transitions::{Mover, apply_move};
@@ -84,6 +87,10 @@ pub(crate) async fn drive(inner: Arc<Inner>, id: &str, control: &Control) {
             },
             Step::Rework(cause) => inner
                 .update(id, |t| apply_rework(t, cause, &settings).map(drop))
+                .await
+                .map(drop),
+            Step::Decide(reason) => inner
+                .update(id, |t| apply_decide(t, reason))
                 .await
                 .map(drop),
             Step::FinishReview => inner.update(id, apply_finish_review).await.map(drop),
@@ -287,7 +294,12 @@ async fn run_checks(
     for (repo, wt, expected, commands) in plan {
         // A halt drops the running check, whose guard kills its process group.
         let runs = tokio::select! {
-            runs = checks::run_all(&wt, &commands.commands, inner.bins.path_var(), settings.timeouts.check()) => runs,
+            runs = checks::run_all(
+                &wt,
+                &commands.commands,
+                inner.bins.path_var(),
+                settings.timeouts.check(),
+            ) => runs,
             () = control.halted() => {
                 git::discard_to(&wt, &expected).await?;
                 let state = control.halt_requested().map_or(RunState::Interrupted, halted_state);
@@ -364,7 +376,9 @@ async fn run_agent(
     control: &Control,
 ) -> Result<bool> {
     let (kind, subtask_id, access) = match &step {
-        AgentStep::Questions | AgentStep::Plan => (RunKind::Plan, None, Access::ReadOnly),
+        AgentStep::Turn | AgentStep::Plan | AgentStep::FixDiagrams => {
+            (RunKind::Plan, None, Access::ReadOnly)
+        }
         AgentStep::Subtasks => (RunKind::SubtaskGen, None, Access::ReadOnly),
         AgentStep::Dev(s) => (RunKind::Dev, Some(s.clone()), Access::Full),
         AgentStep::Qa(s) => (RunKind::Qa, Some(s.clone()), Access::Review),
@@ -449,46 +463,180 @@ async fn run_agent(
     let pctx = prompts::PromptContext {
         layout: layout.as_ref(),
         memory: memory.as_deref(),
+        provider: Some(provider),
     };
     let layout = &pctx;
 
     match step {
-        AgentStep::Questions => {
-            let Attempt::Answer(q) =
-                attempt::<QuestionsOut>(&ctx, &task, prompts::questions(&task, layout), None)
-                    .await?
+        AgentStep::Turn => {
+            // The session that holds the conversation, if this phase's CLI made it and resumes.
+            let caps = agent::capabilities(provider);
+            let session = task
+                .planning
+                .discussion
+                .session
+                .as_ref()
+                .filter(|s| s.provider == provider && caps.resume)
+                .map(|s| s.id.clone());
+            let recent = if session.is_some() {
+                String::new()
+            } else {
+                // A fresh session gets the last turns from the transcript.
+                let dir = inner.store.task_dir(id)?;
+                let mut entries = super::discussion::read(&dir).await.unwrap_or_default();
+                // The reply this turn answers is in the prompt already: not twice.
+                let d = &task.planning.discussion;
+                if let Some(p) = d.pending.as_deref()
+                    && entries.last().is_some_and(|e| e.text.trim() == p.trim())
+                {
+                    entries.pop();
+                }
+                super::discussion::recent_text(&entries, 12)
+            };
+            let prompt = prompts::turn(&task, session.is_some(), &recent, layout);
+            let check = |v: &TurnOut| super::step::check_turn(&task, v);
+            let resumed = session.is_some();
+            let Attempt::Answer(out) =
+                attempt_checked::<TurnOut>(&ctx, &task, prompt, session, &check).await?
             else {
+                if resumed {
+                    forget_failed_session(inner, id).await;
+                }
                 return Ok(false);
             };
-            finish(&ctx, |t| {
-                t.planning.questions = q
-                    .questions
-                    .into_iter()
-                    .map(|q| Question {
-                        id: q.id,
-                        text: q.text,
-                        options: q.options,
-                        required: q.required,
-                        answer: None,
-                    })
-                    .collect();
-                t.planning.stage = PlanningStage::Questions;
-                Ok(())
-            })
-            .await
+            let dir = inner.store.task_dir(id)?;
+            let entry = super::discussion::DiscussionEntry {
+                at: now_ms(),
+                by: super::discussion::Speaker::Agent,
+                kind: Some(out.kind),
+                text: out.message.trim().to_string(),
+                question: out.question.as_ref().map(|q| crate::task::TurnQuestion {
+                    text: q.text.trim().to_string(),
+                    options: q.options.clone(),
+                    recommendation: q.recommendation.trim().to_string(),
+                    why: q.why.trim().to_string(),
+                    node: q.node.clone(),
+                }),
+            };
+            // Written once the turn is recorded (a refused write reruns the turn, which must not
+            // leave it twice), then the task is touched so the page reads it.
+            let done = finish_then(
+                &ctx,
+                |t| {
+                    // The run's session (recorded as the agent started) is the one to resume.
+                    let session = t
+                        .run
+                        .as_ref()
+                        .and_then(|r| r.session_id.clone())
+                        .map(|id| crate::task::DiscussionSession { id, provider });
+                    super::step::apply_turn(t, out, session)
+                },
+                || async move {
+                    if let Err(e) = super::discussion::append(&dir, &entry).await {
+                        log::warn!("task {id}: could not write the discussion: {e}");
+                    }
+                    // A change event after the entry exists, so the page reads it.
+                    let _ = inner.update(id, |_| Ok(())).await;
+                },
+            )
+            .await?;
+            Ok(done)
         }
         AgentStep::Plan => {
+            let revising = task.planning.revision.is_some();
             let prompt = match &task.planning.revision {
                 Some(feedback) => prompts::plan_revision(&task, feedback, layout),
                 None => prompts::plan(&task, settings, layout),
             };
-            let Attempt::Answer(p) = attempt::<PlanOut>(&ctx, &task, prompt, None).await? else {
+            // Missed decisions go back to the discussion once, and never from a revision.
+            let send_back = !revising && prompts::may_send_back(&task);
+            let check =
+                |p: &PlanOut| {
+                    if !p.missed.is_empty() && !send_back {
+                        Err("write the plan now; list what is still open under `## Open questions` \
+                         and leave `missed` empty"
+                        .to_string())
+                    } else {
+                        Ok(())
+                    }
+                };
+            let Attempt::Answer(p) =
+                attempt_checked::<PlanOut>(&ctx, &task, prompt, None, &check).await?
+            else {
+                return Ok(false);
+            };
+            if send_back && !p.missed.is_empty() {
+                // In the transcript before the update that shows the page the open decisions.
+                let dir = inner.store.task_dir(id)?;
+                let entry = super::discussion::DiscussionEntry {
+                    at: now_ms(),
+                    by: super::discussion::Speaker::Engine,
+                    kind: None,
+                    text: super::step::missed_note(&task, &p.missed),
+                    question: None,
+                };
+                if let Err(e) = super::discussion::append(&dir, &entry).await {
+                    log::warn!("task {id}: could not write the discussion: {e}");
+                }
+                let missed = p.missed.clone();
+                return finish(&ctx, |t| super::step::apply_missed(t, &missed).map(drop)).await;
+            }
+            // A repaired answer that still sent decisions back without a plan cannot be used.
+            if let Err(e) = super::output::check_plan_text(&p.plan) {
+                fail_run(&ctx, &format!("the agent's answer could not be used: {e}")).await?;
+                return Ok(false);
+            }
+            finish(&ctx, |t| {
+                t.planning.set_plan(p.plan);
+                t.planning.revision = None;
+                t.planning.stage = PlanningStage::PlanReady;
+                // A reply no turn answered went into this plan's prompt.
+                t.planning.discussion.pending = None;
+                t.planning.discussion.pending_from_engine = false;
+                Ok(())
+            })
+            .await
+        }
+        AgentStep::FixDiagrams => {
+            let prompt = prompts::fix_diagrams(&task, layout);
+            // What this run fixes: these blocks of this plan text.
+            let original = task.planning.plan.clone();
+            let asked: Vec<u32> = task.planning.diagram_fix.iter().map(|d| d.index).collect();
+            let Attempt::Answer(out) =
+                attempt::<super::output::DiagramsOut>(&ctx, &task, prompt, None).await?
+            else {
+                // A fix that failed leaves the diagram as code; the plan stays reviewable.
+                let _ = inner
+                    .update(id, |t| {
+                        if t.run.as_ref().is_some_and(|r| r.state == RunState::Failed) {
+                            t.run = None;
+                            t.planning.diagram_fix.clear();
+                        }
+                        Ok(())
+                    })
+                    .await;
                 return Ok(false);
             };
             finish(&ctx, |t| {
-                t.planning.plan = Some(p.plan);
-                t.planning.revision = None;
-                t.planning.stage = PlanningStage::PlanReady;
+                // Dropped when the user acted meanwhile (approved, asked for changes, edited the
+                // plan): its blocks are of a plan that is no longer there. Fixes reported since
+                // (for an edited plan) stay queued for the next run.
+                if t.planning.stage != PlanningStage::PlanReady
+                    || t.planning.plan != original
+                    || t.planning.diagram_fix.is_empty()
+                {
+                    return Ok(());
+                }
+                let fixes: Vec<(u32, String)> = out
+                    .diagrams
+                    .into_iter()
+                    .filter(|d| asked.contains(&d.index))
+                    .map(|d| (d.index, d.code))
+                    .collect();
+                if let Some(plan) = &t.planning.plan {
+                    t.planning.plan = Some(super::diagrams::splice(plan, &fixes));
+                }
+                t.planning.diagram_fix.retain(|d| !asked.contains(&d.index));
                 Ok(())
             })
             .await
@@ -525,31 +673,33 @@ async fn run_agent(
                         sub
                     })
                     .collect();
+                // Review always ends with the engine's own: a cold read of the whole diff against
+                // the task description, which does not depend on what the plan thought to check.
+                t.subtasks.push(super::step::engine_review());
+                // The earlier attempt's findings have served the new plan.
+                t.planning.previous_findings.clear();
                 Ok(())
             })
             .await
         }
         AgentStep::Qa(sub_id) => {
             let sub = sub.ok_or_else(|| CoreError::Invalid(format!("no subtask {sub_id:?}")))?;
-            let prompt = prompts::qa(&task, &sub, layout);
-            let Attempt::Answer(v) = attempt::<QaOut>(&ctx, &task, prompt, None).await? else {
+            let prompt = if sub.id == ENGINE_REVIEW_ID {
+                prompts::qa_review(&task, settings, layout)
+            } else {
+                prompts::qa(&task, &sub, layout)
+            };
+            // Every finding it must rule on gets a ruling: a missing one costs a repair turn (and
+            // after it counts as unruled, never as "not fixed").
+            let check = |v: &QaOut| super::step::check_rulings(&task, &sub_id, v);
+            let Attempt::Answer(v) =
+                attempt_checked::<QaOut>(&ctx, &task, prompt, None, &check).await?
+            else {
                 return Ok(false);
             };
             let learnings = v.learnings.clone();
-            let done = finish(&ctx, |t| {
-                if let Some(s) = t.subtask_mut(&sub_id) {
-                    s.status = SubtaskStatus::Done;
-                    s.finished_at = Some(now_ms());
-                    s.verdict = Some(QaVerdict {
-                        passed: v.passed,
-                        summary: v.summary,
-                        findings: v.findings,
-                    });
-                }
-                Ok(())
-            })
-            .await?;
-            remember(&ctx, done, &learnings).await;
+            let done = finish(&ctx, |t| apply_qa_answer(t, &sub_id, v)).await?;
+            remember(&ctx, done, &sub_id, &learnings).await;
             Ok(done)
         }
         AgentStep::Dev(sub_id) => {
@@ -577,7 +727,16 @@ async fn run_agent(
                         None => return Ok(false),
                         Some(TriageVerdict::Done) => {
                             let summary = "Judged complete by triage after an interruption.";
-                            return finish_dev(&ctx, &task, &sub, summary, "").await;
+                            return finish_dev(
+                                &ctx,
+                                &task,
+                                &sub,
+                                summary,
+                                "",
+                                Vec::new(),
+                                Vec::new(),
+                            )
+                            .await;
                         }
                         Some(TriageVerdict::Broken) => {
                             for w in &worktrees {
@@ -600,24 +759,56 @@ async fn run_agent(
             else {
                 return Ok(false);
             };
-            let done = finish_dev(&ctx, &task, &sub, &d.summary, &d.handoff).await?;
-            remember(&ctx, done, &d.learnings).await;
+            let done = finish_dev(
+                &ctx,
+                &task,
+                &sub,
+                &d.summary,
+                &d.handoff,
+                d.unverified,
+                d.answers,
+            )
+            .await?;
+            remember(&ctx, done, &sub_id, &d.learnings).await;
             Ok(done)
         }
     }
 }
 
-/// Keep a finished step's learnings in the project memory (after its result is written, outside
-/// the task's lock). A memory that cannot be written is logged, never a failed step.
-async fn remember(ctx: &Ctx<'_>, finished: bool, learnings: &[String]) {
-    if !finished || !ctx.settings.use_project_memory {
+/// A resumed discussion turn failed: its session may be expired or unknown, so the next turn
+/// starts a fresh one (with the transcript) instead of failing the same way again.
+async fn forget_failed_session(inner: &Inner, id: &str) {
+    let _ = inner
+        .update(id, |t| {
+            if t.run.as_ref().is_some_and(|r| r.state == RunState::Failed) {
+                t.planning.discussion.session = None;
+            }
+            Ok(())
+        })
+        .await;
+}
+
+/// Hold a finished step's learnings on the task (written to the project memory when it is done).
+/// A memory that cannot be read only loses the duplicate check, never the step.
+async fn remember(ctx: &Ctx<'_>, finished: bool, from: &str, learnings: &[String]) {
+    if !finished
+        || !ctx.settings.use_project_memory
+        || learnings.iter().all(|l| l.trim().is_empty())
+    {
         return;
     }
-    let inner = ctx.inner;
-    if let Err(e) =
-        super::memory::append(&inner.project, &inner.memory_lock, learnings, ctx.id).await
+    let known = super::memory::read(&ctx.inner.project)
+        .await
+        .unwrap_or_default();
+    if let Err(e) = ctx
+        .inner
+        .update(ctx.id, |t| {
+            t.add_learnings(from, learnings, &known);
+            Ok(())
+        })
+        .await
     {
-        log::warn!("task {}: could not update the project memory: {e}", ctx.id);
+        log::warn!("task {}: could not keep its learnings: {e}", ctx.id);
     }
 }
 
@@ -642,21 +833,15 @@ async fn finish_dev(
     sub: &Subtask,
     summary: &str,
     handoff: &str,
+    unverified: Vec<String>,
+    answers: Vec<super::output::DevAnswerOut>,
 ) -> Result<bool> {
-    let label = if summary.trim().is_empty() {
-        sub.title.clone()
-    } else {
-        format!(
-            "{}: {}",
-            sub.title,
-            summary.lines().next().unwrap_or_default()
-        )
-    };
     // Only repositories whose HEAD moves get a checkpoint. All commits are made before the one
     // update that records them; a crash in between is undone on resume (`uncommit_to`).
     let mut checkpoints = std::collections::BTreeMap::new();
     for w in ctx.inner.task_worktrees(task)? {
-        let checkpoint = git::checkpoint_commit(&w.path, &task.id, &sub.id, &label).await?;
+        let checkpoint =
+            git::checkpoint_commit(&w.path, &task.id, &sub.id, &sub.title, summary).await?;
         // A commit the agent made itself moves HEAD too, and counts as the checkpoint.
         if checkpoint.created || task.last_dev_checkpoint(&w.repo) != Some(&checkpoint.commit) {
             checkpoints.insert(w.repo, checkpoint.commit);
@@ -680,10 +865,28 @@ async fn finish_dev(
             s.finished_at = Some(now_ms());
             s.checkpoints = checkpoints;
             s.handoff = (!handoff.is_empty()).then_some(handoff);
+            s.unverified = unverified
+                .into_iter()
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty())
+                .collect();
         }
+        apply_dev_answers(t, &sub_id, answers);
         Ok(())
     })
     .await
+}
+
+/// [`finish`], then `after` once the result is written, before the next step.
+async fn finish_then<F, A, Fut>(ctx: &Ctx<'_>, apply: F, after: A) -> Result<bool>
+where
+    F: FnOnce(&mut Task) -> Result<()>,
+    A: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let done = finish(ctx, apply).await?;
+    after().await;
+    Ok(done)
 }
 
 /// Write a step's result and clear its run, together.
@@ -756,6 +959,19 @@ async fn attempt<T: AgentOutput>(
     prompt: String,
     session: Option<String>,
 ) -> Result<Attempt<T>> {
+    attempt_checked(ctx, task, prompt, session, &|_: &T| Ok(())).await
+}
+
+/// [`attempt`], with `check` for what the answer's own validation cannot know (it needs the task):
+/// an answer that fails it gets the repair turn, and the repaired answer is used even if it still
+/// fails it.
+async fn attempt_checked<T: AgentOutput>(
+    ctx: &Ctx<'_>,
+    task: &Task,
+    prompt: String,
+    session: Option<String>,
+    check: &(dyn Fn(&T) -> std::result::Result<(), String> + Sync),
+) -> Result<Attempt<T>> {
     let caps = agent::capabilities(run_agent_config(task).provider);
     let schema = caps.structured_output.then(|| {
         if ctx.settings.use_project_memory {
@@ -781,7 +997,10 @@ async fn attempt<T: AgentOutput>(
         return Ok(Attempt::Stopped);
     }
     let error = match read_output::<T>(&outcome) {
-        Ok(answer) => return Ok(Attempt::Answer(answer)),
+        Ok(answer) => match check(&answer) {
+            Ok(()) => return Ok(Attempt::Answer(answer)),
+            Err(e) => e,
+        },
         Err(e) => e,
     };
     // One repair turn, in the same session when the provider resumes.
@@ -1087,7 +1306,22 @@ async fn execute(
                 .extend(removed);
         }
     }
-    Ok(outcome.unwrap_or_else(stopped_outcome))
+    let outcome = outcome.unwrap_or_else(stopped_outcome);
+    // What the run cost, by phase (only some CLIs report it).
+    let kind = task.run.as_ref().map_or(RunKind::Dev, |r| r.kind);
+    let cost = outcome.cost_usd;
+    let finished = matches!(outcome.kind, OutcomeKind::Completed);
+    // Bookkeeping only: a task deleted meanwhile, say, must not turn the run into a failure.
+    if let Err(e) = inner
+        .update(ctx.id, |t| {
+            t.usage.for_kind(kind).add(cost, finished);
+            Ok(())
+        })
+        .await
+    {
+        log::warn!("task {}: could not record the run's cost: {e}", ctx.id);
+    }
+    Ok(outcome)
 }
 
 async fn update_run(ctx: &Ctx<'_>, change: impl FnOnce(&mut Run)) -> Result<()> {

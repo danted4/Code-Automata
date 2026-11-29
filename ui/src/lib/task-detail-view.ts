@@ -43,8 +43,9 @@ export function shortSha(sha: string | null | undefined): string {
 /** Actions the detail view cannot take itself because they open another view from the card. */
 export function actionHint(action: PrimaryAction): string | null {
   switch (action) {
-    case 'answer':
+    case 'discuss':
     case 'review_plan':
+    case 'decide':
     case 'human_review':
       return `Close this window and use the card's “${ACTION_LABELS[action]}” button.`;
     default:

@@ -99,7 +99,7 @@ describe('taskStatus and primaryAction', () => {
       taskStatus(task({ run: run({ kind: 'plan', subtaskId: null }), ...over }));
     expect(planning({ requirePlanApproval: true })).toEqual({
       kind: 'working',
-      label: 'Asking questions',
+      label: 'Thinking…',
     });
     expect(planning({})).toEqual({ kind: 'working', label: 'Writing the plan' });
     expect(planning({ planning: { stage: 'plan_ready', plan: 'p', revision: 'shorter' } })).toEqual(
@@ -113,8 +113,17 @@ describe('taskStatus and primaryAction', () => {
     expect(primaryAction(taskStatus(t))).toBe('start');
   });
 
-  it('waits on the user for questions and for plan approval', () => {
-    expect(taskStatus(task({ planning: { stage: 'questions' } })).kind).toBe('needs_answers');
+  it('waits on the user in the discussion and for plan approval', () => {
+    const discussing = task({ requirePlanApproval: true, planning: { stage: 'discussing' } });
+    expect(taskStatus(discussing).kind).toBe('needs_reply');
+    expect(primaryAction(taskStatus(discussing))).toBe('discuss');
+    expect(statusBadge(taskStatus(discussing)).label).toBe('Your turn');
+    // A reply waiting for its turn: Start continues it.
+    const replied = task({
+      requirePlanApproval: true,
+      planning: { stage: 'discussing', discussion: { pending: 'cursor', turns: 1 } },
+    });
+    expect(taskStatus(replied).kind).toBe('ready');
     const ready = { stage: 'plan_ready' as const, plan: 'p' };
     expect(taskStatus(task({ requirePlanApproval: true, planning: ready })).kind).toBe(
       'needs_plan_review'
@@ -123,6 +132,17 @@ describe('taskStatus and primaryAction', () => {
     // Without approval the engine approves on its own when started.
     expect(taskStatus(task({ planning: ready })).kind).toBe('ready');
     expect(primaryAction(taskStatus(task()))).toBe('start');
+  });
+
+  it('waits on the user when review stops with findings open', () => {
+    const t = task({
+      phase: 'ai_review',
+      review: { reworkCount: 5, decision: { reason: 'limit' } },
+    });
+    expect(taskStatus(t).kind).toBe('needs_decision');
+    expect(primaryAction(taskStatus(t))).toBe('decide');
+    expect(statusBadge(taskStatus(t)).label).toBe('Needs you');
+    expect(taskStatus(task({ phase: 'ai_review' })).kind).toBe('ready');
   });
 
   it('ends in review and done', () => {
@@ -141,7 +161,16 @@ describe('reworkLabel and progress', () => {
     const review = (reworkCount: number) => ({ reworkCount });
     const t = (over: Partial<Task>) => task({ phase: 'in_progress', subtasks, ...over });
     expect(reworkLabel(t({ review: review(2) }), 2)).toBe('Reworking (2/2)');
-    expect(reworkLabel(t({ review: review(2) }), null)).toBe('Reworking (2)');
+    expect(reworkLabel(t({ review: review(2) }), null)).toBe('Reworking (2/5)');
+    expect(reworkLabel(t({ review: { reworkCount: 2, granted: true } }), 2)).toBe(
+      'Reworking (extra round)'
+    );
+    expect(
+      reworkLabel(
+        t({ phase: 'ai_review', review: { reworkCount: 2, decision: { reason: 'limit' } } }),
+        2
+      )
+    ).toBeNull();
     expect(reworkLabel(t({ phase: 'human_review', review: review(2) }), 2)).toBeNull();
     expect(reworkLabel(task({ phase: 'in_progress', subtasks: [sub({})] }), 2)).toBeNull();
     // A user's rework resets the count: after AI rounds 1 and 2, the user's round is round 1.

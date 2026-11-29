@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { PrRow } from '@/lib/api/types/PrRow';
 import type { Subtask } from '@/lib/api/types/Subtask';
 import type { Task } from '@/lib/api/types/Task';
+import type { Finding } from '@/lib/api/types/Finding';
 import {
   changedRepos,
   hasWorktrees,
@@ -18,7 +19,6 @@ import {
   reviewSummary,
   taskBranch,
   taskRepos,
-  unresolvedHeading,
   worktreePath,
 } from './review-summary';
 
@@ -47,35 +47,44 @@ function sub(over: Partial<Subtask>): Subtask {
 
 const passed = { passed: true, summary: 'ok', at: 0, commit: 'c2' };
 
+function finding(over: Partial<Finding>): Finding {
+  return {
+    id: 'F-1',
+    kind: 'fix',
+    title: 'Broken',
+    scenario: 'It breaks',
+    raisedBy: 'qa-1',
+    round: 1,
+    status: 'open',
+    ...over,
+  };
+}
+
 describe('reviewSummary', () => {
   it('is all green when checks pass on the last checkpoint and QA passed', () => {
     const t = task({
       subtasks: [
         sub({ id: 'dev-1', checkpoints: { '.': 'c1' }, handoff: 'Added the parser' }),
         sub({ id: 'dev-2', checkpoints: { '.': 'c2' } }),
-        sub({ id: 'qa-1', kind: 'qa', verdict: { passed: true, summary: 'Looks right' } }),
+        sub({ id: 'qa-1', kind: 'qa', verdict: { summary: 'Looks right' } }),
       ],
       review: { reworkCount: 0, checks: { '.': passed } },
     });
     const s = reviewSummary(t);
     expect(s.built.map((b) => b.id)).toEqual(['dev-1', 'dev-2']);
     expect(s.skipped).toEqual([]);
-    expect(s.qa.map((q) => q.verdict?.passed)).toEqual([true]);
+    expect(s.qa.map((q) => q.verdict?.summary)).toEqual(['Looks right']);
     expect(s.checksStale).toBe(false);
-    expect(s.unresolved).toBeNull();
+    expect(s.openFixes).toEqual([]);
     expect(s.attention).toEqual([]);
   });
 
-  it('names failing checks, failed and skipped QA, and skipped dev subtasks', () => {
+  it('names failing checks, skipped QA, and skipped dev subtasks', () => {
     const t = task({
       subtasks: [
         sub({ id: 'dev-1', checkpoints: { '.': 'c2' } }),
         sub({ id: 'dev-2', status: 'skipped', skippedReason: 'not needed' }),
-        sub({
-          id: 'qa-1',
-          kind: 'qa',
-          verdict: { passed: false, summary: 'Bug', findings: ['x'] },
-        }),
+        sub({ id: 'qa-1', kind: 'qa', verdict: { summary: 'Bug' } }),
         sub({ id: 'qa-2', kind: 'qa', status: 'skipped', skippedReason: 'not run' }),
         sub({ id: 'qa-3', kind: 'qa', status: 'pending' }),
       ],
@@ -83,7 +92,6 @@ describe('reviewSummary', () => {
     });
     expect(reviewSummary(t).attention).toEqual([
       'The automated checks failed',
-      '1 QA review found problems',
       '1 QA review skipped',
       '1 QA review did not finish',
       '1 dev subtask skipped',
@@ -102,22 +110,32 @@ describe('reviewSummary', () => {
     expect(stale.attention).toEqual(['The checks ran against an older commit']);
   });
 
-  it('reports unresolved feedback without repeating the engine heading', () => {
+  it('lists the findings left open, for the person, accepted, and what dev could not try', () => {
     const t = task({
-      subtasks: [sub({ checkpoints: { '.': 'c2' } })],
+      subtasks: [sub({ checkpoints: { '.': 'c2' }, unverified: ['Escape with a dialog open'] })],
       review: {
         reworkCount: 2,
         checks: { '.': passed },
-        feedback: 'Unresolved after 2 rework round(s):\n\nFix the login test.',
+        findings: [
+          finding({ id: 'F-1' }),
+          finding({ id: 'F-2', kind: 'person', title: 'Try on a phone' }),
+          finding({ id: 'F-3', status: 'accepted' }),
+          finding({ id: 'F-4', status: 'closed' }),
+          finding({ id: 'F-5', kind: 'note' }),
+        ],
       },
     });
     const s = reviewSummary(t);
-    expect(s.unresolved).toEqual({
-      feedback: 'Fix the login test.',
-      reworkCount: 2,
-      heading: 'Unresolved after 2 rework rounds',
-    });
-    expect(s.attention[0]).toBe('Unresolved after 2 rework rounds');
+    expect(s.openFixes.map((f) => f.id)).toEqual(['F-1']);
+    expect(s.forYou.map((f) => f.id)).toEqual(['F-2']);
+    expect(s.accepted.map((f) => f.id)).toEqual(['F-3']);
+    expect(s.unverified).toEqual([{ subtask: 'dev-1', text: 'Escape with a dialog open' }]);
+    expect(s.attention).toEqual([
+      '1 finding to fix still open',
+      '1 finding for you to check',
+      '1 finding accepted as is',
+      '1 thing dev could not try',
+    ]);
   });
 });
 
@@ -252,11 +270,6 @@ describe('reviewSummary in a workspace', () => {
 });
 
 describe('helpers', () => {
-  it('pluralizes the heading', () => {
-    expect(unresolvedHeading(1)).toBe('Unresolved after 1 rework round');
-    expect(unresolvedHeading(3)).toBe('Unresolved after 3 rework rounds');
-  });
-
   it('reads each repository of a workspace task on its own', () => {
     const t = task({
       baseCommits: { web: 'w0', api: 'a0' },

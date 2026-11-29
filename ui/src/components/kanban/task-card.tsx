@@ -3,11 +3,13 @@
  *
  * The badge and the button come from `lib/task-view.ts`, which reads only the task file: what is
  * running, paused, interrupted (the app quit or crashed mid-step), failed, or waiting on the user.
- * A click opens the view that fits: questions, plan review, human review, else the details.
+ * A click opens the view that fits: the planning discussion, plan review, a review decision,
+ * human review, else the details.
  */
 
 import { useDraggable } from '@dnd-kit/core';
 import { useState, type MouseEvent } from 'react';
+import { useNavigate } from 'react-router';
 import { GitBranch, Info, Loader2, Trash2 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -15,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
 import type { Task } from '@/lib/api/types/Task';
 import { hasWorktrees } from '@/lib/review-summary';
+import { discussionPath } from '@/lib/discussion';
 import {
   ACTION_LABELS,
   primaryAction,
@@ -31,12 +34,15 @@ import { act } from '@/store/task-store';
 import { useSyncStore } from '@/store/project-sync';
 import { useTaskViewStore, type TaskView } from '@/store/task-view-store';
 
-function viewFor(status: TaskStatus): TaskView {
+/** The dialog a click opens (`null`: the discussion page instead). */
+function viewFor(status: TaskStatus): TaskView | null {
   switch (status.kind) {
-    case 'needs_answers':
-      return 'questions';
+    case 'needs_reply':
+      return null;
     case 'needs_plan_review':
       return 'plan';
+    case 'needs_decision':
+      return 'decision';
     case 'in_review':
       return 'review';
     default:
@@ -71,6 +77,7 @@ function ProgressRow({ label, done, total }: { label: string; done: number; tota
 export function TaskCard({ task }: { task: Task }) {
   const show = useTaskViewStore((s) => s.show);
   const setView = (view: TaskView) => show(task.id, view);
+  const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const reworkLimit = useSyncStore((s) => s.settings?.reworkLimit ?? null);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: task.id });
@@ -86,10 +93,12 @@ export function TaskCard({ task }: { task: Task }) {
   const runAction = async (e: MouseEvent) => {
     e.stopPropagation();
     switch (action) {
-      case 'answer':
-        return setView('questions');
+      case 'discuss':
+        return navigate(discussionPath(task.id));
       case 'review_plan':
         return setView('plan');
+      case 'decide':
+        return setView('decision');
       case 'human_review':
         return setView('review');
       case null:
@@ -121,7 +130,11 @@ export function TaskCard({ task }: { task: Task }) {
           background: 'var(--color-surface)',
           borderColor: 'var(--color-border)',
         }}
-        onClick={() => setView(viewFor(status))}
+        onClick={() => {
+          const view = viewFor(status);
+          if (view) setView(view);
+          else navigate(discussionPath(task.id));
+        }}
       >
         <CardHeader className="pb-3">
           <div className="flex items-start justify-between gap-2">
@@ -133,6 +146,20 @@ export function TaskCard({ task }: { task: Task }) {
               {task.title}
             </CardTitle>
             <div className="flex items-center gap-2 shrink-0">
+              {status.kind === 'needs_decision' && (
+                <span
+                  data-testid="task-needs-you"
+                  title="Review stopped with findings open: decide what happens next"
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold animate-pulse"
+                  style={{
+                    background: 'var(--color-warning)',
+                    color: '#ffffff',
+                    boxShadow: '0 0 8px var(--color-warning)',
+                  }}
+                >
+                  !
+                </span>
+              )}
               <Badge
                 data-testid="task-status"
                 className="whitespace-nowrap"
@@ -255,7 +282,7 @@ export function TaskCard({ task }: { task: Task }) {
                 {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : ACTION_LABELS[action]}
               </Button>
             )}
-            {/* The card click opens questions, plan or review when one is waiting; details are
+            {/* The card click opens the discussion, plan or review when one is waiting; details are
                 always one button away. */}
             <Button
               data-testid="task-details-button"

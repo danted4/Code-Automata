@@ -9,7 +9,10 @@ use ca_core::engine::runlog::{RunLogInfo, RunLogLine};
 use ca_core::{Provider, Task, TaskList};
 use serde_json::{Map, Value};
 
-use super::types::{AnswersRequest, CreateTaskRequest, FeedbackRequest, MoveRequest, PlanRequest};
+use super::types::{
+    AcceptAllRequest, CreateTaskRequest, DecisionRoundRequest, FeedbackRequest, FixDiagramsRequest,
+    LearningsRequest, MoveRequest, PlanRequest, ReplyRequest,
+};
 use super::{Body, check_provider};
 use crate::error::ApiError;
 use crate::state::{AppState, Project};
@@ -141,15 +144,33 @@ pub async fn resume(Project(engine): Project, Path(id): Path<String>) -> ApiResu
     current(&engine, &id).await
 }
 
-pub async fn answers(
+pub async fn fix_diagrams(
     Project(engine): Project,
     Path(id): Path<String>,
-    Body(req): Body<AnswersRequest>,
+    Body(req): Body<FixDiagramsRequest>,
 ) -> ApiResult<Task> {
-    engine
-        .answer_questions(&id, req.answers.into_iter().collect())
-        .await?;
+    Ok(Json(engine.fix_diagrams(&id, &req.blocks).await?))
+}
+
+pub async fn reply(
+    Project(engine): Project,
+    Path(id): Path<String>,
+    Body(req): Body<ReplyRequest>,
+) -> ApiResult<Task> {
+    engine.reply(&id, &req.text).await?;
     current(&engine, &id).await
+}
+
+pub async fn skip_discussion(Project(engine): Project, Path(id): Path<String>) -> ApiResult<Task> {
+    engine.skip_discussion(&id).await?;
+    current(&engine, &id).await
+}
+
+pub async fn discussion(
+    Project(engine): Project,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<ca_core::engine::discussion::DiscussionEntry>> {
+    Ok(Json(engine.discussion(&id).await?))
 }
 
 pub async fn revise_plan(
@@ -181,6 +202,34 @@ pub async fn rework(
 ) -> ApiResult<Task> {
     engine.request_rework(&id, &req.feedback).await?;
     current(&engine, &id).await
+}
+
+pub async fn decide_round(
+    Project(engine): Project,
+    Path(id): Path<String>,
+    Body(req): Body<DecisionRoundRequest>,
+) -> ApiResult<Task> {
+    let accept: Vec<(String, String)> = req.accept.into_iter().map(|a| (a.id, a.note)).collect();
+    engine.decide_round(&id, &accept, &req.note).await?;
+    current(&engine, &id).await
+}
+
+pub async fn accept_findings(
+    Project(engine): Project,
+    Path(id): Path<String>,
+    Body(req): Body<AcceptAllRequest>,
+) -> ApiResult<Task> {
+    engine.accept_findings(&id, &req.note).await?;
+    current(&engine, &id).await
+}
+
+pub async fn choose_learnings(
+    Project(engine): Project,
+    Path(id): Path<String>,
+    Body(req): Body<LearningsRequest>,
+) -> ApiResult<Task> {
+    let choices: Vec<(String, bool)> = req.choices.into_iter().map(|c| (c.text, c.keep)).collect();
+    Ok(Json(engine.choose_learnings(&id, &choices).await?))
 }
 
 pub async fn skip_subtask(

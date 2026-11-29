@@ -2,7 +2,7 @@
 
 mod common;
 
-use ca_core::task::{SCHEMA, SubtaskStatus};
+use ca_core::task::{FindingKind, FindingStatus, SCHEMA, SubtaskStatus};
 use ca_core::{CoreError, Phase, PlanningStage, Provider, RunKind, RunState, SubtaskKind};
 use common::{fixture_json, read_task_json, store_with_example, write_task_json};
 use serde_json::json;
@@ -28,19 +28,35 @@ async fn example_file_loads_with_every_field() {
     );
     assert!(task.require_plan_approval);
     assert_eq!(task.planning.stage, PlanningStage::Approved);
-    assert_eq!(
-        task.planning.questions[0]
-            .answer
-            .as_ref()
-            .unwrap()
-            .choice
-            .as_deref(),
-        Some("cursor")
-    );
-    assert_eq!(task.subtasks.len(), 3);
+    let d = &task.planning.discussion;
+    assert_eq!(d.nodes[0].decision.as_deref(), Some("cursor"));
+    assert_eq!(d.nodes[1].depends_on, ["D-1"]);
+    assert_eq!(d.session.as_ref().unwrap().provider, Provider::Claude);
+    assert!(d.missed_used && d.turns == 3);
+    assert_eq!(task.subtasks.len(), 4);
     assert_eq!(task.subtasks[0].status, SubtaskStatus::Done);
-    assert_eq!(task.subtasks[2].kind, SubtaskKind::Qa);
+    assert_eq!(task.subtasks[0].unverified.len(), 1);
+    assert_eq!(task.subtasks[2].fixes, ["F-1"]);
+    assert_eq!(task.subtasks[3].kind, SubtaskKind::Qa);
     assert_eq!(task.review.rework_count, 1);
+    assert!(task.review.granted);
+    assert_eq!(task.review.findings.len(), 4);
+    assert_eq!(
+        task.open_fixes().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+        ["F-1"]
+    );
+    assert_eq!(task.finding("F-1").unwrap().history.len(), 2);
+    assert_eq!(
+        task.finding("F-3").unwrap().duplicate_of.as_deref(),
+        Some("F-1")
+    );
+    assert_eq!(task.finding("F-4").unwrap().status, FindingStatus::Accepted);
+    assert_eq!(task.planning.previous_findings.len(), 1);
+    assert_eq!(task.review_round(), 2);
+    assert_eq!(task.next_finding_id(), "F-5");
+    assert_eq!(task.usage.dev.runs_without_cost, 1);
+    assert_eq!(task.learnings.len(), 2);
+    assert!(task.learnings[0].written && !task.learnings[1].keep);
     assert!(!task.review.checks["api"].passed);
     assert_eq!(task.repos().collect::<Vec<_>>(), ["api", "web"]);
     assert!(task.base_commit("api").unwrap().starts_with("9d8c"));
@@ -86,8 +102,13 @@ async fn unknown_keys_are_refused_at_every_level() {
         ("/agents/review", json!({ "provider": "claude" })),
         ("/agents/dev/temperature", json!(0.2)),
         ("/planning/notes", json!("x")),
+        ("/planning/discussion/nodes/0/weight", json!(1)),
         ("/subtasks/0/owner", json!("me")),
         ("/review/score", json!(3)),
+        ("/review/findings/0/severity", json!("high")),
+        ("/review/findings/0/history/0/mood", json!("calm")),
+        ("/usage/qa/tokens", json!(9)),
+        ("/learnings/0/source", json!("x")),
         ("/run/thread", json!("t")),
     ];
     for (pointer, value) in cases {
@@ -109,7 +130,7 @@ async fn unknown_keys_are_refused_at_every_level() {
 #[tokio::test]
 async fn other_schema_versions_are_refused() {
     let (_repo, project, store, id) = store_with_example().await;
-    for schema in [json!(0), json!(4), json!("3"), json!(null)] {
+    for schema in [json!(0), json!(5), json!("4"), json!(null)] {
         let mut bad = fixture_json("task-example.json");
         bad["schema"] = schema.clone();
         write_task_json(&project, &id, &bad);
@@ -399,6 +420,91 @@ async fn a_schema_2_file_gets_its_one_agent_in_every_phase() {
     assert_eq!(after["schema"], SCHEMA);
     assert!(after.get("agent").is_none());
     assert_eq!(after["agents"]["dev"]["model"], "sonnet");
+}
+
+#[tokio::test]
+async fn a_schema_3_file_gets_its_findings_as_a_ledger() {
+    let repo = common::TempRepo::new();
+    let project = repo.project().await;
+    let mut json = fixture_json("task-example-v3.json");
+    // A 3.2 review: one failed verdict with two findings, one passed with a note.
+    json["phase"] = json!("human_review");
+    json.as_object_mut().unwrap().remove("run");
+    json["subtasks"][1]["status"] = json!("done");
+    json["subtasks"][1]["finishedAt"] = json!(1764000650000_i64);
+    json["subtasks"][2]["status"] = json!("done");
+    json["subtasks"][2]["finishedAt"] = json!(1764000700000_i64);
+    json["subtasks"][2]["verdict"] = json!({ "passed": false, "summary": "two problems",
+        "findings": ["page 2 repeats page 1", "  ", "next is missing", ""] });
+    // A 3.2 planner subtask that happened to be called what the engine's review is now.
+    json["subtasks"].as_array_mut().unwrap().push(json!({
+        "id": "qa-review", "kind": "qa", "title": "Read it", "detail": "d", "status": "done",
+        "finishedAt": 1764000710000_i64,
+        "verdict": { "passed": true, "summary": "fine", "findings": ["names could be clearer"] }
+    }));
+    let id = json["id"].as_str().unwrap().to_string();
+    write_task_json(&project, &id, &json);
+    let store = ca_core::TaskStore::new(&project);
+
+    let task = store.load(&id).await.unwrap().unwrap();
+    assert_eq!(task.schema, SCHEMA);
+    let kinds: Vec<_> = task
+        .review
+        .findings
+        .iter()
+        .map(|f| (f.id.as_str(), f.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("F-1", FindingKind::Fix),
+            ("F-2", FindingKind::Fix),
+            ("F-3", FindingKind::Note)
+        ]
+    );
+    assert_eq!(task.review.findings[0].scenario, "page 2 repeats page 1");
+    assert!(
+        task.review.findings[..2]
+            .iter()
+            .all(|f| f.raised_by == "qa-1")
+    );
+    assert_eq!(task.subtask("qa-review-planned").unwrap().title, "Read it");
+    // 3.2's answered question is a resolved decision now.
+    let node = &task.planning.discussion.nodes[0];
+    assert_eq!(node.id, "D-1");
+    assert_eq!(
+        node.decision.as_deref(),
+        Some("cursor (Keep page size configurable.)")
+    );
+
+    // Questions still waiting for answers leave the task discussing, open.
+    let mut waiting = fixture_json("task-example-v3.json");
+    waiting["phase"] = json!("planning");
+    waiting["planning"]["stage"] = json!("questions");
+    waiting["planning"]["questions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("answer");
+    waiting["subtasks"] = json!([]);
+    waiting.as_object_mut().unwrap().remove("run");
+    waiting.as_object_mut().unwrap().remove("review");
+    waiting.as_object_mut().unwrap().remove("pullRequests");
+    let wid = "task-1764000000000-wait1";
+    waiting["id"] = json!(wid);
+    write_task_json(&project, wid, &waiting);
+    let w = store.load(wid).await.unwrap().unwrap();
+    assert_eq!(w.planning.stage, PlanningStage::Discussing);
+    assert_eq!(
+        w.planning.discussion.nodes[0].status,
+        ca_core::task::NodeStatus::Open
+    );
+    assert_eq!(task.review.findings[2].raised_by, "qa-review-planned");
+
+    store.update(&id, |_| Ok(())).await.unwrap();
+    let after = read_task_json(&project, &id);
+    assert_eq!(after["schema"], SCHEMA);
+    assert!(after["review"].get("feedback").is_none());
+    assert!(after["subtasks"][2]["verdict"].get("passed").is_none());
 }
 
 #[tokio::test]

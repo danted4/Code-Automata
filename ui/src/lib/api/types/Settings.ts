@@ -13,9 +13,10 @@ export type Settings = { schema: number,
  */
 checks?: Array<CheckCommand> | null, maxConcurrentAgents: number, timeouts: Timeouts, 
 /**
- * Rework rounds before a task goes to human review with its findings.
+ * Automatic rework rounds before the user is asked what to do with the open findings. `None`
+ * is the default ([`DEFAULT_REWORK_LIMIT`]).
  */
-reworkLimit: number, 
+reworkLimit?: number | null, 
 /**
  * Before resuming an interrupted dev subtask that left changes, ask a read-only agent whether
  * the work is done, partial or broken.

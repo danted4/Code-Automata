@@ -1,7 +1,8 @@
 //! Per-project engine settings: `.code-automata/settings.json`.
 //!
 //! A missing file means defaults. The file is strict like task files: unknown keys and any schema
-//! other than 1 are refused, so a typo cannot silently fall back to a default.
+//! other than 2 are refused, so a typo cannot silently fall back to a default (schema 1, from 3.0 to
+//! 3.2, is converted on read).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use crate::error::{CoreError, Result};
 use crate::project::ProjectDir;
 use crate::task::PrHost;
 
-pub const SETTINGS_SCHEMA: u32 = 1;
+pub const SETTINGS_SCHEMA: u32 = 2;
 
 /// One automated check: a shell command run in the task worktree.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -108,9 +109,10 @@ pub struct Settings {
     pub max_concurrent_agents: u32,
     #[serde(default)]
     pub timeouts: Timeouts,
-    /// Rework rounds before a task goes to human review with its findings.
-    #[serde(default = "default_rework_limit")]
-    pub rework_limit: u32,
+    /// Automatic rework rounds before the user is asked what to do with the open findings. `None`
+    /// is the default ([`DEFAULT_REWORK_LIMIT`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework_limit: Option<u32>,
     /// Before resuming an interrupted dev subtask that left changes, ask a read-only agent whether
     /// the work is done, partial or broken.
     #[serde(default)]
@@ -142,8 +144,29 @@ fn yes() -> bool {
 fn default_concurrency() -> u32 {
     12
 }
-fn default_rework_limit() -> u32 {
-    2
+/// Rework rounds when the project has not chosen a number.
+pub const DEFAULT_REWORK_LIMIT: u32 = 5;
+
+/// Turn a schema-1 file (3.0 to 3.2) into schema 2: its `reworkLimit` was always written, so a 2
+/// (that version's default) is read as "not chosen" and gets today's default.
+fn upgrade_v1(value: &mut serde_json::Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    if obj.get("schema").and_then(serde_json::Value::as_u64) != Some(1) {
+        return;
+    }
+    obj.insert("schema".into(), SETTINGS_SCHEMA.into());
+    if obj.get("reworkLimit").and_then(serde_json::Value::as_u64) == Some(2) {
+        obj.remove("reworkLimit");
+    }
+}
+
+impl Settings {
+    /// The rework rounds allowed before the user decides.
+    pub fn rework_limit(&self) -> u32 {
+        self.rework_limit.unwrap_or(DEFAULT_REWORK_LIMIT)
+    }
 }
 fn is_default_prompts(p: &PromptOverrides) -> bool {
     *p == PromptOverrides::default()
@@ -156,7 +179,7 @@ impl Default for Settings {
             checks: None,
             max_concurrent_agents: default_concurrency(),
             timeouts: Timeouts::default(),
-            rework_limit: default_rework_limit(),
+            rework_limit: None,
             triage_on_resume: false,
             prompts: PromptOverrides::default(),
             pull_request_host: None,
@@ -220,11 +243,13 @@ impl Settings {
             }
             Err(e) => return Err(CoreError::Io { path, source: e }),
         };
-        let mut settings: Settings =
-            serde_json::from_slice(&bytes).map_err(|source| CoreError::Corrupt {
-                path: path.clone(),
-                source,
-            })?;
+        let corrupt = |source| CoreError::Corrupt {
+            path: path.clone(),
+            source,
+        };
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(corrupt)?;
+        upgrade_v1(&mut value);
+        let mut settings: Settings = serde_json::from_value(value).map_err(corrupt)?;
         // Rules stricter than when the file was saved must not lock the project out: what they
         // refuse is left out (and dropped from the file at the next save).
         let dropped = crate::agent::mcp::drop_unusable(&mut settings.mcp_servers);

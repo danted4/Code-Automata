@@ -24,6 +24,7 @@ import {
   once,
   openDetails,
   openProject,
+  removeTempDirs,
   rules,
   screenshot,
   select,
@@ -45,6 +46,7 @@ after(async () => {
   await server?.stop();
   await preview?.stop();
   closeBrowser();
+  removeTempDirs();
 });
 
 afterEach(async (t) => {
@@ -87,23 +89,43 @@ test('1. open a project, create a task, run it to review, mark it done', async (
   await untilCard('Greeting files', 'done', (c) => c.phase === 'done');
 });
 
-test('2. plan approval: answer questions, revise, approve', async () => {
+test('2. plan approval: a planning discussion with a reopen, then revise and approve', async () => {
   const repo = makeRepo();
   server = await startServer(rules(1));
   await openProject(repo.path);
   await createTask('Planned', { approval: true });
 
-  await untilCard('Planned', 'questions', (c) => c.status === 'needs_answers');
-  cardAction('Planned', 'answer');
-  await until('the questions dialog', () => exists('questions-modal'));
-  click('question-option-q1-0');
-  click('questions-next');
-  fill('question-note-q2', 'Keep it short');
-  click('questions-submit');
+  await untilCard('Planned', 'its first question', (c) => c.status === 'needs_reply');
+  assert.equal(card('Planned').badge, 'Your turn');
+  cardAction('Planned', 'discuss');
+  await until('the discussion page', () => exists('discussion-question'));
+  assert.ok(exists('discussion-node-D-1'));
+  // A quick reply only fills the box; Send sends it.
+  click('discussion-option-0');
+  const filled = js(`document.querySelector('[data-testid="discussion-reply"]').value`);
+  assert.match(filled, /recommendation: hello/);
+  click('discussion-send');
+  await until(
+    'the reopen',
+    () => js(`document.querySelector('[data-testid="discussion-node-D-1"]')?.dataset.status`),
+    (s) => s === 'reopened'
+  );
+  // A free-text reply, as a discussion.
+  fill('discussion-reply', 'hello, but say why the file names matter');
+  click('discussion-send');
+  await until('the end of the discussion', () => exists('discussion-over'));
+  const log = js(`document.querySelector('[data-testid="discussion-log"]').innerText`);
+  assert.ok(log.includes('say why the file names matter') && log.includes('Decided'), log);
+  ab('open', `${BASE}/`);
+  await until('the board', () => exists('kanban-column-planning'));
 
   await untilCard('Planned', 'plan ready', (c) => c.status === 'needs_plan_review');
   cardAction('Planned', 'review_plan');
   await until('the plan', () => exists('plan-content'));
+  // The plan's diagram is drawn (Mermaid loads on first use).
+  await until('the diagram', () =>
+    js(`!!document.querySelector('[data-testid="mermaid-diagram"] svg')`)
+  );
   click('plan-request-changes');
   fill('plan-feedback', 'Add a step');
   click('plan-send-feedback');
@@ -213,7 +235,7 @@ test('6. failing checks start a rework round, then pass', async () => {
   server = await startServer(rules(1, [slowRework]));
   await openProject(repo.path);
   await createTask('Needs a fix');
-  await untilCard('Needs a fix', 'reworking', (c) => c.rework === 'Reworking (1/2)');
+  await untilCard('Needs a fix', 'reworking', (c) => c.rework === 'Reworking (1/5)');
   await untilCard('Needs a fix', 'in review', inReview);
   openDetails('Needs a fix');
   click('task-detail-tab-review');
@@ -440,35 +462,52 @@ test('13. a usage limit shows on the card, and the task resumes on its own', asy
   await untilCard('Limited', 'in review', inReview, 30_000);
 });
 
-test('14. what an agent learns lands in the project memory, which can be edited', async () => {
+test('14. what an agent learns is kept on Done, and the project memory can be edited', async () => {
   const repo = makeRepo();
   const learn = {
     whenPrompt: '(dev-1)',
     steps: [
       { write: { path: 'file-1.txt', content: '1' } },
-      structured({ summary: 'wrote it', handoff: '', learnings: ['Tests need DATABASE_URL'] }),
+      structured({
+        summary: 'wrote it',
+        handoff: '',
+        learnings: ['Tests need DATABASE_URL', 'This machine runs Node 24'],
+      }),
     ],
   };
   server = await startServer(rules(1, [learn]));
   await openProject(repo.path);
   await createTask('Learns');
   await untilCard('Learns', 'in review', inReview);
+  const file = path.join(repo.path, '.code-automata', 'memory.md');
+  assert.ok(!existsSync(file), 'nothing is written before the task is done');
+  // Untick the machine-specific one in Human Review, then mark the task done.
+  cardAction('Learns', 'human_review');
+  await until('the learnings', () => exists('review-learning-1'));
+  click('review-learning-1');
+  await until(
+    'the untick to save',
+    () => js(`document.querySelector('[data-testid="review-learnings"]')?.innerText ?? ''`),
+    (t) => t.includes('1 of 2 kept')
+  );
+  click('review-mark-done');
+  await untilCard('Learns', 'done', (c) => c.phase === 'done');
   ab('open', `${BASE}/settings`);
   await until(
     'the memory',
     () => js(`document.querySelector('[data-testid="settings-memory-text"]')?.value ?? ''`),
     (v) => v.includes('Tests need DATABASE_URL')
   );
+  assert.ok(!readFileSync(file, 'utf8').includes('Node 24'));
   fill('settings-memory-text', '- by hand: Use pnpm');
   click('settings-memory-save');
-  const file = path.join(repo.path, '.code-automata', 'memory.md');
   await until(
     'memory.md',
     () => readFileSync(file, 'utf8'),
     (t) => t === '- by hand: Use pnpm'
   );
 
-  // An agent adds to the file while the user edits it: the save is refused and the text is kept.
+  // Another task adds to the file while the user edits it: the save is refused, the text kept.
   const agentLine = (text) => {
     const now = readFileSync(file, 'utf8');
     appendFileSync(file, `${now.endsWith('\n') ? '' : '\n'}- 2026-11-28 · task-x: ${text}\n`);
@@ -548,4 +587,105 @@ test('15. MCP settings no longer allowed are reported', async () => {
   await until('the settings', () => exists('settings-save'));
   await until('the MCP section', () => js(`document.body.innerText.includes('MCP servers')`));
   assert.ok(!exists('settings-mcp-dropped'));
+});
+
+test('16. review that keeps finding the same problem waits for a decision', async () => {
+  const repo = makeRepo({ reworkLimit: 1 });
+  // QA reports one problem to fix and one note, then keeps ruling it still open.
+  const finding = {
+    kind: 'fix',
+    title: 'The greeting is misspelt',
+    file: 'file-1.txt',
+    line: 1,
+    scenario: 'file-1.txt says "helo"; it should say "hello".',
+  };
+  const raise = once('(qa-1)', [
+    structured({
+      summary: 'one problem',
+      rulings: [],
+      findings: [finding, { kind: 'note', title: 'Could use a newline', scenario: '' }],
+    }),
+  ]);
+  const stillOpen = {
+    whenPrompt: '(qa-1)',
+    steps: [
+      structured({
+        summary: 'still there',
+        findings: [],
+        rulings: [{ id: 'F-1', status: 'open', why: 'still helo' }],
+      }),
+    ],
+  };
+  const advice = {
+    whenPrompt: '(qa-review)',
+    steps: [
+      structured({
+        summary: 'reviewed',
+        findings: [],
+        // It rules on every open finding (in the first round there are none yet).
+        rulings: [{ id: 'F-1', status: 'open', why: 'still helo' }],
+        recommendation: 'Accept it: a typo in a fixture.',
+      }),
+    ],
+  };
+  server = await startServer(rules(1, [raise, stillOpen, advice]));
+  await openProject(repo.path);
+  await createTask('Keeps failing');
+  await untilCard('Keeps failing', 'a decision', (c) => c.status === 'needs_decision', 90_000);
+  const c = card('Keeps failing');
+  assert.equal(c.phase, 'ai_review');
+  assert.equal(c.action, 'decide');
+  assert.ok(exists('task-needs-you'));
+
+  cardAction('Keeps failing', 'decide');
+  await until('the decision dialog', () => exists('decision-modal'));
+  const text = js(`document.querySelector('[data-testid="decision-modal"]').innerText`);
+  assert.ok(/fixed none/.test(text), text);
+  assert.ok(text.includes('The greeting is misspelt'), text);
+  assert.ok(text.includes('Accept it: a typo in a fixture.'), text);
+
+  click('decision-accept-F-1');
+  fill('decision-accept-note-F-1', 'fixture only');
+  click('decision-round');
+  await untilCard('Keeps failing', 'in review', (c) => c.phase === 'human_review');
+  cardAction('Keeps failing', 'human_review');
+  await until('the findings left', () => exists('review-findings-list'));
+  const review = js(`document.querySelector('[data-testid="review-findings"]').innerText`);
+  assert.ok(review.includes('Accepted') && review.includes('fixture only'), review);
+  closeDialog();
+});
+
+test('17. a plan diagram that does not draw is fixed in place', async () => {
+  const repo = makeRepo();
+  const broken =
+    '# Plan\n\n## Overview\nWrite it.\n\n```mermaid\nflowchart LR\n  A(one (old)) --> B\n```\n\n## Implementation Steps\n1. one.txt';
+  const planned = {
+    whenPrompt: '# Planning: implementation plan',
+    steps: [structured({ plan: broken })],
+  };
+  const fix = {
+    whenPrompt: '# Planning: fix diagrams',
+    steps: [
+      { sleepMs: 800 },
+      structured({ diagrams: [{ index: 0, code: 'flowchart LR\n  A["one (old)"] --> B' }] }),
+    ],
+  };
+  server = await startServer(rules(1, [planned, fix]));
+  await openProject(repo.path);
+  await createTask('Drawn', { approval: true });
+  await untilCard('Drawn', 'its first question', (c) => c.status === 'needs_reply');
+  cardAction('Drawn', 'discuss');
+  await until('the discussion page', () => exists('discussion-skip'));
+  click('discussion-skip');
+  await until('the board', () => exists('kanban-column-planning'));
+  await untilCard('Drawn', 'plan ready', (c) => c.status === 'needs_plan_review');
+  cardAction('Drawn', 'review_plan');
+  await until('the plan', () => exists('plan-content'));
+  // Shown as code while the fix runs, then drawn.
+  await until('the fallback', () => exists('mermaid-fallback'));
+  await until('the fixed diagram', () =>
+    js(`!!document.querySelector('[data-testid="mermaid-diagram"] svg')`)
+  );
+  assert.ok(!js(`document.querySelector('[data-testid="plan-approve"]').disabled`));
+  closeDialog();
 });

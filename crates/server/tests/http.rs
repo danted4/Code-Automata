@@ -279,10 +279,17 @@ fn standard_rules(devs: usize) -> Vec<Value> {
         json!({ "whenPrompt": "You were interrupted before finishing", "steps": [
             structured(json!({ "summary": "resumed", "handoff": "note" }))
         ]}),
-        json!({ "whenPrompt": "# Planning: clarifying questions", "steps": [
-            structured(json!({ "questions": [
-                { "id": "q1", "text": "Cursor or offset?", "options": ["cursor", "offset"], "required": true }
-            ]}))
+        json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+            structured(json!({ "kind": "question", "message": "First:",
+                "question": { "text": "Cursor or offset?", "options": ["cursor", "offset"],
+                              "recommendation": "cursor", "why": "stable", "node": "D-1" },
+                "nodes": [{ "id": "D-1", "question": "Cursor or offset?", "recommendation": "cursor",
+                            "dependsOn": [], "status": "open" }] }))
+        ]}),
+        json!({ "whenPrompt": "# Planning: discussion turn 2", "steps": [
+            structured(json!({ "kind": "done", "message": "Decided: cursor",
+                "nodes": [{ "id": "D-1", "question": "Cursor or offset?", "recommendation": "",
+                            "dependsOn": [], "status": "resolved", "decision": "cursor" }] }))
         ]}),
         json!({ "whenPrompt": "Revise the implementation plan", "steps": [
             structured(json!({ "plan": format!("{PLAN}\n\nREVISED") }))
@@ -294,7 +301,10 @@ fn standard_rules(devs: usize) -> Vec<Value> {
             structured(json!({ "subtasks": subtasks }))
         ]}),
         json!({ "whenPrompt": "(qa-1)", "steps": [
-            structured(json!({ "passed": true, "summary": "works", "findings": [] }))
+            structured(json!({ "summary": "works", "findings": [], "rulings": [] }))
+        ]}),
+        json!({ "whenPrompt": "(qa-review)", "steps": [
+            structured(json!({ "summary": "reviewed", "findings": [], "rulings": [] }))
         ]}),
     ];
     for i in 1..=devs {
@@ -692,7 +702,12 @@ async fn a_task_runs_from_creation_to_human_review_and_its_runs_replay() {
         })
         .await;
     let subtasks = task["subtasks"].as_array().unwrap();
-    assert_eq!(subtasks.len(), 3);
+    assert_eq!(
+        subtasks.len(),
+        4,
+        "two dev, the planner's QA and the engine's review"
+    );
+    assert_eq!(subtasks[3]["id"], "qa-review");
     assert!(subtasks.iter().all(|s| s["status"] == "done"), "{task}");
     assert_eq!(subtasks[0]["handoff"], "note 1");
 
@@ -703,8 +718,8 @@ async fn a_task_runs_from_creation_to_human_review_and_its_runs_replay() {
         .ok("GET", &format!("/api/tasks/{id}/runs"), &repo.path, None)
         .await;
     let runs = runs.as_array().unwrap();
-    // plan, subtask generation, two dev subtasks and one QA subtask
-    assert_eq!(runs.len(), 5, "{runs:?}");
+    // plan, subtask generation, two dev subtasks, the planner's QA and the engine's review
+    assert_eq!(runs.len(), 6, "{runs:?}");
     assert!(
         runs.iter().all(|r| r["outcome"]["kind"] == "completed"),
         "{runs:?}"
@@ -757,7 +772,7 @@ async fn a_task_runs_from_creation_to_human_review_and_its_runs_replay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn planning_with_approval_goes_through_answers_revision_edit_and_approval() {
+async fn planning_with_approval_goes_through_the_discussion_revision_edit_and_approval() {
     let h = Harness::new(true);
     let repo = Repo::new().await;
     let id = h
@@ -765,28 +780,24 @@ async fn planning_with_approval_goes_through_answers_revision_edit_and_approval(
         .await;
     let p = &repo.path;
 
-    h.wait_for(p, &id, "questions", |t| {
-        t["planning"]["stage"] == "questions" && t["run"].is_null()
+    h.wait_for(p, &id, "the first question", |t| {
+        t["planning"]["stage"] == "discussing" && t["run"].is_null()
     })
     .await;
     let (status, body) = h
         .call(
             "POST",
-            &format!("/api/tasks/{id}/answers"),
+            &format!("/api/tasks/{id}/discussion/reply"),
             p,
-            Some(json!({ "answers": {} })),
+            Some(json!({ "text": "  " })),
         )
         .await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "a required answer is missing: {body}"
-    );
+    assert_eq!(status, StatusCode::CONFLICT, "an empty reply: {body}");
     h.ok(
         "POST",
-        &format!("/api/tasks/{id}/answers"),
+        &format!("/api/tasks/{id}/discussion/reply"),
         p,
-        Some(json!({ "answers": { "q1": { "choice": "cursor" } } })),
+        Some(json!({ "text": "cursor" })),
     )
     .await;
 
@@ -794,6 +805,17 @@ async fn planning_with_approval_goes_through_answers_revision_edit_and_approval(
         t["planning"]["stage"] == "plan_ready" && t["run"].is_null()
     })
     .await;
+    let words = h
+        .ok("GET", &format!("/api/tasks/{id}/discussion"), p, None)
+        .await;
+    let by: Vec<&str> = words
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["by"].as_str().unwrap())
+        .collect();
+    assert_eq!(by, ["agent", "user", "agent"], "{words}");
+    assert_eq!(words[0]["question"]["recommendation"], "cursor");
     h.ok(
         "POST",
         &format!("/api/tasks/{id}/plan/revise"),
@@ -1112,7 +1134,7 @@ async fn settings_round_trip_with_the_default_prompts() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(got["settings"]["schema"], 1);
+    assert_eq!(got["settings"]["schema"], 2);
 
     let mut settings = got["settings"].clone();
     settings["maxConcurrentAgents"] = json!(0);
@@ -1790,4 +1812,123 @@ async fn a_demo_shows_the_production_agents_and_the_mock_plays_one() {
         phase(t) == "human_review" && t["run"].is_null()
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_that_closes_nothing_waits_for_the_users_decision() {
+    let h = Harness::new(true);
+    let repo = Repo::new().await;
+    let p = &repo.path;
+    // The planner's QA keeps finding the same problems: later rounds close nothing.
+    let once = repo.path.join(".code-automata-test-once");
+    let first = json!({ "whenPrompt": "(qa-1)", "onceFile": once, "steps": [
+        structured(json!({ "summary": "broken", "rulings": [], "findings": [
+            { "kind": "fix", "title": "page 2 repeats page 1", "file": "src/a.rs", "line": 3,
+              "scenario": "GET ?page=2 returns page 1" },
+            { "kind": "fix", "title": "no limit", "scenario": "?limit=-1 panics" }
+        ] }))
+    ]});
+    let stuck = json!({ "whenPrompt": "(qa-1)", "steps": [
+        structured(json!({ "summary": "still broken", "findings": [], "rulings": [
+            { "id": "F-1", "status": "open", "why": "still repeats" },
+            { "id": "F-2", "status": "open", "why": "still panics" }
+        ] }))
+    ]});
+    let rework = json!({ "whenPrompt": "(rework-", "steps": [
+        { "write": { "path": "fix.txt", "content": "tried" } },
+        structured(json!({ "summary": "tried", "handoff": "", "unverified": [], "answers": [
+            { "id": "F-1", "said": "fixed", "why": "" }
+        ] }))
+    ]});
+    // The engine's review, which rules on every open finding, agrees they are not fixed.
+    let judge = json!({ "whenPrompt": "(qa-review)", "steps": [
+        structured(json!({ "summary": "agree", "findings": [], "rulings": [
+            { "id": "F-1", "status": "open", "why": "agree" },
+            { "id": "F-2", "status": "open", "why": "agree" }
+        ] }))
+    ]});
+    let id = h
+        .create(
+            p,
+            "Stuck",
+            h.agent(1, vec![first, stuck, judge, rework]),
+            false,
+        )
+        .await;
+    let start = h
+        .call("POST", &format!("/api/tasks/{id}/start"), p, None)
+        .await;
+    assert_eq!(start.0, StatusCode::OK, "{}", start.1);
+    let task = h
+        .wait_for(p, &id, "a decision", |t| !t["review"]["decision"].is_null())
+        .await;
+    assert_eq!(phase(&task), "ai_review");
+    assert_eq!(task["review"]["decision"]["reason"], "stuck");
+    assert_eq!(task["review"]["reworkCount"], 1);
+
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/tasks/{id}/move"),
+            p,
+            Some(json!({ "to": "human_review" })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a drag cannot skip the decision: {body}"
+    );
+    let (status, _) = h
+        .call(
+            "POST",
+            &format!("/api/tasks/{id}/decision/round"),
+            p,
+            Some(json!({ "accept": [{ "id": "F-9", "note": "" }] })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "an unknown finding is refused"
+    );
+
+    // Accept F-2, send F-1 back for exactly one round.
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/tasks/{id}/decision/round"),
+            p,
+            Some(json!({ "accept": [{ "id": "F-2", "note": "later" }], "note": "only page 2" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = h
+        .wait_for(p, &id, "the next decision", |t| {
+            !t["review"]["decision"].is_null() && t["run"].is_null()
+        })
+        .await;
+    assert_eq!(task["review"]["decision"]["reason"], "stuck");
+    let findings = task["review"]["findings"].as_array().unwrap();
+    assert_eq!(findings[1]["status"], "accepted");
+    let rework = task["subtasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "rework-2")
+        .unwrap();
+    assert_eq!(rework["fixes"], json!(["F-1"]));
+    assert!(rework["detail"].as_str().unwrap().contains("only page 2"));
+
+    let task = h
+        .ok(
+            "POST",
+            &format!("/api/tasks/{id}/decision/accept"),
+            p,
+            Some(json!({ "note": "ship it" })),
+        )
+        .await;
+    assert_eq!(phase(&task), "human_review");
+    assert!(task["review"]["decision"].is_null());
+    assert_eq!(task["review"]["findings"][0]["status"], "accepted");
 }

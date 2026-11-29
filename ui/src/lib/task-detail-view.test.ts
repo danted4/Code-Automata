@@ -79,7 +79,8 @@ describe('small helpers', () => {
   });
 
   it('hints for actions that open another view', () => {
-    expect(actionHint('answer')).toContain('Answer questions');
+    expect(actionHint('discuss')).toContain('Continue discussion');
+    expect(actionHint('decide')).toContain('Decide');
     expect(actionHint('human_review')).toContain('Review');
     expect(actionHint('pause')).toBeNull();
     expect(actionHint(null)).toBeNull();

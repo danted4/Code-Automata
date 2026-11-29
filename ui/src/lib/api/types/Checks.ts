@@ -3,7 +3,11 @@
 /**
  * Result of the automated typecheck/build/lint after QA.
  */
-export type Checks = { passed: boolean, summary: string, details?: string | null, at: number, 
+export type Checks = { passed: boolean, summary: string, details?: string | null, 
+/**
+ * A check ran past its time limit: no failure for dev to fix, so the user decides.
+ */
+timedOut?: boolean, at: number, 
 /**
  * The commit the checks ran against. They are current while it is the last dev checkpoint.
  */

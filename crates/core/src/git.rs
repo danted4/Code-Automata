@@ -1333,7 +1333,8 @@ pub async fn checkpoint_commit(
     worktree: &Path,
     task_id: &str,
     subtask_id: &str,
-    label: &str,
+    title: &str,
+    body: &str,
 ) -> Result<Checkpoint> {
     run_git(worktree, &["add", "-A"]).await?;
     if git_succeeds(worktree, &["diff", "--cached", "--quiet"]).await? {
@@ -1342,9 +1343,7 @@ pub async fn checkpoint_commit(
             created: false,
         });
     }
-    let message = format!(
-        "code-automata: {label}\n\nCode-Automata-Task: {task_id}\nCode-Automata-Subtask: {subtask_id}"
-    );
+    let message = checkpoint_message(task_id, subtask_id, title, body);
     run_with_identity(
         worktree,
         &["commit", "--no-verify", "--no-gpg-sign", "-m", &message],
@@ -1354,6 +1353,77 @@ pub async fn checkpoint_commit(
         commit: head(worktree).await?,
         created: true,
     })
+}
+
+/// The longest subject line a checkpoint gets (git's and GitHub's convention).
+const SUBJECT_MAX: usize = 72;
+
+/// A checkpoint's message: a short subject (`code-automata: <title>`, cut to [`SUBJECT_MAX`]
+/// characters), the summary wrapped below it, then the trailers. A subject that would read as
+/// [`PARKED_SUBJECT`] is changed, so it is never undone as parked work.
+pub fn checkpoint_message(task_id: &str, subtask_id: &str, title: &str, body: &str) -> String {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut subject = format!("code-automata: {title}");
+    if subject.chars().count() > SUBJECT_MAX {
+        subject = subject.chars().take(SUBJECT_MAX - 1).collect::<String>();
+        subject = format!("{}…", subject.trim_end());
+    }
+    if subject == PARKED_SUBJECT {
+        subject = format!("code-automata: {subtask_id}: {title}");
+    }
+    let body = wrap(body.trim(), SUBJECT_MAX);
+    let body = if body.is_empty() {
+        String::new()
+    } else {
+        format!("{body}\n\n")
+    };
+    format!("{subject}\n\n{body}Code-Automata-Task: {task_id}\nCode-Automata-Subtask: {subtask_id}")
+}
+
+/// Wrap the prose lines of `text` at `width` characters, at spaces (a longer word stays whole).
+/// Each line is wrapped on its own, so paragraphs, list items and code keep their shape; a list
+/// item's continuation is indented under it, and indented or fenced lines are left as they are.
+fn wrap(text: &str, width: usize) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            fenced = !fenced;
+            out.push(line.to_string());
+            continue;
+        }
+        if fenced || line.starts_with("    ") || line.starts_with('\t') || trimmed.is_empty() {
+            out.push(line.trim_end().to_string());
+            continue;
+        }
+        let lead = line.len() - trimmed.len();
+        let marker = ["- ", "* ", "+ "]
+            .iter()
+            .find(|m| trimmed.starts_with(**m))
+            .map(|m| m.len())
+            .or_else(|| {
+                let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
+                (digits > 0 && trimmed[digits..].starts_with(". ")).then_some(digits + 2)
+            })
+            .unwrap_or(0);
+        let indent = " ".repeat(lead + marker);
+        let mut current = line[..lead + marker].to_string();
+        let mut empty = true;
+        for word in trimmed[marker..].split_whitespace() {
+            if !empty && current.chars().count() + 1 + word.chars().count() > width {
+                out.push(std::mem::replace(&mut current, indent.clone()));
+                empty = true;
+            }
+            if !empty {
+                current.push(' ');
+            }
+            current.push_str(word);
+            empty = false;
+        }
+        out.push(current);
+    }
+    out.join("\n")
 }
 
 /// What changed since the last checkpoint, for the prompt of a resumed subtask. The tracked diff is

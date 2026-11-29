@@ -13,10 +13,14 @@
  *
  * Writes `e2e/artifacts/demo/demo.mp4` and the screenshots next to it (`board.png` is the one the
  * README's hero image is made from).
+ *
+ * To check the script without making a new recording: `CA_DEMO_NO_VIDEO=1` walks the same path
+ * with no video, and `CA_DEMO_UNTIL=discussion` stops after the planning discussion (it implies no
+ * video). A check writes to `e2e/artifacts/demo-check/`, so the last recording is never touched.
  */
 
 import { execFileSync, execSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -40,7 +44,10 @@ import {
   untilCard,
 } from './harness.mjs';
 
-const OUT = path.join(ARTIFACTS, 'demo');
+// A check never writes where the recording is (it would wipe it).
+const UNTIL = process.env.CA_DEMO_UNTIL ?? '';
+const RECORD = process.env.CA_DEMO_NO_VIDEO !== '1' && UNTIL === '';
+const OUT = path.join(ARTIFACTS, RECORD ? 'demo' : 'demo-check');
 const HOME = '/Users/Shared/code-automata-demo';
 const PROJECT = path.join(HOME, 'code-automata');
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -68,7 +75,7 @@ function makeProject() {
   writeFileSync(
     path.join(PROJECT, '.code-automata', 'settings.json'),
     JSON.stringify({
-      schema: 1,
+      schema: 2,
       checks: [{ name: 'No whitespace errors', command: 'git diff --check main' }],
     })
   );
@@ -146,7 +153,7 @@ const tool = (name, input, output, durationMs = 1300) => ({
 // --- the agents' answers ----------------------------------------------------------------------
 
 const MARK = {
-  questions: '# Planning: clarifying questions',
+  turn: (n) => `# Planning: discussion turn ${n}`,
   plan: '# Planning: implementation plan',
   subtasks: 'Break the approved plan',
 };
@@ -192,25 +199,73 @@ function qaRun({ intro, read, test, summary, learnings, wait = 0 }) {
     tool('Bash', { command: test[0] }, test[1], 3200),
     ...(wait ? [{ sleepMs: wait }] : []),
     { text: 'All green; the behaviour matches the plan.' },
-    structured({ passed: true, summary, findings: [], learnings: learnings ?? [] }),
+    structured({ summary, findings: [], rulings: [], learnings: learnings ?? [] }),
   ];
 }
 
+/**
+ * The planning discussion's turns for `questions` (each answered with its recommendation, the
+ * first option): one question per turn, then done. With `reopenAfter`, the turn after that
+ * question reopens the first decision (an answer that bears on it).
+ */
+function discussionTurns(questions, { reopenAfter, reopenWhy } = {}) {
+  const node = (q, i, status) => ({
+    id: `D-${i + 1}`,
+    question: q.text,
+    recommendation: q.options[0],
+    dependsOn: i > 0 ? ['D-1'] : [],
+    status,
+    ...(status === 'resolved' ? { decision: q.options[0] } : {}),
+  });
+  const ask = (q, i, kind, message, nodes) => ({
+    kind,
+    message,
+    question: {
+      text: q.text,
+      options: q.options,
+      recommendation: q.options[0],
+      why: q.why,
+      node: `D-${i + 1}`,
+    },
+    nodes,
+  });
+  const turns = [];
+  questions.forEach((q, i) => {
+    const before = questions.slice(0, i).map((p, j) => node(p, j, 'resolved'));
+    turns.push(ask(q, i, 'question', q.lead, [...before, node(q, i, 'open')]));
+    if (reopenAfter === i) {
+      const nodes = questions
+        .slice(0, i + 1)
+        .map((p, j) => node(p, j, j === 0 ? 'reopened' : 'resolved'));
+      turns.push(ask(questions[0], 0, 'reopen', reopenWhy, nodes));
+    }
+  });
+  turns.push({
+    kind: 'done',
+    message: `Decided:\n${questions.map((q, i) => `${i + 1}. ${q.options[0]}`).join('\n')}`,
+    question: null,
+    nodes: questions.map((q, i) => node(q, i, 'resolved')),
+  });
+  return turns;
+}
+
 /** Every rule of one task, each matching the task's title and its step. */
-function story(title, { exploring, questions, plan, subtasks, runs }) {
+function story(title, { exploring, questions, reopen, plan, subtasks, runs }) {
   const task = `**Task:** ${title}`;
   const rules = [];
   const look = exploring ?? [];
   if (questions) {
-    rules.push({
-      whenPrompt: [task, MARK.questions],
-      steps: [...look, structured({ questions })],
+    discussionTurns(questions, reopen).forEach((turn, i) => {
+      rules.push({
+        whenPrompt: [task, MARK.turn(i + 1)],
+        steps: [...(i === 0 ? look : [{ sleepMs: 2200 }]), structured(turn)],
+      });
     });
   }
   rules.push({
     whenPrompt: [task, MARK.plan],
     steps: [
-      { text: 'Writing the plan with your answers.' },
+      { text: 'Writing the plan from the decisions.' },
       ...look.slice(-2),
       { sleepMs: 1500 },
       structured({ plan }),
@@ -270,7 +325,18 @@ Only the final result, error events and stderr are read, never the agent's own t
 5. **Wake-ups** (\`engine/mod.rs\`): a timer per task at the reset plus a minute's grace. It holds a weak engine reference and ticks against the wall clock, so a sleeping Mac cannot delay it. Rebuilt from the task files when a project opens, so a restart keeps it.
 6. **The card** (\`ui/src/lib/task-view.ts\`, \`task-card.tsx\`, \`task-detail-modal.tsx\`): "Rate-limited", "Resumes at 15:42" (or "Retrying at …" when the CLI gave no time), and **Resume now**.
 
-## Your answers
+## How a limit flows
+
+\`\`\`mermaid
+flowchart LR
+  A["Agent run"] -->|"limit in result or stderr"| B["Parser per CLI"]
+  B --> C["Run: rate-limited"]
+  C --> D["Shared limiter"]
+  D -->|"holds"| E["Other tasks on the CLI"]
+  D -->|"reset + grace"| F["Wake-up resumes the session"]
+\`\`\`
+
+## Decisions
 - Every task on the CLI waits, not only the one that hit the limit.
 - After a restart, it resumes by itself once its project is open.
 - No reset time given: retry after 30 minutes.
@@ -320,25 +386,29 @@ const LIMITS_RULES = story(LIMITS, {
   ],
   questions: [
     {
-      id: 'q1',
+      lead: 'Today a usage limit fails the run (`AgentError` for Claude Code, a crash for Cursor) and every other task on that CLI fails the same way at its next step. First:',
       text: 'When a CLI reports its usage limit, which tasks should wait?',
       options: ['Every task that uses that CLI', 'Only the task that hit the limit'],
-      required: true,
+      why: 'The limit belongs to the account, so the next task would fail the same way.',
     },
     {
-      id: 'q2',
+      lead: 'Settled: every task on the CLI waits. Next, restarts:',
       text: 'If the app restarts while a task is waiting, what should happen at the reset?',
       options: ['Resume it once its project is open', 'Leave it paused until I resume it'],
-      required: true,
+      why: 'Waiting out a limit is not work the user started; it should finish on its own.',
     },
     {
-      id: 'q3',
+      lead: 'Settled again. Last one:',
       text: 'Gemini, Cursor and Amp give no reset time. How long should a task wait before trying again?',
       options: ['30 minutes', '1 hour', 'Until I resume it'],
-      required: true,
+      why: 'Short enough to pick up a reset soon, long enough not to burn requests.',
     },
-    { id: 'q4', text: 'Anything the card should show while a task waits?', required: false },
   ],
+  reopen: {
+    reopenAfter: 1,
+    reopenWhy:
+      'Resuming on its own after a restart means the engine must relearn every limit from the task files, so a limit is per CLI, not per task. That bears on **D-1**: confirm it with that in mind.',
+  },
   plan: LIMITS_PLAN,
   subtasks: [
     subtask(
@@ -493,10 +563,11 @@ const LIMITS_RULES = story(LIMITS, {
 });
 
 /** A task the demo starts but does not follow: plain, plausible runs. */
-function sideTask(title, { questions, plan, subtasks, runs }) {
+function sideTask(title, { questions, reopen, plan, subtasks, runs }) {
   return story(title, {
     exploring: [{ text: 'Looking at the code involved.' }, { sleepMs: 2500 }],
     questions,
+    reopen,
     plan,
     subtasks,
     runs,
@@ -598,16 +669,16 @@ const RULES = [
   ...sideTask(MEMORY, {
     questions: [
       {
-        id: 'q1',
+        lead: 'Before the plan:',
         text: 'Where should what agents learn be kept?',
         options: ['.code-automata/memory.md, editable in Settings', 'A section of AGENTS.md'],
-        required: true,
+        why: 'A file of its own can be curated without touching the instructions.',
       },
       {
-        id: 'q2',
+        lead: 'Next:',
         text: 'Should planning runs get the memory too, or only development and QA?',
         options: ['Every prompt', 'Only development and QA'],
-        required: true,
+        why: 'Planning reads the code first and benefits most.',
       },
     ],
     plan: '# Project memory',
@@ -661,7 +732,7 @@ async function main() {
   try {
     ab('set', 'viewport', '1920', '1080');
     await openProject(PROJECT);
-    ab('record', 'start', path.join(OUT, 'demo.mp4'));
+    if (RECORD) ab('record', 'start', path.join(OUT, 'demo.mp4'));
     await pause(2000);
 
     // A new task, with an agent per phase and plan review.
@@ -680,42 +751,63 @@ async function main() {
     openDetails(LIMITS);
     await until('the details', () => exists('task-detail-modal'));
     click('task-detail-tab-runs');
-    await untilCard(LIMITS, 'questions', (c) => c.status === 'needs_answers', 60_000);
+    await untilCard(LIMITS, 'its first question', (c) => c.status === 'needs_reply', 60_000);
     await pause(2500);
     closeDialog();
 
-    // Four questions.
+    // The planning discussion: one question at a time, a reopen, a reply in words.
     await pause(1000);
-    cardAction(LIMITS, 'answer');
-    await until('the questions', () => exists('questions-modal'));
-    await pause(2500);
-    shot('questions');
-    click('question-option-q1-0');
-    await pause(1500);
-    click('questions-next');
-    await pause(2000);
-    click('question-option-q2-0');
-    await pause(1500);
-    click('questions-next');
-    await pause(2000);
-    click('question-option-q3-0');
-    await pause(1500);
-    click('questions-next');
-    await pause(1500);
+    cardAction(LIMITS, 'discuss');
+    await until('the discussion', () => exists('discussion-question'));
+    await pause(3000);
+    const answer = async (question) => {
+      await until(
+        `the question "${question}"`,
+        () => js(`document.querySelector('[data-testid="discussion-question"]')?.innerText ?? ''`),
+        (t) => t.includes(question),
+        60_000
+      );
+      await pause(2500);
+      click('discussion-option-0');
+      await pause(1800);
+      click('discussion-send');
+    };
+    await answer('which tasks should wait');
+    await answer('If the app restarts');
+    await until(
+      'the reopen',
+      () => js(`document.querySelector('[data-testid="discussion-node-D-1"]')?.dataset.status`),
+      (st) => st === 'reopened',
+      60_000
+    );
+    await pause(3500);
+    shot('discussion');
     ab(
       'type',
-      '[data-testid="question-note-q4"]',
-      'The reset time in my local time, and a way to resume early if I switch plans.'
+      '[data-testid="discussion-reply"]',
+      'Yes: every task on that CLI waits, and the card shows the reset in my local time.'
     );
     await pause(1500);
-    click('questions-submit');
+    click('discussion-send');
+    await answer('How long should a task wait');
+    await until('the end of the discussion', () => exists('discussion-over'), Boolean, 60_000);
+    if (UNTIL === 'discussion') {
+      console.log('demo: the discussion went through');
+      return;
+    }
+    await pause(3500);
+    ab('open', `${BASE}/`);
+    await until('the board', () => exists('kanban-column-planning'));
 
     // The plan, read to the end, then approved.
     await untilCard(LIMITS, 'plan ready', (c) => c.status === 'needs_plan_review', 60_000);
     await pause(1000);
     cardAction(LIMITS, 'review_plan');
     await until('the plan', () => exists('plan-content'));
-    // Long enough for the "Answers sent" toast to go.
+    // Long enough to see the plan's diagram drawn.
+    await until('the diagram', () =>
+      js(`!!document.querySelector('[data-testid="mermaid-diagram"] svg')`)
+    );
     await pause(4500);
     shot('plan-review');
     await scrollThrough('plan-content');
@@ -756,7 +848,7 @@ async function main() {
     await pause(4000);
     closeDialog();
 
-    await untilCard(MEMORY, 'questions', (c) => c.status === 'needs_answers', 60_000);
+    await untilCard(MEMORY, 'its first question', (c) => c.status === 'needs_reply', 60_000);
     await untilCard(PHASES, 'developing', (c) => c.phase === 'in_progress', 60_000);
     await pause(4500);
     shot('board');
@@ -784,7 +876,9 @@ async function main() {
     shot('human-review');
     await scrollThrough('human-review-modal');
     await pause(2500);
-    closeDialog();
+    // Done: the learnings it kept go into the project memory shown next.
+    click('review-mark-done');
+    await untilCard(LIMITS, 'done', (c) => c.phase === 'done', 30_000);
     await pause(1500);
 
     ab('open', `${BASE}/settings`);
@@ -797,7 +891,7 @@ async function main() {
     ab('open', `${BASE}/`);
     await until('the board', () => exists('kanban-column-planning'));
     await pause(3000);
-    ab('record', 'stop');
+    if (RECORD) ab('record', 'stop');
     // The README's hero: the board at the shape of the app window in the original artwork.
     ab('set', 'viewport', '1920', '899');
     ab('open', `${BASE}/`);
@@ -805,6 +899,25 @@ async function main() {
     await pause(2500);
     shot('hero-board');
     console.log(`demo written to ${OUT}`);
+  } catch (e) {
+    // What went wrong, before the project is deleted: the page, and each task's stuck run.
+    try {
+      shot('failed');
+    } catch {
+      // The task errors below still say what went wrong.
+    }
+    try {
+      const tasks = path.join(HOME, 'code-automata', '.code-automata', 'tasks');
+      for (const id of readdirSync(tasks)) {
+        const t = JSON.parse(readFileSync(path.join(tasks, id, 'task.json'), 'utf8'));
+        console.error(
+          `${t.title}: ${t.phase}/${t.planning.stage} ${t.run?.state ?? ''} ${t.run?.error ?? ''}`
+        );
+      }
+    } catch {
+      // Nothing more to say.
+    }
+    throw e;
   } finally {
     await server.stop();
     await preview.stop();

@@ -4,11 +4,13 @@
 //! The commands come from settings, or are detected:
 //!
 //! * **JavaScript/TypeScript** (`package.json`): the package manager comes from the lockfile, and
-//!   the `typecheck`, `build` and `lint` scripts run if they exist. With no `typecheck` script but a
+//!   the `typecheck`, `build`, `lint` and `test` scripts run if they exist (with `CI=1`, so test
+//!   runners do not watch). A direct subfolder with a `package.json` of its own (an app's `ui/`)
+//!   gets the same, run in that folder. With no `typecheck` script but a
 //!   `tsconfig.json`, `npx --no-install tsc --noEmit` runs; 2.2.4 ran `tsc` in every repository.
 //!   A worktree without `node_modules` (a fresh worktree never has them) installs first from the
 //!   lockfile.
-//! * **Rust** (`Cargo.toml`): `cargo check --all-targets`.
+//! * **Rust** (`Cargo.toml`): `cargo check --all-targets`, then `cargo test`.
 //!
 //! Each command runs with `sh -c` in the worktree, in its own process group, with `CI=1` and no
 //! stdin so nothing waits for input, and with a timeout. The last 64 KB of its combined output is
@@ -77,7 +79,7 @@ pub async fn commands_for(
     if repo == ROOT_REPO {
         return match &settings.checks {
             Some(c) => resolved(c.clone(), CheckSource::Project),
-            None => resolved(detect(worktree), CheckSource::Detected),
+            None => resolved(detect(worktree).await, CheckSource::Detected),
         };
     }
     if let Some(c) = settings.repos.get(repo).and_then(|r| r.checks.clone()) {
@@ -89,57 +91,150 @@ pub async fn commands_for(
     {
         return resolved(c, CheckSource::Repo);
     }
-    resolved(detect(worktree), CheckSource::Detected)
+    resolved(detect(worktree).await, CheckSource::Detected)
 }
 
-/// The checks to run in `worktree` when settings name none.
-pub fn detect(worktree: &Path) -> Vec<CheckCommand> {
-    let mut checks = Vec::new();
-    let check = |name: &str, command: String| CheckCommand {
-        name: name.to_string(),
-        command,
-    };
+/// At most this many subfolder packages get checks of their own.
+const MAX_SUB_PACKAGES: usize = 4;
 
-    if let Ok(text) = std::fs::read_to_string(worktree.join("package.json")) {
-        let scripts: Vec<String> = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("scripts").and_then(|s| s.as_object()).cloned())
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        let has = |s: &str| scripts.iter().any(|k| k == s);
-        let (pm, install) = if worktree.join("pnpm-lock.yaml").exists() {
-            ("pnpm", "pnpm install --frozen-lockfile")
-        } else if worktree.join("yarn.lock").exists() {
-            ("yarn", "yarn install --frozen-lockfile")
-        } else if worktree.join("bun.lockb").exists() || worktree.join("bun.lock").exists() {
-            ("bun", "bun install --frozen-lockfile")
-        } else if worktree.join("package-lock.json").exists() {
-            ("npm", "npm ci")
-        } else {
-            ("npm", "npm install")
+/// The checks to run in `worktree` when settings name none: its own JavaScript and Rust checks,
+/// then those of each direct subfolder that is a JavaScript package tracked by git (an app's
+/// `ui/` or `web/`; never an untracked `dist/`), run in that folder and named after it. A
+/// subfolder without a lockfile of its own uses the root's package manager, and a member of the
+/// root's workspaces is installed by the root's install.
+pub async fn detect(worktree: &Path) -> Vec<CheckCommand> {
+    let root = JsRoot::read(worktree);
+    let mut checks = js_checks(worktree, None, &root);
+    if worktree.join("Cargo.toml").exists() {
+        let check = |name: &str, command: &str| CheckCommand {
+            name: name.to_string(),
+            command: command.to_string(),
         };
-        if !worktree.join("node_modules").exists() {
-            checks.push(check("install", install.to_string()));
-        }
-        if has("typecheck") {
-            checks.push(check("typecheck", format!("{pm} run typecheck")));
-        } else if worktree.join("tsconfig.json").exists() {
-            checks.push(check(
-                "typecheck",
-                "npx --no-install tsc --noEmit".to_string(),
-            ));
-        }
-        for script in ["build", "lint"] {
-            if has(script) {
-                checks.push(check(script, format!("{pm} run {script}")));
-            }
+        checks.push(check("cargo check", "cargo check --all-targets"));
+        checks.push(check("cargo test", "cargo test"));
+    }
+    let tracked = crate::git::run_git(worktree, &["ls-files", "--", "*/package.json"])
+        .await
+        .unwrap_or_default();
+    let mut packages: Vec<String> = tracked
+        .lines()
+        .filter_map(|l| l.trim().strip_suffix("/package.json"))
+        .filter(|name| !name.contains('/'))
+        .filter(|name| plain_folder_name(name) && *name != "node_modules")
+        .filter(|name| worktree.join(name).join("package.json").is_file())
+        .map(String::from)
+        .collect();
+    packages.sort();
+    packages.dedup();
+    if packages.len() > MAX_SUB_PACKAGES {
+        log::info!(
+            "{}: checks for the first {MAX_SUB_PACKAGES} of {} subfolder packages only",
+            worktree.display(),
+            packages.len()
+        );
+        packages.truncate(MAX_SUB_PACKAGES);
+    }
+    for name in packages {
+        checks.extend(js_checks(&worktree.join(&name), Some(&name), &root));
+    }
+    checks
+}
+
+/// What the worktree's top says about JavaScript: its package manager (from its lockfile) and
+/// whether it declares workspaces (its install then covers the members).
+struct JsRoot {
+    manager: Option<(&'static str, &'static str)>,
+    workspaces: bool,
+}
+
+impl JsRoot {
+    fn read(dir: &Path) -> JsRoot {
+        let workspaces = dir.join("pnpm-workspace.yaml").exists()
+            || std::fs::read_to_string(dir.join("package.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|v| v.get("workspaces").is_some());
+        JsRoot {
+            manager: lockfile_manager(dir),
+            workspaces,
         }
     }
-    if worktree.join("Cargo.toml").exists() {
+}
+
+/// The package manager a lockfile in `dir` names, with its install command.
+fn lockfile_manager(dir: &Path) -> Option<(&'static str, &'static str)> {
+    if dir.join("pnpm-lock.yaml").exists() {
+        Some(("pnpm", "pnpm install --frozen-lockfile"))
+    } else if dir.join("yarn.lock").exists() {
+        Some(("yarn", "yarn install --frozen-lockfile"))
+    } else if dir.join("bun.lockb").exists() || dir.join("bun.lock").exists() {
+        Some(("bun", "bun install --frozen-lockfile"))
+    } else if dir.join("package-lock.json").exists() {
+        Some(("npm", "npm ci"))
+    } else {
+        None
+    }
+}
+
+/// A folder name that is safe to `cd` into in `sh` and `cmd` alike, and not hidden.
+fn plain_folder_name(name: &str) -> bool {
+    !name.starts_with('.')
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// A JavaScript package's checks (none without a `package.json`): install when it has no
+/// `node_modules` (a subfolder in the root's workspaces is installed by the root), then
+/// typecheck, build, lint and test (not `npm init`'s placeholder that always fails). In a
+/// subfolder `sub`, each runs there and its name says so (`ui: lint`).
+fn js_checks(dir: &Path, sub: Option<&str>, root: &JsRoot) -> Vec<CheckCommand> {
+    let Ok(text) = std::fs::read_to_string(dir.join("package.json")) else {
+        return Vec::new();
+    };
+    let check = |name: &str, command: String| match sub {
+        None => CheckCommand {
+            name: name.to_string(),
+            command,
+        },
+        Some(sub) => CheckCommand {
+            name: format!("{sub}: {name}"),
+            command: format!("cd {sub} && {command}"),
+        },
+    };
+    let mut checks = Vec::new();
+    let scripts: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("scripts").and_then(|s| s.as_object()).cloned())
+            .unwrap_or_default();
+    let has = |s: &str| {
+        scripts.get(s).and_then(|v| v.as_str()).is_some_and(|body| {
+            // `npm init` writes a test script that only fails.
+            !(s == "test" && body.contains("no test specified"))
+        })
+    };
+    let own = lockfile_manager(dir);
+    let (pm, install) = own
+        .or(if sub.is_some() { root.manager } else { None })
+        .unwrap_or(("npm", "npm install"));
+    let member = sub.is_some() && own.is_none() && root.workspaces;
+    if !member && !dir.join("node_modules").exists() {
+        checks.push(check("install", install.to_string()));
+    }
+    if has("typecheck") {
+        checks.push(check("typecheck", format!("{pm} run typecheck")));
+    } else if dir.join("tsconfig.json").exists() {
         checks.push(check(
-            "cargo check",
-            "cargo check --all-targets".to_string(),
+            "typecheck",
+            "npx --no-install tsc --noEmit".to_string(),
         ));
+    }
+    for script in ["build", "lint", "test"] {
+        if has(script) {
+            checks.push(check(script, format!("{pm} run {script}")));
+        }
     }
     checks
 }
@@ -277,6 +372,7 @@ pub fn summarize(runs: &[CheckRun], commit: &str) -> Checks {
             passed: true,
             summary: "no checks configured".into(),
             details: None,
+            timed_out: false,
             at: now_ms(),
             commit: commit.to_string(),
         };
@@ -301,6 +397,7 @@ pub fn summarize(runs: &[CheckRun], commit: &str) -> Checks {
         passed,
         summary,
         details: (!details.is_empty()).then_some(details),
+        timed_out: runs.iter().any(|r| r.timed_out),
         at: now_ms(),
         commit: commit.to_string(),
     }
@@ -342,50 +439,147 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn detects_yarn_scripts_and_installs_first() {
-        let d = dir_with(&[
-            (
-                "package.json",
-                r#"{"scripts":{"typecheck":"tsc","build":"next build","test":"vitest"}}"#,
-            ),
-            ("yarn.lock", ""),
-        ]);
+    /// A git repository with `files`, every one tracked except those under `untracked/`-style
+    /// paths listed in `loose`.
+    fn repo_with(files: &[(&str, &str)], loose: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = dir_with(files);
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(d.path())
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        for (name, text) in loose {
+            let path = d.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        d
+    }
+
+    #[tokio::test]
+    async fn detects_yarn_scripts_and_installs_first() {
+        let d = repo_with(
+            &[
+                (
+                    "package.json",
+                    r#"{"scripts":{"typecheck":"tsc","build":"next build","test":"vitest"}}"#,
+                ),
+                ("yarn.lock", ""),
+            ],
+            &[],
+        );
         assert_eq!(
-            names(&detect(d.path())),
+            names(&detect(d.path()).await),
             [
                 ("install", "yarn install --frozen-lockfile"),
                 ("typecheck", "yarn run typecheck"),
                 ("build", "yarn run build"),
+                ("test", "yarn run test"),
             ]
         );
     }
 
-    #[test]
-    fn tsc_only_with_a_tsconfig_and_no_install_when_modules_exist() {
-        let d = dir_with(&[
-            ("package.json", r#"{"scripts":{"lint":"eslint ."}}"#),
-            ("package-lock.json", "{}"),
-            ("node_modules/.keep", ""),
-        ]);
-        assert_eq!(names(&detect(d.path())), [("lint", "npm run lint")]);
+    #[tokio::test]
+    async fn npm_inits_placeholder_test_is_not_a_check() {
+        let d = repo_with(
+            &[(
+                "package.json",
+                r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#,
+            )],
+            &[("node_modules/.keep", "")],
+        );
+        assert!(detect(d.path()).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn tsc_only_with_a_tsconfig_and_no_install_when_modules_exist() {
+        let d = repo_with(
+            &[
+                ("package.json", r#"{"scripts":{"lint":"eslint ."}}"#),
+                ("package-lock.json", "{}"),
+            ],
+            &[("node_modules/.keep", "")],
+        );
+        assert_eq!(names(&detect(d.path()).await), [("lint", "npm run lint")]);
 
         std::fs::write(d.path().join("tsconfig.json"), "{}").unwrap();
         assert_eq!(
-            names(&detect(d.path()))[0],
+            names(&detect(d.path()).await)[0],
             ("typecheck", "npx --no-install tsc --noEmit")
         );
     }
 
-    #[test]
-    fn detects_cargo_and_nothing_in_a_plain_repo() {
-        let d = dir_with(&[("Cargo.toml", "[package]")]);
+    #[tokio::test]
+    async fn detects_cargo_and_nothing_in_a_plain_repo() {
+        let d = repo_with(&[("Cargo.toml", "[package]")], &[]);
         assert_eq!(
-            names(&detect(d.path())),
-            [("cargo check", "cargo check --all-targets")]
+            names(&detect(d.path()).await),
+            [
+                ("cargo check", "cargo check --all-targets"),
+                ("cargo test", "cargo test")
+            ]
         );
-        let empty = dir_with(&[("README.md", "x")]);
-        assert!(detect(empty.path()).is_empty());
+        let empty = repo_with(&[("README.md", "x")], &[]);
+        assert!(detect(empty.path()).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_tracked_package_in_a_subfolder_is_checked_there() {
+        let d = repo_with(
+            &[
+                ("Cargo.toml", "[workspace]"),
+                (
+                    "ui/package.json",
+                    r#"{"scripts":{"lint":"eslint .","test":"vitest"}}"#,
+                ),
+                ("ui/yarn.lock", ""),
+                (".hidden/package.json", r#"{"scripts":{"lint":"x"}}"#),
+                ("has space/package.json", r#"{"scripts":{"lint":"x"}}"#),
+                ("docs/README.md", "x"),
+            ],
+            &[
+                ("ui/node_modules/.keep", ""),
+                ("node_modules/pkg/package.json", "{}"),
+                // Not tracked: a build output's package.json is no package to check.
+                ("dist/package.json", r#"{"scripts":{"lint":"x"}}"#),
+            ],
+        );
+        assert_eq!(
+            names(&detect(d.path()).await),
+            [
+                ("cargo check", "cargo check --all-targets"),
+                ("cargo test", "cargo test"),
+                ("ui: lint", "cd ui && yarn run lint"),
+                ("ui: test", "cd ui && yarn run test"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_workspace_member_uses_the_roots_manager_and_install() {
+        let d = repo_with(
+            &[
+                (
+                    "package.json",
+                    r#"{"workspaces":["ui"],"scripts":{"build":"tsc -b"}}"#,
+                ),
+                ("pnpm-lock.yaml", ""),
+                ("ui/package.json", r#"{"scripts":{"lint":"eslint ."}}"#),
+            ],
+            &[],
+        );
+        assert_eq!(
+            names(&detect(d.path()).await),
+            [
+                ("install", "pnpm install --frozen-lockfile"),
+                ("build", "pnpm run build"),
+                ("ui: lint", "cd ui && pnpm run lint"),
+            ]
+        );
     }
 
     #[tokio::test]

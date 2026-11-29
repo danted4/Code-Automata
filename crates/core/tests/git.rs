@@ -78,15 +78,19 @@ async fn worktree_lifecycle_with_checkpoints_and_squash() {
     // Subtask 1 finishes: one checkpoint.
     std::fs::write(wt.join("a.txt"), "alpha\n").unwrap();
     assert_eq!(wts.status(id).await.unwrap().has_changes, Some(true));
-    let cp1 = checkpoint_commit(&wt, id, "subtask-1", "Create a")
+    let cp1 = checkpoint_commit(&wt, id, "subtask-1", "Create a", "")
         .await
         .unwrap();
     assert!(cp1.created);
     let msg = git(&wt, &["log", "-1", "--format=%B"]);
     assert!(msg.contains("Code-Automata-Subtask: subtask-1"), "{msg}");
+    assert_eq!(
+        git(&wt, &["log", "-1", "--format=%s"]),
+        "code-automata: Create a"
+    );
 
     // A subtask that changed nothing does not create an empty commit.
-    let same = checkpoint_commit(&wt, id, "subtask-1b", "No-op")
+    let same = checkpoint_commit(&wt, id, "subtask-1b", "No-op", "")
         .await
         .unwrap();
     assert!(!same.created);
@@ -94,7 +98,7 @@ async fn worktree_lifecycle_with_checkpoints_and_squash() {
 
     // Subtask 2 finishes: second checkpoint.
     std::fs::write(wt.join("b.txt"), "beta\n").unwrap();
-    let cp2 = checkpoint_commit(&wt, id, "subtask-2", "Create b")
+    let cp2 = checkpoint_commit(&wt, id, "subtask-2", "Create b", "")
         .await
         .unwrap();
     assert!(cp2.created);
@@ -184,7 +188,7 @@ async fn squash_refuses_a_base_that_is_not_an_ancestor() {
     let foreign = git(&repo.path, &["rev-parse", "HEAD"]);
 
     std::fs::write(info.path.join("a.txt"), "a").unwrap();
-    checkpoint_commit(&info.path, "task-2", "s1", "a")
+    checkpoint_commit(&info.path, "task-2", "s1", "a", "")
         .await
         .unwrap();
     let before = head(&info.path).await.unwrap();
@@ -269,7 +273,7 @@ async fn non_forced_delete_returns_gits_error_instead_of_wiping() {
     let wts = Worktrees::new(repo.project().await);
     let info = wts.create("task-5").await.unwrap();
     std::fs::write(info.path.join("committed.txt"), "x").unwrap();
-    checkpoint_commit(&info.path, "task-5", "s1", "x")
+    checkpoint_commit(&info.path, "task-5", "s1", "x", "")
         .await
         .unwrap();
     // A locked worktree is clean, but `git worktree remove` refuses it.
@@ -328,9 +332,11 @@ async fn squash_of_work_that_nets_to_nothing_returns_the_branch_to_base() {
     let wt = info.path;
 
     std::fs::write(wt.join("tmp.txt"), "t").unwrap();
-    checkpoint_commit(&wt, "task-8", "s1", "add").await.unwrap();
+    checkpoint_commit(&wt, "task-8", "s1", "add", "")
+        .await
+        .unwrap();
     std::fs::remove_file(wt.join("tmp.txt")).unwrap();
-    checkpoint_commit(&wt, "task-8", "s2", "remove")
+    checkpoint_commit(&wt, "task-8", "s2", "remove", "")
         .await
         .unwrap();
     assert_ne!(head(&wt).await.unwrap(), base);
@@ -464,7 +470,7 @@ async fn squash_accepts_a_tag_as_base() {
     let info = wts.create("task-13").await.unwrap();
     git(&info.path, &["tag", "-a", "start", "-m", "start"]);
     std::fs::write(info.path.join("a.txt"), "a").unwrap();
-    checkpoint_commit(&info.path, "task-13", "s1", "a")
+    checkpoint_commit(&info.path, "task-13", "s1", "a", "")
         .await
         .unwrap();
     let squashed = squash_checkpoints(&info.path, "start", "m")
@@ -648,7 +654,7 @@ async fn a_dead_index_lock_does_not_block_the_next_checkpoint() {
         .unwrap();
     drop(file);
 
-    let cp = checkpoint_commit(&info.path, "task-lock2", "dev-1", "Work")
+    let cp = checkpoint_commit(&info.path, "task-lock2", "dev-1", "Work", "")
         .await
         .unwrap();
     assert!(cp.created, "the checkpoint was committed");
@@ -689,4 +695,47 @@ async fn a_held_index_lock_is_not_removed() {
     assert!(ca_core::git::discard_to(&info.path, &base).await.is_err());
     assert!(lock.exists(), "a held lock stays");
     drop(held);
+}
+
+#[test]
+fn a_checkpoint_has_a_short_subject_and_the_summary_wrapped_below() {
+    use ca_core::git::checkpoint_message;
+    let summary = "Added the cursor to the list query in src/list.rs and returned `next` when more items exist. ".repeat(3);
+    let msg = checkpoint_message(
+        "task-1",
+        "dev-1",
+        &"Add cursor pagination ".repeat(6),
+        &summary,
+    );
+    let mut lines = msg.lines();
+    let subject = lines.next().unwrap();
+    assert!(subject.starts_with("code-automata: Add cursor pagination"));
+    assert!(subject.chars().count() <= 72, "{subject}");
+    assert!(subject.ends_with('…'));
+    assert_eq!(lines.next(), Some(""));
+    assert!(msg.lines().all(|l| l.chars().count() <= 72), "{msg}");
+    assert!(msg.ends_with("Code-Automata-Task: task-1\nCode-Automata-Subtask: dev-1"));
+    assert!(msg.contains("returned `next`"));
+
+    let bare = checkpoint_message("task-1", "dev-1", "Fix", "");
+    assert_eq!(
+        bare,
+        "code-automata: Fix\n\nCode-Automata-Task: task-1\nCode-Automata-Subtask: dev-1"
+    );
+    // Lists and code keep their shape.
+    let listed = checkpoint_message(
+        "task-1",
+        "dev-1",
+        "Fix",
+        "Changes:\n- a\n- b, which is a long item that has to wrap onto a second line because it goes on and on\n\n    let x = 1;",
+    );
+    assert!(listed.contains("Changes:\n- a\n- b, which"), "{listed}");
+    assert!(
+        listed.contains("\n  on and on") || listed.contains("\n  goes"),
+        "{listed}"
+    );
+    assert!(listed.contains("\n    let x = 1;"), "{listed}");
+    // Never mistaken for parked work, which a resume undoes.
+    let parked = checkpoint_message("task-1", "dev-1", "parked partial work", "");
+    assert_ne!(parked.lines().next(), Some(ca_core::git::PARKED_SUBJECT));
 }

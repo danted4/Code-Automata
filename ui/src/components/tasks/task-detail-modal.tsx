@@ -63,6 +63,8 @@ import { EditTaskModal } from './edit-task-modal';
 import type { TaskModalProps } from './modal-props';
 import { PlanMarkdown } from './plan-markdown';
 import { RunLog } from './run-log';
+import { FindingsList } from './findings-list';
+import { verdictText } from '@/lib/findings';
 
 const COMMANDS: Partial<Record<Exclude<PrimaryAction, null>, (id: string) => Promise<Task>>> = {
   pause: api.tasks.pause,
@@ -480,33 +482,29 @@ function SubtaskItem({
               <span className="whitespace-pre-wrap">{s.handoff}</span>
             </div>
           )}
+          {s.unverified && s.unverified.length > 0 && (
+            <div className="text-xs" style={secondary} data-testid={`subtask-unverified-${s.id}`}>
+              <span className="font-medium">Could not try:</span>
+              <ul className="list-disc pl-5">
+                {s.unverified.map((u, i) => (
+                  <li key={i}>{u}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {s.fixes && s.fixes.length > 0 && (
+            <div className="text-xs" style={muted}>
+              Fixes {s.fixes.join(', ')}
+            </div>
+          )}
           {s.verdict && (
             <div data-testid={`subtask-verdict-${s.id}`} className="space-y-1 text-xs">
               <div className="flex items-center gap-1">
-                {s.verdict.passed ? (
-                  <CheckCircle2 className="w-3.5 h-3.5" style={{ color: 'var(--color-success)' }} />
-                ) : (
-                  <XCircle className="w-3.5 h-3.5" style={{ color: 'var(--color-error)' }} />
-                )}
-                <span
-                  className="font-medium"
-                  style={{
-                    color: s.verdict.passed ? 'var(--color-success)' : 'var(--color-error)',
-                  }}
-                >
-                  {s.verdict.passed ? 'Passed' : 'Failed'}
+                <span className="font-medium" style={{ color: 'var(--color-text-primary)' }}>
+                  {verdictText(task, s.id)}
                 </span>
                 <span style={secondary}>{s.verdict.summary}</span>
               </div>
-              {s.verdict.findings && s.verdict.findings.length > 0 && (
-                <ul className="list-disc space-y-0.5 pl-5" style={secondary}>
-                  {s.verdict.findings.map((f, i) => (
-                    <li key={i} className="whitespace-pre-wrap">
-                      {f}
-                    </li>
-                  ))}
-                </ul>
-              )}
             </div>
           )}
 
@@ -714,15 +712,13 @@ function ReviewTab({ task }: { task: Task }) {
             ? 'No rework rounds so far.'
             : `${review.reworkCount} rework round${review.reworkCount === 1 ? '' : 's'} so far.`}
         </p>
-        {review.feedback && (
-          <div
-            data-testid="task-detail-feedback"
-            className="whitespace-pre-wrap rounded-md border p-2 text-xs"
-            style={{ borderColor: 'var(--color-border)', ...secondary }}
-          >
-            {review.feedback}
-          </div>
-        )}
+      </section>
+
+      <section className="space-y-2" data-testid="task-detail-findings">
+        <h3 className="font-semibold" style={{ color: 'var(--color-text-primary)' }}>
+          Findings
+        </h3>
+        <FindingsList findings={review.findings ?? []} empty="No findings so far." />
       </section>
     </div>
   );

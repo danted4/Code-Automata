@@ -56,6 +56,8 @@ import {
   worktreePath,
 } from '@/lib/review-summary';
 import { PHASE_LABELS } from '@/lib/task-view';
+import { verdictText } from '@/lib/findings';
+import { FindingsList } from './findings-list';
 import { useProjectStore } from '@/store/project-store';
 import { act, useTask, useTaskStore } from '@/store/task-store';
 import type { TaskModalProps } from './modal-props';
@@ -204,24 +206,41 @@ export function HumanReviewModal({ taskId, open, onOpenChange }: TaskModalProps)
             <DialogBody className="space-y-6 py-4">
               <Attention lines={summary.attention} />
 
-              {summary.unresolved && (
-                <div
-                  className="p-3 rounded border space-y-2"
-                  style={{ borderColor: 'var(--color-warning)' }}
-                  data-testid="review-feedback"
-                >
+              {(summary.openFixes.length > 0 ||
+                summary.forYou.length > 0 ||
+                summary.accepted.length > 0) && (
+                <section className="space-y-2" data-testid="review-findings">
                   <h3 className={sectionTitle} style={{ color: 'var(--color-warning)' }}>
                     <AlertTriangle className="w-4 h-4" />
-                    {summary.unresolved.heading}
+                    Findings left for you
                   </h3>
-                  <p
-                    className="text-xs whitespace-pre-wrap"
-                    style={{ color: 'var(--color-text-primary)' }}
-                  >
-                    {summary.unresolved.feedback}
-                  </p>
-                </div>
+                  <FindingsList
+                    testId="review-findings-list"
+                    findings={[...summary.openFixes, ...summary.forYou, ...summary.accepted]}
+                  />
+                </section>
               )}
+
+              {summary.unverified.length > 0 && (
+                <section className="space-y-1" data-testid="review-unverified">
+                  <h3 className={sectionTitle} style={{ color: 'var(--color-text-primary)' }}>
+                    What development could not try
+                  </h3>
+                  <ul
+                    className="list-disc pl-9 text-xs space-y-0.5"
+                    style={{ color: 'var(--color-text-secondary)' }}
+                  >
+                    {summary.unverified.map((u, i) => (
+                      <li key={i}>
+                        {u.text}{' '}
+                        <span style={{ color: 'var(--color-text-muted)' }}>({u.subtask})</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              <LearningsSection task={task} />
 
               {/* What was built */}
               <section className="space-y-2" data-testid="review-built">
@@ -350,25 +369,18 @@ export function HumanReviewModal({ taskId, open, onOpenChange }: TaskModalProps)
                       <p style={{ color: 'var(--color-text-primary)' }}>{subtask.title}</p>
                       {verdict ? (
                         <>
-                          <Verdict passed={verdict.passed} />
+                          <span
+                            className="font-medium"
+                            style={{ color: 'var(--color-text-secondary)' }}
+                          >
+                            {verdictText(task, subtask.id)}
+                          </span>
                           <p
                             className="whitespace-pre-wrap"
                             style={{ color: 'var(--color-text-secondary)' }}
                           >
                             {verdict.summary}
                           </p>
-                          {verdict.findings && verdict.findings.length > 0 && (
-                            <ul
-                              className="list-disc pl-4 space-y-0.5"
-                              style={{ color: 'var(--color-text-secondary)' }}
-                            >
-                              {verdict.findings.map((f, i) => (
-                                <li key={i} className="whitespace-pre-wrap">
-                                  {f}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
                         </>
                       ) : (
                         <p style={{ color: 'var(--color-text-muted)' }}>
@@ -600,6 +612,55 @@ export function HumanReviewModal({ taskId, open, onOpenChange }: TaskModalProps)
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * What the agents learned about the project: each is kept unless unticked, and the kept ones go
+ * into the project memory when the task is marked done.
+ */
+function LearningsSection({ task }: { task: NonNullable<ReturnType<typeof useTask>> }) {
+  const open = (task.learnings ?? []).filter((l) => !l.written);
+  const [saving, setSaving] = useState(false);
+  if (open.length === 0) return null;
+  const toggle = async (i: number) => {
+    setSaving(true);
+    const l = open[i];
+    await act(() => api.tasks.chooseLearnings(task.id, [{ text: l.text, keep: !l.keep }]));
+    setSaving(false);
+  };
+  return (
+    <section className="space-y-2" data-testid="review-learnings">
+      <h3 className={sectionTitle} style={{ color: 'var(--color-text-primary)' }}>
+        What the agents learned ({open.filter((l) => l.keep).length} of {open.length} kept)
+      </h3>
+      <p className="pl-5 text-xs" style={{ color: 'var(--color-text-muted)' }}>
+        Kept ones go into the project memory, which every later task&rsquo;s prompts carry, when you
+        mark this task done. Untick anything wrong, about this machine, or only about this task.
+      </p>
+      <ul className="pl-5 space-y-1">
+        {open.map((l, i) => (
+          <li key={`${l.from}-${i}`} className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              data-testid={`review-learning-${i}`}
+              checked={l.keep}
+              disabled={saving}
+              onChange={() => toggle(i)}
+            />
+            <span
+              style={{
+                color: l.keep ? 'var(--color-text-primary)' : 'var(--color-text-muted)',
+                textDecoration: l.keep ? undefined : 'line-through',
+              }}
+            >
+              {l.text} <span style={{ color: 'var(--color-text-muted)' }}>({l.from})</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

@@ -112,6 +112,17 @@ pub(crate) async fn spawn(
     for file in &spec.files {
         write_private(&file.path, &file.contents).await?;
     }
+    let marker = req
+        .log_path
+        .with_extension(crate::proc::SCRATCH_MARKER_SUFFIX.trim_start_matches('.'));
+    // Without one the run goes on (its scratch files then go where the agent puts them).
+    let scratch = match crate::proc::Scratch::create(Some(&marker)) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn!("no scratch folder for this run: {e}");
+            None
+        }
+    };
     let (program, launch_args) = bins.launch(&spec.program);
     let mut cmd = crate::proc::command(&program);
     cmd.args(&launch_args)
@@ -122,6 +133,9 @@ pub(crate) async fn spawn(
         .stderr(Stdio::piped());
     if let Some(path) = bins.path_var() {
         cmd.env("PATH", path);
+    }
+    if let Some(s) = &scratch {
+        s.apply(&mut cmd);
     }
     for key in &spec.env_remove {
         cmd.env_remove(key);
@@ -168,6 +182,7 @@ pub(crate) async fn spawn(
         session_id: spec.session_id.clone(),
         reaped: false,
         _files: files,
+        _scratch: scratch,
     };
     tokio::spawn(supervisor.run(stdout, stderr, stop_rx));
 
@@ -249,6 +264,8 @@ struct Supervisor {
     reaped: bool,
     /// The run's own files, deleted when it ends (on drop).
     _files: RunFiles,
+    /// The run's scratch folder, removed when it ends (on drop).
+    _scratch: Option<crate::proc::Scratch>,
 }
 
 /// One line-oriented pipe. Lines are read as bytes and decoded lossily, so a stray non-UTF-8

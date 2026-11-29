@@ -4,6 +4,40 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.3.0
+
+Planning as a discussion, review rounds that stop for you, and diagrams in plans. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### New
+
+- **Planning is a discussion.** With "Require plan approval", the planner no longer asks a batch of questions. It asks one at a time on the task's discussion page, each with its recommendation and why, after reading the code. You answer in your own words: the options only fill in the reply box, so you can add to them or ask something back. A side question gets a full answer, then the planner checks whether you are done with it. When an answer conflicts with an earlier decision, the planner reopens that decision. The decisions build up as a tree beside the conversation, and a decided one can be revisited. "Skip to plan" writes the plan from what is decided so far. The card says "Your turn" while it waits for you.
+- **Before writing the plan, the planner checks for decisions the discussion missed**, and if the plan needs them, takes them back to the discussion (once).
+- **Plans can have diagrams.** Mermaid diagrams in a plan or a discussion turn are drawn in the app, in the theme's colours. A diagram that does not draw is fixed by the planner on its own (once per diagram) while you read the rest of the plan.
+- **The engine reviews every task's whole change itself**, after the planner's QA checks: a cold read of the diff against the task description, which does not depend on what the plan thought to check.
+- **Findings are tracked across rounds.** Each one has a kind (to fix, for you, or a note), the file and line, and the failure the reviewer confirmed. Development answers each finding (fixed, or disputed with a reason), the next round rules on it, and the task details show every finding's history.
+- **Review stops for you instead of looping.** After 5 rework rounds (the setting's new default), or as soon as a round fixes none of the findings it was sent, the task waits in AI Review with "Needs you". You choose: one more round (accepting some findings as they are, with a note), replan, delete, or accept everything as it is. Accepted findings go into the pull request description.
+- **What agents learn waits for you.** Learnings are kept with the task until it is done: Human Review lists them, ticked, and you untick anything wrong or only about your machine. Marking the task done writes the ticked ones to the project memory. At most three per run, and five per task (the newest are kept).
+- **Notifications.** When a task starts waiting for you (a question, a plan, a decision, a review), the app says so, and the desktop app notifies you when its window is not in front.
+- **What a task has cost so far** is shown on the discussion page (planning) and in the review decision (development and review), where the CLI reports it (Claude Code).
+
+### Changed
+
+- **Development works by stricter rules**: it edits with the CLI's own tools, keeps scratch files in a folder of its own that is removed after the run, proves a bug fix's test fails on the old code, and lists what it could not try for QA to try first. A fix and its tests are one subtask, and there is no subtask that only runs the checks.
+- **QA checks against the task description, not only the plan**, tries things another way before saying they cannot be tried, and may make throwaway edits to prove a point (they are discarded).
+- **Checks are found in subfolders too**: a folder such as `ui/` with its own `package.json` gets its install, typecheck, build, lint and test scripts, and Rust projects run `cargo test`. A check that runs past its time limit stops for you instead of sending development to fix it.
+- **Review costs more by default, to catch more**: one more QA run per round (the engine's review), and up to 5 automatic rework rounds where 3.2 had 2. Settings → Rework rounds sets the limit.
+- **Checkpoint commits have short subjects** (`code-automata: <subtask>`, 72 characters at most) with the summary below.
+- **Task files are version 4.** Older task files are read as before (3.2's questions become decisions, its QA findings become tracked findings) and rewritten on their next change; 3.2 cannot read a task once 3.3 has changed it. Project settings are version 2; a rework limit of 2 saved by 3.2 (its default) becomes the new default of 5. 3.2 cannot read a project's settings once 3.3 has saved them.
+
+### Known limits
+
+- **Only Claude Code has given 3.3's new answers live** (one run through the engine, with Sonnet): discussion turns that resumed their session, the plan, the subtasks, a development answer and two QA answers in the new formats. That run raised no finding to fix, so a second round (QA's rulings on earlier findings, development's answers to them) has had no live run. Codex, Gemini, Cursor and Amp have not given the new answers live; they are checked against the same schemas. The diagram fix has had no live run.
+- **Diagrams and the theme switch were tried in a browser, not in the app's own window.**
+- **Notifications are untried in the packaged app**, and macOS may not show them for an app that is not code-signed.
+- The diagram fix runs on its own when the page cannot draw a diagram: it is the one agent run you do not start with a button.
+
+---
+
 ## 3.2.1
 
 Fixes for problems found after 3.2.0. If you have 3.2.0 installed, it offers this update when it starts.

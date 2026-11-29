@@ -231,3 +231,115 @@ pub(crate) fn shell_command(line: &str) -> Command {
         cmd
     }
 }
+
+/// An agent run's own scratch folder, named to it as `CODE_AUTOMATA_SCRATCH` and removed with
+/// everything in it when this is dropped (the run ended, or never started), so scratch copies do
+/// not pile up in the system temp folder. It sits there under a short name (`ca-<8 characters>`).
+///
+/// It is not the run's `TMPDIR`: a process the run starts that outlives it (a dev server, an nx
+/// or turbo daemon) would keep a temp folder that no longer exists, and Node, for one, then fails
+/// every temp file (`ENOENT`). Tools keep the user's temp folder; only the agent's own scratch
+/// files go here, as the dev prompt asks.
+///
+/// Its path is written to `marker` (beside the run's log) while it exists, so a crash's leftover
+/// is found and removed when the project is next opened ([`sweep_scratch`]). A leftover whose
+/// marker went with its task (deleted after a crash), or in a project never opened again, stays
+/// in the temp folder for the OS to clear.
+pub struct Scratch {
+    dir: std::path::PathBuf,
+    marker: Option<std::path::PathBuf>,
+}
+
+/// What a scratch folder's name starts with.
+const SCRATCH_PREFIX: &str = "ca-";
+
+/// The variable that names an agent run's scratch folder.
+pub const SCRATCH_ENV: &str = "CODE_AUTOMATA_SCRATCH";
+
+/// The suffix of a scratch folder's marker file.
+pub const SCRATCH_MARKER_SUFFIX: &str = ".scratch";
+
+impl Scratch {
+    /// A new, empty folder only the user can enter.
+    pub fn create(marker: Option<&std::path::Path>) -> io::Result<Scratch> {
+        let base = std::env::temp_dir();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let mut tries = 0;
+        let dir = loop {
+            let dir = base.join(format!("{SCRATCH_PREFIX}{}", crate::util::random_base36(8)));
+            match builder.create(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 5 => tries += 1,
+                Err(e) => return Err(e),
+            }
+        };
+        let scratch = Scratch {
+            dir,
+            marker: marker.map(std::path::Path::to_path_buf),
+        };
+        if let Some(m) = &scratch.marker {
+            if let Some(parent) = m.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(m, scratch.dir.to_string_lossy().as_bytes())?;
+        }
+        Ok(scratch)
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// Name this folder to `cmd` (`CODE_AUTOMATA_SCRATCH`).
+    pub fn apply(&self, cmd: &mut Command) {
+        cmd.env(SCRATCH_ENV, &self.dir);
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let dir = std::mem::take(&mut self.dir);
+        let marker = self.marker.take();
+        let remove = move || {
+            if let Err(e) = std::fs::remove_dir_all(&dir)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                // A file still open on Windows, say; the next open's sweep tries again.
+                log::warn!("could not remove {}: {e}", dir.display());
+                return;
+            }
+            if let Some(m) = &marker {
+                let _ = std::fs::remove_file(m);
+            }
+        };
+        // A large folder must not block the async runtime.
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => drop(rt.spawn_blocking(remove)),
+            Err(_) => remove(),
+        }
+    }
+}
+
+/// Remove the scratch folder a crash left, named by `marker`, and the marker. Only a folder
+/// directly in the system temp folder with a scratch folder's name is ever removed, whatever the
+/// marker says.
+pub fn sweep_scratch(marker: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(marker) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(text.trim());
+    let ours = dir.parent() == Some(std::env::temp_dir().as_path())
+        && dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(SCRATCH_PREFIX) && n.len() == SCRATCH_PREFIX.len() + 8);
+    if ours {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    if !ours || !dir.exists() {
+        let _ = std::fs::remove_file(marker);
+    }
+}

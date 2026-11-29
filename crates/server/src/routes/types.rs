@@ -1,11 +1,9 @@
 //! Request and response bodies that are not core types.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ca_core::agent::preflight::Preflight;
 use ca_core::engine::settings::Settings;
-use ca_core::task::Answer;
 use ca_core::{Phase, PhaseAgents, Provider};
 use serde::{Deserialize, Serialize};
 
@@ -87,9 +85,9 @@ pub struct MoveRequest {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AnswersRequest {
-    /// By question id.
-    pub answers: BTreeMap<String, Answer>,
+pub struct ReplyRequest {
+    /// The user's reply in the planning discussion.
+    pub text: String,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -97,6 +95,61 @@ pub struct AnswersRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeedbackRequest {
     pub feedback: String,
+}
+
+/// A finding the user accepts as it is at a review decision.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcceptedFinding {
+    pub id: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// "One more round": the findings accepted as they are; every other open one goes back to dev.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionRoundRequest {
+    #[serde(default)]
+    pub accept: Vec<AcceptedFinding>,
+    /// For dev, with the findings sent back.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// "Accept as is": every open finding to fix, with one note.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcceptAllRequest {
+    #[serde(default)]
+    pub note: String,
+}
+
+/// The plan's Mermaid diagrams the page could not draw.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FixDiagramsRequest {
+    pub blocks: Vec<ca_core::task::DiagramError>,
+}
+
+/// Keep or drop one of a task's learnings, named by its text.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LearningChoice {
+    pub text: String,
+    pub keep: bool,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LearningsRequest {
+    pub choices: Vec<LearningChoice>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

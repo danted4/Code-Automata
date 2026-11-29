@@ -35,6 +35,14 @@ handoff?: string | null,
  */
 reworkRound?: number | null, 
 /**
+ * A rework subtask's findings to fix (ids in `review.findings`).
+ */
+fixes?: Array<string>, 
+/**
+ * What a finished dev subtask could not try itself (QA tries these first).
+ */
+unverified?: Array<string>, 
+/**
  * A finished QA subtask's verdict.
  */
 verdict?: QaVerdict | null, 

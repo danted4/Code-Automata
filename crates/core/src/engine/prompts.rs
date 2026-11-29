@@ -11,10 +11,10 @@
 
 use std::fmt::Write as _;
 
-use super::output::{AgentOutput, DevOut, PlanOut, QaOut, QuestionsOut, SubtasksOut, TriageOut};
+use super::output::{AgentOutput, DevOut, PlanOut, QaOut, SubtasksOut, TriageOut, TurnOut};
 use super::settings::Settings;
 use crate::git::WorkingDiff;
-use crate::task::{Subtask, SubtaskKind, SubtaskStatus, Task};
+use crate::task::{ENGINE_REVIEW_ID, Subtask, SubtaskKind, SubtaskStatus, Task};
 use crate::util::ROOT_REPO;
 
 /// Replace `{{name}}` placeholders in one pass over the template. Inserted values are never
@@ -87,14 +87,54 @@ pub const INSTRUCTION_FILES: [&str; 4] = ["CLAUDE.md", "AGENTS.md", "GEMINI.md",
 pub struct PromptContext<'a> {
     pub layout: Option<&'a Layout>,
     pub memory: Option<&'a str>,
+    /// The CLI the prompt is for, to name its own tools.
+    pub provider: Option<crate::task::Provider>,
+}
+
+/// The tool a CLI changes files with, as the dev prompt names it.
+fn edit_tool(provider: Option<crate::task::Provider>) -> &'static str {
+    use crate::task::Provider;
+    match provider {
+        Some(Provider::Claude) => "the Edit and Write tools",
+        Some(Provider::Codex) => "apply_patch",
+        Some(Provider::Gemini) => "the replace and write_file tools",
+        Some(Provider::Amp) => "the edit_file and create_file tools",
+        Some(Provider::Cursor | Provider::Mock) | None => "your file-editing tool",
+    }
+}
+
+/// How every dev subtask works, whatever the plan says.
+fn dev_rules(ctx: &PromptContext<'_>) -> String {
+    format!(
+        "\n# How to work\n\n\
+         - Change files with {}, never with shell heredocs, `sed` or scripts that rewrite files: \
+         a text replacement that does not match changes nothing and says nothing.\n\
+         - Keep your own scratch files (copies, notes, throwaway scripts) in the folder named by \
+         `CODE_AUTOMATA_SCRATCH` (`$CODE_AUTOMATA_SCRATCH`, or `%CODE_AUTOMATA_SCRATCH%` on \
+         Windows), never elsewhere outside the worktree. It is removed when this run ends, so \
+         nothing there survives a pause or a follow-up turn.\n\
+         - Read the whole function you change, not only the lines you touch, and question the \
+         code beside your change too.\n\
+         - For each new call that can fail, decide what the user sees when it does, and test that \
+         failure path.\n\
+         - When the subtask fixes a bug, prove its test fails on the old code (put the old code \
+         back, run the test, restore it) and say so in the summary.\n\
+         - In `unverified`, list what you could not try yourself (a UI behaviour in a real page, \
+         a platform you are not on), one item each; QA tries these first. Trying the change in \
+         a browser is QA's job, so do not start the app just for that.\n",
+        edit_tool(ctx.provider)
+    )
 }
 
 /// What dev and QA agents are told about `learnings`; nothing when project memory is off.
 fn learnings_note(ctx: &PromptContext<'_>) -> &'static str {
     if ctx.memory.is_some() {
-        " In `learnings`, add any lasting fact about this project that a later task would want \
-         (a build or test quirk, a convention, a pitfall), one short sentence each; leave it \
-         empty when there is none."
+        " In `learnings`, add at most three lasting facts about this project that a later task \
+         would want (a build or test quirk, a convention, a pitfall), one short sentence each; \
+         usually there are none. Only what stays true of the project: nothing about this \
+         machine (versions, paths), nothing about this task's own progress, and never that \
+         something cannot be done or tried, which steers later tasks away from trying. The user \
+         reviews them before they are kept."
     } else {
         ""
     }
@@ -180,18 +220,108 @@ fn task_header(task: &Task, ctx: &PromptContext<'_>) -> String {
 const READ_ONLY_NOTE: &str = "This is a planning step: read the code, but do not create, edit or \
 delete any file and do not run commands that change anything. Anything you change is discarded.";
 
-pub fn questions(task: &Task, ctx: &PromptContext<'_>) -> String {
+/// How the planner runs the discussion: the grill rules.
+const DISCUSSION_RULES: &str = "Settle the decisions this task needs with the user before a \
+plan is written, the way a senior engineer grills a design:\n\n\
+1. One question per turn. Never ask two things at once.\n\
+2. Give your recommended answer with each question, and why, so the user can accept, reject or \
+refine it.\n\
+3. Read the code first. Ask only what the code cannot tell you, and cite `file:line` when the \
+code shapes the question.\n\
+4. Settle a decision before the ones that depend on it.\n\
+5. Be adversarial: edge cases, failure modes, what happens when something fails.\n\
+6. Keep the decision tree in `nodes`, whole, every turn: ids stay stable (`D-1`, `D-2`, …), a \
+settled decision is `resolved` with its `decision`, one that no longer matters is `pruned` with \
+`prunedWhy`, never removed.\n\
+7. When the user's reply is a discussion, a side question or new information rather than an \
+answer, engage with it fully, then answer with kind `checkpoint`: say whether it changed the \
+approach (then rebuild the tree smaller, the settled decisions kept) or left it intact (then \
+resume where you were), and ask whether they are done with it.\n\
+8. When an answer conflicts with an earlier decision, answer with kind `reopen`: mark that \
+decision `reopened`, mark what depends on it `open` again, and ask it again.\n\
+9. Scale the discussion to the task: a small task may need one question or none. When every \
+decision is settled, answer with kind `done` and, in `message`, the decisions as a numbered list. \
+Do not write the plan: that is the next step.";
+
+/// The marker a discussion turn's prompt carries (for the mock agent and the run log).
+pub fn turn_marker(turn: u32) -> String {
+    format!("# Planning: discussion turn {turn}")
+}
+
+/// The tree as a prompt shows it.
+fn tree_block(task: &Task) -> String {
+    let nodes = &task.planning.discussion.nodes;
+    if nodes.is_empty() {
+        return "(no decisions yet)\n".into();
+    }
+    let mut s = String::new();
+    for n in nodes {
+        let status = match n.status {
+            crate::task::NodeStatus::Open => "open",
+            crate::task::NodeStatus::Resolved => "resolved",
+            crate::task::NodeStatus::Reopened => "reopened",
+            crate::task::NodeStatus::Pruned => "pruned",
+        };
+        let _ = write!(s, "- {} [{status}] {}", n.id, n.question);
+        if !n.depends_on.is_empty() {
+            let _ = write!(s, " (depends on {})", n.depends_on.join(", "));
+        }
+        if let Some(d) = &n.decision {
+            let _ = write!(s, " → {d}");
+        }
+        if let Some(w) = &n.pruned_why {
+            let _ = write!(s, " (pruned: {w})");
+        }
+        if !n.recommendation.is_empty() && n.decision.is_none() {
+            let _ = write!(s, " (recommended: {})", n.recommendation);
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// A discussion turn. `resumed`: the CLI resumes the session that holds the conversation, so the
+/// prompt only adds what is new; otherwise (the first turn, or the session is lost) it carries
+/// the task, the rules, the tree and the last turns of the transcript.
+pub fn turn(task: &Task, resumed: bool, recent: &str, ctx: &PromptContext<'_>) -> String {
+    let d = &task.planning.discussion;
+    let marker = turn_marker(d.turns + 1);
+    let heading = if d.pending_from_engine {
+        "# The plan step found"
+    } else {
+        "# The user says"
+    };
+    let pending = d
+        .pending
+        .as_deref()
+        .map(|p| format!("\n{heading}\n\n{}\n", p.trim()))
+        .unwrap_or_default();
+    if resumed {
+        // The task as it stands now: its title, description or the project memory may have
+        // changed since the session began.
+        return format!(
+            "{marker}\n\n# The task as it stands now\n\n{}\n{pending}\n\
+             # The decision tree as it stands\n\n{}\n\
+             Answer as before: one question per turn with your recommendation, the whole tree in \
+             `nodes`, `checkpoint` after a detour, `reopen` on a conflict, `done` when every \
+             decision is settled.\n\n{READ_ONLY_NOTE}{}",
+            task_header(task, ctx),
+            tree_block(task),
+            output_instructions::<TurnOut>()
+        );
+    }
+    let history = if recent.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n# The discussion so far\n\n{recent}")
+    };
     format!(
-        "You are an AI planning assistant helping to plan the following task.\n\n{}\n\
-         # Planning: clarifying questions\n\n\
-         Before a plan is written, ask the questions whose answers would change the plan. \
-         Look at the code first so you only ask what the code cannot tell you. Cover, where \
-         relevant: technical approach and architecture, the user's preferences and priorities, \
-         edge cases and error handling, performance, and how the result should be tested.\n\n\
-         Ask between 3 and 10 questions. Give each 2 to 5 short options where options make \
-         sense (the user can always add a note), and mark whether it must be answered.\n\n{READ_ONLY_NOTE}{}",
+        "You are an AI planning assistant, planning the task below with the user through a \
+         discussion.\n\n{}\n{marker}\n\n{DISCUSSION_RULES}\n\n\
+         # The decision tree as it stands\n\n{}{history}{pending}\n{READ_ONLY_NOTE}{}",
         task_header(task, ctx),
-        output_instructions::<QuestionsOut>()
+        tree_block(task),
+        output_instructions::<TurnOut>()
     )
 }
 
@@ -201,7 +331,7 @@ pub const DEFAULT_PLAN_TEMPLATE: &str =
 plan for the task below.
 
 {{task}}
-{{answers}}
+{{decisions}}
 # Planning: implementation plan
 
 Read the relevant code first. Then write a plan in markdown that a developer could follow without \
@@ -214,37 +344,70 @@ asking questions, with these sections:
 - `## Files to Modify`: paths, with what changes in each
 - `## Testing Strategy`: how the change will be verified
 - `## Potential Issues`: risks and edge cases
-- `## Success Criteria`: how to tell the task is done";
+- `## Success Criteria`: how to tell the task is done
 
-fn answers_block(task: &Task) -> String {
-    let answered: Vec<_> = task
-        .planning
-        .questions
-        .iter()
-        .filter(|q| q.answer.is_some())
-        .collect();
-    if answered.is_empty() {
+Where a picture helps, add one or two small Mermaid diagrams in ```mermaid blocks (about 15 nodes \
+at most): a flowchart of the change's path through the code, a sequence diagram of a new \
+interaction, or the parts and files it touches. Put labels with brackets, parentheses or quotes \
+in double quotes. The text must say the same, so the plan reads without the pictures.";
+
+/// The discussion's decisions, for the plan (`{{decisions}}`, also `{{answers}}` in templates from
+/// before 3.3).
+fn decisions_block(task: &Task) -> String {
+    let d = &task.planning.discussion;
+    if d.nodes.is_empty() {
         return String::new();
     }
-    let mut s = String::from("\n# The user's answers to your questions\n\n");
-    for q in answered {
-        let a = q.answer.as_ref().map(|a| {
-            let mut parts = Vec::new();
-            if let Some(c) = &a.choice {
-                parts.push(c.clone());
+    let mut s = String::from("\n# What the discussion decided\n\n");
+    for n in &d.nodes {
+        match (n.status, &n.decision, &n.pruned_why) {
+            (crate::task::NodeStatus::Resolved, Some(dec), _) => {
+                let _ = writeln!(s, "- {} {}: **{dec}**", n.id, n.question);
             }
-            if let Some(n) = a.note.as_ref().filter(|n| !n.trim().is_empty()) {
-                parts.push(format!("(note: {})", n.trim()));
+            (crate::task::NodeStatus::Pruned, _, why) => {
+                let _ = writeln!(
+                    s,
+                    "- {} {}: no longer matters ({})",
+                    n.id,
+                    n.question,
+                    why.as_deref().unwrap_or("")
+                );
             }
-            if parts.is_empty() {
-                "No answer".to_string()
-            } else {
-                parts.join(" ")
+            _ => {
+                let rec = if n.recommendation.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (the recommendation was: {})", n.recommendation)
+                };
+                let _ = writeln!(
+                    s,
+                    "- {} {}: not decided{rec}; choose and say so",
+                    n.id, n.question
+                );
             }
-        });
-        let _ = writeln!(s, "- Q: {}\n  A: {}", q.text, a.unwrap_or_default());
+        }
+    }
+    if d.skipped {
+        s.push_str("\nThe user skipped the rest of the discussion.\n");
+    }
+    // A reply no turn answered (plan approval was switched off meanwhile) is the user's last
+    // word: it wins over a recommendation.
+    if let Some(p) = d.pending.as_deref().filter(|_| !d.pending_from_engine) {
+        let _ = write!(
+            s,
+            "\nThe user's last reply, not discussed yet (it wins over the recommendations \
+             above):\n\n> {}\n",
+            p.trim().replace('\n', "\n> ")
+        );
     }
     s
+}
+
+/// May the plan step send missed decisions back to the discussion? Once, and only after a
+/// discussion the user did not skip.
+pub fn may_send_back(task: &Task) -> bool {
+    let d = &task.planning.discussion;
+    task.require_plan_approval && !d.missed_used && !d.skipped && d.turns > 0
 }
 
 pub fn plan(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String {
@@ -255,10 +418,26 @@ pub fn plan(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String
         .filter(|t| !t.trim().is_empty())
         .unwrap_or(DEFAULT_PLAN_TEMPLATE);
     let header = task_header(task, ctx);
-    let answers = answers_block(task);
+    let decisions = decisions_block(task);
+    let missed = if may_send_back(task) {
+        "\n\nBefore you write it, check the code again for decisions the discussion never \
+         reached. If the plan cannot be written well without some of them, leave `plan` empty and \
+         list them in `missed` (each with your recommendation): they go back to the discussion, \
+         once. Otherwise write the plan and list lesser open points under `## Open questions`."
+    } else {
+        "\n\nList anything you could not decide under `## Open questions` in the plan; `missed` \
+         stays empty."
+    };
     format!(
-        "{}\n\n{READ_ONLY_NOTE}{}",
-        render(template, &[("task", &header), ("answers", &answers)]),
+        "{}{missed}\n\n{READ_ONLY_NOTE}{}",
+        render(
+            template,
+            &[
+                ("task", &header),
+                ("decisions", &decisions),
+                ("answers", &decisions)
+            ]
+        ),
         output_instructions::<PlanOut>()
     )
 }
@@ -267,12 +446,66 @@ pub fn plan_revision(task: &Task, feedback: &str, ctx: &PromptContext<'_>) -> St
     format!(
         "You are an AI planning assistant. Revise the implementation plan below according to the \
          user's feedback. Keep what the feedback does not touch.\n\n{}\n\
-         # Current plan\n\n{}\n\n# The user's feedback\n\n{}\n\n{READ_ONLY_NOTE}{}",
+         # Current plan\n\n{}\n{}\n# The user's feedback\n\n{}\n\n{READ_ONLY_NOTE}{}",
         task_header(task, ctx),
         task.planning.plan.as_deref().unwrap_or("(no plan yet)"),
+        previous_review_block(task),
         feedback.trim(),
         output_instructions::<PlanOut>()
     )
+}
+
+/// Fix the plan's Mermaid diagrams that would not draw, and nothing else.
+pub fn fix_diagrams(task: &Task, ctx: &PromptContext<'_>) -> String {
+    let plan = task.planning.plan.as_deref().unwrap_or("");
+    let found = super::diagrams::blocks(plan);
+    let mut broken = String::new();
+    for e in &task.planning.diagram_fix {
+        let Some(b) = usize::try_from(e.index).ok().and_then(|i| found.get(i)) else {
+            continue;
+        };
+        let _ = write!(
+            broken,
+            "\n## Diagram {}\n\n```mermaid\n{}```\n\nThe error: {}\n",
+            e.index,
+            b.code,
+            e.error.trim()
+        );
+    }
+    format!(
+        "You are an AI planning assistant. The plan for the task below has Mermaid diagrams that \
+         do not parse, so the page shows them as code.\n\n{}\n# Planning: fix diagrams\n\n\
+         Fix each diagram below so Mermaid parses it, keeping what it shows. Common causes: labels \
+         with brackets, parentheses or quotes not put in double quotes, a reserved word such as \
+         `end` used as a node id, an arrow or diagram type spelled wrong. Return only the fixed \
+         code of each, by its number; the rest of the plan does not change.\n{broken}\n{READ_ONLY_NOTE}{}",
+        task_header(task, ctx),
+        output_instructions::<super::output::DiagramsOut>()
+    )
+}
+
+/// What review found in the work a replan set aside, so the new plan avoids it.
+fn previous_review_block(task: &Task) -> String {
+    let findings = &task.planning.previous_findings;
+    if findings.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from(
+        "\n# What review found in the earlier attempt\n\nThe task was sent back to planning \
+         after these findings; the work is still on the branch. Plan so they cannot happen \
+         again.\n\n",
+    );
+    for f in findings {
+        let status = match f.status {
+            crate::task::FindingStatus::Open => "still open",
+            crate::task::FindingStatus::Closed => "fixed",
+            crate::task::FindingStatus::Accepted => "accepted by the user",
+            crate::task::FindingStatus::Duplicate => "duplicate",
+        };
+        s.push_str(&super::step::finding_text(f));
+        let _ = writeln!(s, "({status})\n");
+    }
+    s
 }
 
 /// The editable part of the subtask prompt; a custom template from settings replaces it.
@@ -288,13 +521,19 @@ approved plan below into subtasks that can be done one after another.
 
 - 3 to 15 `dev` subtasks, in the order they must be done, each small enough to finish in one \
 sitting and specific about files, functions and changes.
-- 1 to 4 `qa` subtasks that only verify the result: run the tests and the build, try the \
-behaviour, compare the code with the plan. QA subtasks never change code; if something must be \
-fixed, it belongs in a dev subtask.
+- 1 to 4 `qa` subtasks that only verify the result: try the behaviour, compare the code with the \
+plan. QA subtasks never change code; if something must be fixed, it belongs in a dev subtask. A \
+code review of the whole diff is always added after them, so do not write one.
 - These counts are a guide, not a limit: use as many subtasks as the work needs, and never split \
 or merge subtasks just to fit the range.
-- For a check that needs a person (UI, visual review), write a `qa` subtask whose detail says \
-\"Manual check:\" and lists what the person should look at.
+- A fix and its tests go in the same dev subtask, never tests in a subtask of their own: each \
+subtask ends in a commit that must stand on its own.
+- No subtask only to run the build, the linters or the tests: the system runs the project's \
+checks after development.
+- When the task changes how a page or window behaves, include a `qa` subtask that tries it in a \
+real browser or app, key presses and dialogs included.
+- QA tries everything it can itself, and reports only what a person must settle (real hardware, \
+an account, a product choice); never write a subtask that hands work to a person.
 - Give each a short title (3 to 6 words), a detailed `detail`, and optionally a present-tense \
 `progressLabel` (\"Adding validation\").";
 
@@ -307,6 +546,7 @@ pub fn subtasks(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> St
         .unwrap_or(DEFAULT_SUBTASKS_TEMPLATE);
     let header = task_header(task, ctx);
     let plan = task.planning.plan.clone().unwrap_or_default();
+    let previous = previous_review_block(task);
     let repos_note = if ctx.layout.is_some() {
         "\n\nThis is a workspace of several repositories: give each subtask `repos`, the \
          repository folders it changes (or, for a QA subtask, checks)."
@@ -314,7 +554,7 @@ pub fn subtasks(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> St
         ""
     };
     format!(
-        "{}{repos_note}\n\n{READ_ONLY_NOTE}{}",
+        "{}{repos_note}\n{previous}\n{READ_ONLY_NOTE}{}",
         render(template, &[("task", &header), ("plan", &plan)]),
         output_instructions::<SubtasksOut>()
     )
@@ -463,7 +703,16 @@ pub fn dev(
         let _ = write!(
             s,
             "\nThis is rework round {round}: the work was checked and the problems above must be \
-             fixed. Fix them without undoing the rest.\n"
+             fixed. Fix them without undoing the rest.{}\n",
+            if subtask.fixes.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " In `answers`, answer each of {} as `fixed`, or `disputed` with the reason \
+                     when it is not a problem; review judges disputes in the next round.",
+                    subtask.fixes.join(", ")
+                )
+            }
         );
     }
     if let Some(diff) = resume {
@@ -473,6 +722,7 @@ pub fn dev(
             diff_block(diff)
         );
     }
+    s.push_str(&dev_rules(ctx));
     s.push_str(
         "\nDo only this subtask; later subtasks will be done after it. Do not commit: the \
          system commits your work when the subtask is done. In `handoff`, write what the next \
@@ -495,6 +745,150 @@ pub fn resume_same_session(diff: &RepoDiffs) -> String {
     )
 }
 
+/// Where the task's changes start in each repository.
+fn base_block(task: &Task) -> String {
+    let mut s = String::from("# The task's changes\n\n");
+    for (repo, base) in &task.base_commits {
+        if repo == ROOT_REPO {
+            let _ = writeln!(s, "The task's changes are `git diff {base}..HEAD`.");
+        } else {
+            let _ = writeln!(s, "- In `{repo}/`: `git diff {base}..HEAD`.");
+        }
+    }
+    s
+}
+
+/// The checks that passed on the commit QA reviews: no need to run them again.
+fn checks_block(task: &Task) -> String {
+    let passed: Vec<String> = task
+        .repos_to_check()
+        .into_iter()
+        .filter_map(|r| task.review.checks.get(r).map(|c| (r, c)))
+        .filter(|(_, c)| c.passed)
+        .map(|(r, c)| {
+            let short: String = c.commit.chars().take(12).collect();
+            if r == ROOT_REPO {
+                format!("- {} (at {short})", c.summary)
+            } else {
+                format!("- In `{r}/`: {} (at {short})", c.summary)
+            }
+        })
+        .collect();
+    if passed.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n# Checks that already passed\n\nThese ran on the commit you are reviewing; do not run \
+         them again, spend the time trying the change instead:\n\n{}\n",
+        passed.join("\n")
+    )
+}
+
+/// What the dev subtasks said they could not try.
+fn unverified_block(task: &Task) -> String {
+    let items: Vec<String> = task
+        .subtasks_of(SubtaskKind::Dev)
+        .filter(|s| s.status == SubtaskStatus::Done)
+        .flat_map(|s| {
+            s.unverified
+                .iter()
+                .map(move |u| format!("- {} ({})", u, s.id))
+        })
+        .collect();
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n# What dev could not try\n\nTry these first where they touch your check, and report \
+         a `person` finding only for what you could not try either:\n\n{}\n",
+        items.join("\n")
+    )
+}
+
+/// The findings earlier rounds left open, with dev's answers, for QA to rule on: on those this
+/// subtask raised, or with `None` (the engine's review) on every one. Findings raised in this
+/// round are left out, so each reviewer's first look stays its own.
+fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
+    let round = task.review_round();
+    let open: Vec<&crate::task::Finding> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| f.status == crate::task::FindingStatus::Open && f.round < round)
+        .collect();
+    if open.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n# Open findings from earlier rounds\n\n");
+    for f in &open {
+        s.push_str(&super::step::finding_text(f));
+        let _ = writeln!(s, "Raised by {} in round {}.", f.raised_by, f.round);
+        for n in &f.history {
+            let said = match n.said {
+                crate::task::Said::Fixed => "fixed",
+                crate::task::Said::Disputed => "disputed",
+                crate::task::Said::Open => "still open",
+                crate::task::Said::Closed => "closed",
+                crate::task::Said::DisputeAccepted => "dispute accepted",
+                crate::task::Said::Duplicate => "duplicate",
+                crate::task::Said::Accepted => "accepted by the user",
+            };
+            let _ = writeln!(
+                s,
+                "- Round {}, {}: {said}. {}",
+                n.round,
+                n.by,
+                n.text.trim()
+            );
+        }
+        s.push('\n');
+    }
+    // The judge (the engine's review, or without one the last QA subtask) rules on all.
+    let raised_by = raised_by.filter(|me| super::step::judge(task) != Some(me));
+    match raised_by {
+        Some(me) => {
+            let mine: Vec<&str> = open
+                .iter()
+                .filter(|f| f.raised_by == me && f.kind == crate::task::FindingKind::Fix)
+                .map(|f| f.id.as_str())
+                .collect();
+            if !mine.is_empty() {
+                let _ = writeln!(
+                    s,
+                    "Rule on each finding to fix that you raised ({}): `closed` when it is fixed (check it, \
+                     do not take dev's word), `open` when it is not, `dispute_accepted` when dev's \
+                     reason holds. You may rule on the others too.",
+                    mine.join(", ")
+                );
+            }
+        }
+        None => {
+            s.push_str(
+                "Rule on every finding to fix above (notes and findings for the person need no \
+                 ruling): `closed` when it is fixed (check it, do not take \
+                 dev's word), `open` when it is not, `dispute_accepted` when dev's reason holds, \
+                 `duplicate` (with `of`) when it repeats another.\n",
+            );
+        }
+    }
+    s
+}
+
+/// The QA rules every reviewer gets.
+const QA_RULES: &str = "Check the work against the task description, not only the plan: for each \
+thing the task asks for, name one way it could still fail, and try it. Run the app and its tests \
+where you can (command-line tools such as a browser driver may be on the PATH). Before you say \
+something cannot be tried, look for another way in: a module import on a dev server, a \
+throwaway test, a script. You may edit files to prove a point (revert a fix and watch its test \
+fail, add a throwaway test): everything you change is discarded after your review, and fixes \
+are made in a separate dev step. Stop only the processes you started; never kill whatever holds \
+a port.\n\nReport each new problem once, as a finding: `fix` when it must be fixed, with the \
+`file`, `line` and the concrete `scenario` you confirmed (by reading the code or running \
+something; drop what you could not confirm, or make it a `note`); `person` for what only a \
+person can settle (a product choice, something needing real hardware or an account), after you \
+tried what you could; `note` for anything worth recording that needs no action. Do not report \
+again a problem already listed under the open findings: rule on it instead.";
+
 pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
     let done: String = task
         .subtasks
@@ -507,16 +901,8 @@ pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
         .collect();
     format!(
         "You are a QA reviewer. Verify the work below; you do not fix it.\n\n{}\n\
-         # Approved plan\n\n{}\n\n# Dev work done\n\n{}\n\
-         # Your check: {} ({})\n\n{}\n\n\
-         You may read code and run commands (tests, the build, the app), but do not edit, create \
-         or delete files: anything you change is discarded, and fixes are made in a separate dev \
-         step. Check that the code does what the plan says, look for errors and runtime problems, \
-         and report each problem found as one concrete finding (what, where, how to see it). \
-         `passed` is true only if there is nothing that must be fixed. If the check needs a person, \
-         say so in the summary and list what they should look at as findings, with `passed` true. \
-         Run the app and its tests where you can (command-line tools such as a browser driver may \
-         be on the PATH).{}{}",
+         # Approved plan\n\n{}\n\n# Dev work done\n\n{}\n{}{}{}{}\n\
+         # Your check: {} ({})\n\n{}\n\n{QA_RULES}{}{}",
         task_header(task, ctx),
         task.planning.plan.as_deref().unwrap_or("(no plan)"),
         if done.is_empty() {
@@ -524,9 +910,57 @@ pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
         } else {
             done
         },
+        base_block(task),
+        checks_block(task),
+        unverified_block(task),
+        ledger_block(task, Some(&subtask.id)),
         subtask.title,
         subtask.id,
         subtask.detail.trim(),
+        learnings_note(ctx),
+        output_instructions::<QaOut>()
+    )
+}
+
+/// The engine's own review: the whole diff against the task description, cold (no plan, no
+/// checklist, no other reviewer's verdict), and from the second round a ruling on every open
+/// finding.
+pub fn qa_review(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String {
+    // What is left before the user decides: the count restarts with a user's rework, and a round
+    // the user allowed runs past the limit.
+    let budget = if task.review.granted {
+        "This is the one extra round the user allowed; after it the user decides what happens \
+         to findings still open."
+            .to_string()
+    } else {
+        let left = settings
+            .rework_limit()
+            .saturating_sub(task.review.rework_count);
+        match left {
+            0 => "No automatic rework round is left: findings to fix still open after your review \
+                  go to the user."
+                .to_string(),
+            1 => "One automatic rework round is left before the user decides.".to_string(),
+            n => format!("{n} automatic rework rounds are left before the user decides."),
+        }
+    };
+    format!(
+        "You are a code reviewer. Review the task's whole change, cold: you get the task, not \
+         the plan, so read the change as someone who has to live with it.\n\n{}\n{}{}{}\n\
+         # Your check: Engine code review ({ENGINE_REVIEW_ID})\n\n\
+         {}\n\n\
+         Read the whole diff and the code around it. Look for what the task asks for and does \
+         not do, bugs and failure paths (what the user sees when each call fails), \
+         regressions in code the change touched, and the same mistake repeated elsewhere. \
+         Read each changed function whole, not only the changed lines.\n\n{QA_RULES}\n\n\
+         If findings to fix remain open after your review, also give a `recommendation`: \
+         another round (few left, and rounds are closing them) or a replan (many left, or the \
+         same ones keep coming back), and why.{}{}",
+        task_header(task, ctx),
+        base_block(task),
+        checks_block(task),
+        ledger_block(task, None),
+        budget,
         learnings_note(ctx),
         output_instructions::<QaOut>()
     )
@@ -602,8 +1036,8 @@ mod tests {
         let off = dev(&t, &t.subtasks[1], None, &PromptContext::default());
         assert!(!off.contains("learnings"));
         let on = PromptContext {
-            layout: None,
             memory: Some(""),
+            ..PromptContext::default()
         };
         assert!(dev(&t, &t.subtasks[1], None, &on).contains("In `learnings`"));
         assert!(qa(&t, &t.subtasks[2], &on).contains("In `learnings`"));
@@ -654,12 +1088,78 @@ mod tests {
     }
 
     #[test]
-    fn qa_prompts_forbid_edits_and_ask_for_a_verdict() {
+    fn dev_prompts_name_the_clis_edit_tool_and_the_working_rules() {
+        use crate::task::Provider;
         let t = task();
+        let ctx = |p| PromptContext {
+            provider: Some(p),
+            ..PromptContext::default()
+        };
+        let claude = dev(&t, &t.subtasks[1], None, &ctx(Provider::Claude));
+        assert!(claude.contains("Change files with the Edit and Write tools"));
+        assert!(claude.contains("$CODE_AUTOMATA_SCRATCH"));
+        assert!(claude.contains("fails on the old code"));
+        assert!(claude.contains("`unverified`"));
+        assert!(dev(&t, &t.subtasks[1], None, &ctx(Provider::Codex)).contains("apply_patch"));
+        let mut rework = t.subtasks[1].clone();
+        rework.rework_round = Some(1);
+        rework.fixes = vec!["F-1".into(), "F-2".into()];
+        let p = dev(&t, &rework, None, &PromptContext::default());
+        assert!(p.contains("answer each of F-1, F-2"));
+        let plan = subtasks(&t, &Settings::default(), &PromptContext::default());
+        assert!(plan.contains("A fix and its tests go in the same dev subtask"));
+        assert!(!plan.contains("Manual check"));
+    }
+
+    #[test]
+    fn qa_prompts_give_the_diff_the_ledger_and_the_finding_kinds() {
+        use crate::task::{Finding, FindingKind, FindingStatus};
+        let mut t = task();
+        t.base_commits.insert(ROOT_REPO.into(), "abc123".into());
+        t.review.findings.push(Finding {
+            id: "F-1".into(),
+            kind: FindingKind::Fix,
+            title: "the cursor is ignored".into(),
+            file: Some("src/api.rs".into()),
+            line: Some(4),
+            scenario: "page two repeats page one".into(),
+            raised_by: t.subtasks[2].id.clone(),
+            round: 0,
+            status: FindingStatus::Open,
+            duplicate_of: None,
+            history: vec![],
+        });
+        let done = t
+            .subtasks
+            .iter_mut()
+            .find(|s| s.status == SubtaskStatus::Done)
+            .unwrap();
+        done.unverified = vec!["Escape with a dialog open".into()];
+        // The only QA subtask judges: it rules on everything.
+        let judge = qa(&t, &t.subtasks[2], &PromptContext::default());
+        assert!(judge.contains("Rule on every finding to fix above"));
+        t.subtasks.push(crate::engine::step::engine_review());
         let p = qa(&t, &t.subtasks[2], &PromptContext::default());
-        assert!(p.contains("do not edit"));
-        assert!(p.contains("\"passed\""));
+        assert!(p.contains("git diff abc123..HEAD"));
+        assert!(p.contains("everything you change is discarded"));
+        assert!(p.contains("against the task description"));
+        assert!(p.contains("F-1: the cursor is ignored (src/api.rs:4)"));
+        assert!(p.contains("Rule on each finding to fix that you raised (F-1)"));
+        assert!(p.contains("Escape with a dialog open"));
+        assert!(p.contains("\"rulings\""));
         assert!(p.contains("dev-1: Cursor query"));
+
+        let review = qa_review(&t, &Settings::default(), &PromptContext::default());
+        assert!(review.contains("(qa-review)"));
+        assert!(review.contains("Rule on every finding to fix above"));
+        assert!(
+            !review.contains("# Approved plan"),
+            "the engine's review is cold"
+        );
+        assert!(review.contains("5 automatic rework rounds are left"));
+        t.review.granted = true;
+        let granted = qa_review(&t, &Settings::default(), &PromptContext::default());
+        assert!(granted.contains("the one extra round the user allowed"));
     }
 
     #[test]
@@ -685,7 +1185,7 @@ mod tests {
             None,
             &PromptContext {
                 layout: Some(&layout),
-                memory: None,
+                ..PromptContext::default()
             },
         );
         assert!(p.contains("# Workspace layout"));
@@ -699,7 +1199,7 @@ mod tests {
             &Settings::default(),
             &PromptContext {
                 layout: Some(&layout),
-                memory: None,
+                ..PromptContext::default()
             },
         );
         assert!(s.contains("give each subtask `repos`"));

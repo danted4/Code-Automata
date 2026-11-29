@@ -8,7 +8,7 @@ use ca_core::ProjectDir;
 use ca_core::agent::Binaries;
 use ca_core::engine::limits::{RateLimits, WakeTiming};
 use ca_core::engine::{Engine, EngineOptions};
-use tokio::sync::{Mutex, OnceCell, watch};
+use tokio::sync::{Mutex, OnceCell, broadcast, watch};
 
 use crate::error::ApiError;
 
@@ -44,6 +44,8 @@ pub struct AppState {
     pub(crate) models:
         Mutex<HashMap<ca_core::Provider, (std::time::Instant, ca_core::agent::models::ModelList)>>,
     closing: watch::Sender<bool>,
+    /// Each engine as it opens (the desktop app watches them for tasks that need the user).
+    opened: broadcast::Sender<Arc<Engine>>,
 }
 
 impl AppState {
@@ -54,7 +56,24 @@ impl AppState {
             limits: Arc::new(RateLimits::default()),
             models: Mutex::new(HashMap::new()),
             closing: watch::channel(false).0,
+            opened: broadcast::channel(16).0,
         })
+    }
+
+    /// Engines opened from now on. Subscribe before reading [`AppState::engines`], so none is
+    /// missed between the two.
+    pub fn subscribe_opened(&self) -> broadcast::Receiver<Arc<Engine>> {
+        self.opened.subscribe()
+    }
+
+    /// The engines open now.
+    pub async fn engines(&self) -> Vec<Arc<Engine>> {
+        self.engines
+            .lock()
+            .await
+            .values()
+            .filter_map(|slot| slot.get().cloned())
+            .collect()
     }
 
     /// The engine for the repository at or above `path`, opening it on first use.
@@ -98,11 +117,14 @@ impl AppState {
             limits: self.limits.clone(),
             timing: self.config.wake_timing,
         };
+        let opened = self.opened.clone();
         let engine = slot
             .get_or_try_init(|| async move {
-                Engine::open_with(project, bins, options)
+                let engine = Engine::open_with(project, bins, options)
                     .await
-                    .map(Arc::new)
+                    .map(Arc::new)?;
+                let _ = opened.send(engine.clone());
+                Ok::<_, ca_core::CoreError>(engine)
             })
             .await?;
         if *self.closing.borrow() {
