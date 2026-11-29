@@ -11,22 +11,20 @@
   </p>
 </div>
 
-<a href="https://youtu.be/ZijFk_1N7qY" target="_blank" rel="noopener noreferrer">
-  <img src="./docs/images/ca.png" alt="The Code-Automata board: tasks in Planning, In Progress and Human Review" />
-</a>
+https://github.com/user-attachments/assets/60175a07-d98f-4772-a192-3408e79c696c
 
 _"Ever since the first MVP was shipped, Code-Automata™ has started modifying its **own code**..."_ — It felt weird at first, but it is fun to watch it ship its own features one by one to production. That's the power of a clean workflow design!
 
 | | |
 |---|---|
-| ![A new task with an agent per phase](docs/images/screenshots/new-task-agents.png) | ![The planning agent's questions](docs/images/screenshots/questions.png) |
-| A new task: an agent and model per phase, plan review on | Planning asks before it plans |
+| ![A new task with an agent per phase](docs/images/screenshots/new-task-agents.png) | ![The planning discussion](docs/images/screenshots/discussion.png) |
+| A new task: an agent and model per phase, plan review on | The planning discussion: one question at a time, with its recommendation, and the decisions beside it |
 | ![Reviewing the plan](docs/images/screenshots/plan-review.png) | ![The task's subtasks](docs/images/screenshots/task-details.png) |
-| The plan to approve, edit or send back | Seven subtasks, development under way |
+| The plan to approve, edit or send back | Eight subtasks, development under way |
 | ![An agent's run, live](docs/images/screenshots/agent-run.png) | ![The board](docs/images/screenshots/board.png) |
 | A development run as it happens: searches, edits, tests | Four tasks across the phases |
 | ![Human review](docs/images/screenshots/human-review.png) | ![MCP servers and project memory](docs/images/screenshots/settings-mcp-memory.png) |
-| Human review: what was built, checks, QA, pull request | Settings: MCP servers for agents, and what agents learned |
+| Human review: what the agents learned, what was built, checks, QA, pull request | Settings: MCP servers for agents, and what agents learned |
 
 ---
 
