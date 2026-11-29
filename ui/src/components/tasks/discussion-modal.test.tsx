@@ -102,6 +102,10 @@ describe('DiscussionModal', () => {
     // Messages start at the bottom of the log: its one child takes the free space above.
     expect((log.firstElementChild as HTMLElement).className).toContain('mt-auto');
     expect(log.nextElementSibling).toBe(footer);
+    // Send sits beside the reply box, centred on it.
+    const row = screen.getByTestId('discussion-reply').parentElement as HTMLElement;
+    expect(row.contains(screen.getByTestId('discussion-send'))).toBe(true);
+    expect(row.className).toContain('items-center');
   });
 
   it('keeps the log scrolled to the newest message', async () => {
