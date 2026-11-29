@@ -947,11 +947,11 @@ async fn planning_with_approval_discusses_waits_revises_and_leaves_no_files() {
     // The second turn resumed the first turn's session and carried the reply.
     let second = &env.prompts_with("# Planning: discussion turn 2")[0];
     assert_eq!(second["resume"], true);
+    let second = second["prompt"].as_str().unwrap();
+    assert!(second.contains("# The user says\n\ncursor, please"));
     assert!(
-        second["prompt"]
-            .as_str()
-            .unwrap()
-            .contains("cursor, please")
+        second.contains("**Task:** Plan me"),
+        "a resumed turn sees the task as it stands"
     );
     let words = engine.discussion(&task.id).await.unwrap();
     let said: Vec<_> = words.iter().map(|e| e.text.as_str()).collect();
@@ -1011,7 +1011,7 @@ async fn the_plan_step_sends_missed_decisions_back_once_and_skip_goes_straight_t
         turn3["prompt"]
             .as_str()
             .unwrap()
-            .contains("What page size?")
+            .contains("# The plan step found\n\nBefore writing the plan")
     );
     // The second plan prompt may not send anything back again.
     let plans = env.prompts_with("# Planning: implementation plan");
@@ -1091,6 +1091,77 @@ async fn a_turn_that_drops_a_decision_gets_a_repair_and_a_lost_session_starts_fr
     );
     let prompt = turn3[0]["prompt"].as_str().unwrap();
     assert!(prompt.contains("# The discussion so far") && prompt.contains("**The user:** cursor"));
+    assert!(
+        !prompt.contains("**The user:** 50"),
+        "the reply this turn answers is not repeated from the transcript"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_no_turn_answered_reaches_the_plan_and_only_turning_approval_off_starts_it() {
+    let env = Env::new().await;
+    // Turn 2 hangs, so the reply is never answered.
+    let hang =
+        json!({ "whenPrompt": "# Planning: discussion turn 2", "steps": [{ "hang": true }] });
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Offset", "", env.agent(1, vec![hang]), true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    // A refused reply leaves no trace in the transcript.
+    let before = engine.discussion(&task.id).await.unwrap().len();
+    assert!(engine.reply(&task.id, " ").await.is_err());
+    assert_eq!(engine.discussion(&task.id).await.unwrap().len(), before);
+    engine.reply(&task.id, "Offset, not cursor").await.unwrap();
+    for _ in 0..200 {
+        if engine
+            .get_task(&task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .has_active_run()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    engine.pause(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    // Paused mid-turn with the reply pending; drop the paused run, as if the user moved on.
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert!(t.planning.discussion.pending.is_some());
+    TaskStore::new(&env.project)
+        .update(&task.id, |t| {
+            t.run = None;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut title = serde_json::Map::new();
+    title.insert("title".into(), json!("Offset paging"));
+    engine.patch_task(&task.id, &title).await.unwrap();
+    assert!(
+        !engine.is_running(&task.id),
+        "an edit that leaves approval alone starts nothing"
+    );
+    // Switching approval off writes the plan, with the reply as the user's last word.
+    let mut off = serde_json::Map::new();
+    off.insert("requirePlanApproval".into(), json!(false));
+    engine.patch_task(&task.id, &off).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let plan_prompt = &env.prompts_with("# Planning: implementation plan")[0];
+    assert!(
+        plan_prompt["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("> Offset, not cursor")
+    );
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert!(
+        t.planning.discussion.pending.is_none(),
+        "cleared with the plan"
+    );
 }
 
 // 8 ------------------------------------------------------------------------------------------

@@ -243,6 +243,9 @@ pub struct Discussion {
     /// is due while it is set; it is cleared with the turn's result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
+    /// `pending` is the engine's (the plan step's missed decisions), not the user's reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_from_engine: bool,
     /// The agent's last question, until the user replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<TurnQuestion>,

@@ -14,6 +14,10 @@ export type Discussion = { nodes?: Array<DecisionNode>,
  */
 pending?: string | null, 
 /**
+ * `pending` is the engine's (the plan step's missed decisions), not the user's reply.
+ */
+pendingFromEngine?: boolean, 
+/**
  * The agent's last question, until the user replies.
  */
 question?: TurnQuestion | null, session?: DiscussionSession | null, 

@@ -56,10 +56,13 @@ export default function DiscussionPage() {
   const bottom = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
-  // The transcript follows the turns: reload it whenever the task's discussion moves.
-  const turns = task?.planning.discussion?.turns ?? 0;
-  const pending = task?.planning.discussion?.pending ?? null;
-  const stage = task?.planning.stage;
+  // The transcript follows the task: reload it on every change (the engine writes an entry
+  // before the update that announces it; reading the local file is cheap).
+  const updatedAt = task?.updatedAt ?? 0;
+  // The draft belongs to this task: read it again when the page moves to another.
+  useEffect(() => {
+    setDraft(loadDraft(storage(), key));
+  }, [key]);
   const reload = useCallback(() => {
     if (!id) return;
     api.tasks
@@ -69,7 +72,7 @@ export default function DiscussionPage() {
   }, [id]);
   useEffect(() => {
     reload();
-  }, [reload, turns, pending, stage]);
+  }, [reload, updatedAt]);
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' });
   }, [entries.length]);
@@ -98,9 +101,10 @@ export default function DiscussionPage() {
   const cost = costText(task.usage?.planning);
   const action = primaryAction(status);
 
+  const canSend = !sending && state.kind === 'your_turn' && !!draft.trim();
   const send = async () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!canSend) return;
     setSending(true);
     const done = await act(() => api.tasks.reply(task.id, text));
     setSending(false);
@@ -252,7 +256,7 @@ export default function DiscussionPage() {
                 />
                 <Button
                   data-testid="discussion-send"
-                  disabled={sending || state.kind !== 'your_turn' || !draft.trim()}
+                  disabled={!canSend}
                   onClick={send}
                   style={{ background: 'var(--color-primary)', color: 'var(--color-primary-text)' }}
                 >

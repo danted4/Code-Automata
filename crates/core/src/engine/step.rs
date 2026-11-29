@@ -475,13 +475,19 @@ pub fn apply_turn(task: &mut Task, out: TurnOut, session: Option<DiscussionSessi
             .collect(),
         recommendation: q.recommendation.trim().to_string(),
         why: q.why.trim().to_string(),
-        node: q.node.filter(|n| !n.trim().is_empty()),
+        node: q
+            .node
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty()),
     });
     d.pending = None;
+    d.pending_from_engine = false;
     d.turns += 1;
     if session.is_some() {
         d.session = session;
     }
+    // A "done" turn is done even when a decision it dropped was kept above while still open: the
+    // plan prompt lists it as not decided, and the planner chooses and says so.
     task.planning.stage = if out.kind == TurnKind::Done {
         task.planning.discussion.question = None;
         PlanningStage::Decided
@@ -511,6 +517,7 @@ pub fn apply_reply(task: &mut Task, text: &str) -> Result<()> {
         ));
     }
     task.planning.discussion.pending = Some(text.to_string());
+    task.planning.discussion.pending_from_engine = false;
     Ok(())
 }
 
@@ -541,20 +548,37 @@ pub fn apply_skip(task: &mut Task) -> Result<()> {
     Ok(())
 }
 
-/// The plan step found decisions the discussion never reached: they become open decisions and
-/// the discussion resumes on them, once (`missed_used`). Returns the note the next turn answers.
-pub fn apply_missed(task: &mut Task, missed: &[MissedOut]) -> Result<String> {
-    let d = &mut task.planning.discussion;
+/// What the transcript and the next turn are told about missed decisions (the ids they will get).
+pub fn missed_note(task: &Task, missed: &[MissedOut]) -> String {
+    let mut next = task
+        .planning
+        .discussion
+        .nodes
+        .iter()
+        .filter_map(|d| d.id.strip_prefix("D-")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
     let mut note = String::from(
         "Before writing the plan, the plan step found decisions the discussion has not settled. \
          They are now open in the tree; ask about them, one at a time:\n",
     );
     for m in missed {
-        let id = d.next_node_id();
-        note.push_str(&format!("\n- {id}: {}", m.question.trim()));
+        next += 1;
+        note.push_str(&format!("\n- D-{next}: {}", m.question.trim()));
         if !m.why.trim().is_empty() {
             note.push_str(&format!(" ({})", m.why.trim()));
         }
+    }
+    note
+}
+
+/// The plan step found decisions the discussion never reached: they become open decisions and
+/// the discussion resumes on them, once (`missed_used`). Returns the note the next turn answers.
+pub fn apply_missed(task: &mut Task, missed: &[MissedOut]) -> Result<String> {
+    let note = missed_note(task, missed);
+    let d = &mut task.planning.discussion;
+    for m in missed {
+        let id = d.next_node_id();
         d.nodes.push(DecisionNode {
             id,
             question: m.question.trim().to_string(),
@@ -567,6 +591,7 @@ pub fn apply_missed(task: &mut Task, missed: &[MissedOut]) -> Result<String> {
     }
     d.missed_used = true;
     d.pending = Some(note.clone());
+    d.pending_from_engine = true;
     d.question = None;
     task.planning.stage = PlanningStage::Discussing;
     task.run = None;
@@ -1328,6 +1353,17 @@ mod tests {
         t.require_plan_approval = true;
         let first = turn(TurnKind::Question, vec![node("D-1", NodeStatus::Open, &[])]);
         first.validate().unwrap();
+        // Ids are trimmed: " D-1 " in a dependency or the question names D-1.
+        let mut spaced = turn(
+            TurnKind::Question,
+            vec![
+                node("D-1", NodeStatus::Open, &[]),
+                node("D-2", NodeStatus::Open, &[" D-1 "]),
+            ],
+        );
+        spaced.question.as_mut().unwrap().node = Some("D-2 ".into());
+        spaced.validate().unwrap();
+        assert_eq!(spaced.tree()[1].depends_on, ["D-1"]);
         let session = DiscussionSession {
             id: "s1".into(),
             provider: crate::task::Provider::Mock,

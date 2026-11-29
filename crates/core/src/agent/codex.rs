@@ -129,7 +129,17 @@ pub fn strict_schema(schema: &Value) -> Value {
                         && let Some(t) = prop.get("type").cloned()
                         && let Some(fields) = prop.as_object_mut()
                     {
-                        fields.insert("type".into(), json!([t, "null"]));
+                        // Already a list of types (say ["string", "null"]): add null if missing.
+                        let nullable = match t {
+                            Value::Array(mut types) => {
+                                if !types.iter().any(|x| x == "null") {
+                                    types.push(json!("null"));
+                                }
+                                Value::Array(types)
+                            }
+                            t => json!([t, "null"]),
+                        };
+                        fields.insert("type".into(), nullable);
                     }
                     strict_props.insert(name.clone(), prop);
                 }
@@ -386,5 +396,42 @@ mod tests {
             );
             assert_eq!(strict["properties"]["learnings"]["type"], "array");
         }
+    }
+
+    /// Every `type` is a name or a list of names, never a list inside a list.
+    fn types_are_flat(v: &Value) -> bool {
+        match v {
+            Value::Object(o) => o.iter().all(|(k, x)| {
+                if k == "type" {
+                    x.is_string() || x.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+                } else {
+                    types_are_flat(x)
+                }
+            }),
+            Value::Array(a) => a.iter().all(types_are_flat),
+            _ => true,
+        }
+    }
+
+    #[test]
+    fn a_field_that_may_be_null_stays_one_list_of_types() {
+        use crate::engine::output::{AgentOutput, DevOut, PlanOut, QaOut, SubtasksOut, TurnOut};
+        for schema in [
+            TurnOut::schema(),
+            QaOut::schema(),
+            DevOut::schema(),
+            PlanOut::schema(),
+            SubtasksOut::schema(),
+        ] {
+            assert!(types_are_flat(&schema), "{schema}");
+            assert!(types_are_flat(&strict_schema(&schema)), "{schema}");
+        }
+        let strict = strict_schema(&TurnOut::schema());
+        assert_eq!(
+            strict["properties"]["question"]["type"],
+            json!(["object", "null"])
+        );
+        let node = &strict["properties"]["nodes"]["items"]["properties"];
+        assert_eq!(node["decision"]["type"], json!(["string", "null"]));
     }
 }

@@ -581,13 +581,15 @@ impl Engine {
                 ));
             }
         }
+        let approval_before = self.inner.load(id).await?.require_plan_approval;
         let task = self.inner.store.apply_patch(id, patch).await?;
         self.inner.emit(EngineEvent::TaskChanged {
             task_id: id.to_string(),
         });
-        // Plan approval switched off mid-discussion: the plan is written from the decisions so
-        // far, now (nothing else would start it).
-        if task.phase == Phase::Planning
+        // Plan approval switched off (by this edit) mid-discussion: the plan is written from the
+        // decisions so far, now (nothing else would start it).
+        if approval_before
+            && task.phase == Phase::Planning
             && task.planning.stage == PlanningStage::Discussing
             && !task.require_plan_approval
             && task.run.is_none()
@@ -1037,38 +1039,43 @@ impl Engine {
     /// The user's reply in the planning discussion: written to the transcript, and the next turn
     /// answers it.
     pub async fn reply(&self, id: &str, text: &str) -> Result<()> {
-        self.settle(id, "replying").await?;
+        let mut task = self.settle(id, "replying").await?;
+        // Refused replies leave no trace; an accepted one is in the transcript before the update
+        // whose event makes the page read it.
+        step::apply_reply(&mut task, text)?;
+        self.append_discussion(id, discussion::Speaker::User, text.trim())
+            .await;
         self.inner
             .update(id, |t| step::apply_reply(t, text))
             .await?;
-        let entry = discussion::DiscussionEntry {
-            at: now_ms(),
-            by: discussion::Speaker::User,
-            kind: None,
-            text: text.trim().to_string(),
-            question: None,
-        };
-        if let Err(e) = discussion::append(&self.inner.store.task_dir(id)?, &entry).await {
-            log::warn!("task {id}: could not write the discussion: {e}");
-        }
         self.spawn_driver(id);
         Ok(())
     }
 
-    /// "Skip to plan": the plan is written from the decisions so far.
-    pub async fn skip_discussion(&self, id: &str) -> Result<()> {
-        self.settle(id, "skipping to the plan").await?;
-        self.inner.update(id, step::apply_skip).await?;
+    async fn append_discussion(&self, id: &str, by: discussion::Speaker, text: &str) {
         let entry = discussion::DiscussionEntry {
             at: now_ms(),
-            by: discussion::Speaker::User,
+            by,
             kind: None,
-            text: "Skipped to the plan.".into(),
+            text: text.to_string(),
             question: None,
         };
-        if let Err(e) = discussion::append(&self.inner.store.task_dir(id)?, &entry).await {
+        let written = match self.inner.store.task_dir(id) {
+            Ok(dir) => discussion::append(&dir, &entry).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = written {
             log::warn!("task {id}: could not write the discussion: {e}");
         }
+    }
+
+    /// "Skip to plan": the plan is written from the decisions so far.
+    pub async fn skip_discussion(&self, id: &str) -> Result<()> {
+        let mut task = self.settle(id, "skipping to the plan").await?;
+        step::apply_skip(&mut task)?;
+        self.append_discussion(id, discussion::Speaker::User, "Skipped to the plan.")
+            .await;
+        self.inner.update(id, step::apply_skip).await?;
         self.spawn_driver(id);
         Ok(())
     }

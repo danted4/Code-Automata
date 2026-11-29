@@ -65,6 +65,13 @@ pub async fn append(task_dir: &Path, entry: &DiscussionEntry) -> Result<()> {
         .map_err(io_at(task_dir))?;
     let mut line = serde_json::to_string(entry).unwrap_or_default();
     line.push('\n');
+    // A crash mid-append leaves a line without its end: end it first, or this entry would join
+    // the fragment on one line that cannot be read.
+    if let Ok(bytes) = tokio::fs::read(&file).await
+        && bytes.last().is_some_and(|b| *b != b'\n')
+    {
+        line.insert(0, '\n');
+    }
     let mut f = tokio::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -139,10 +146,13 @@ mod tests {
             .open(path(d.path()))
             .and_then(|mut f| std::io::Write::write_all(&mut f, b"{\"at\":"))
             .unwrap();
+        // The next entry after a torn line is still read.
+        append(d.path(), &e(Speaker::Agent, "Noted")).await.unwrap();
         let all = read(d.path()).await.unwrap();
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
         assert_eq!(all[1].text, "Postgres");
-        let text = recent_text(&all, 1);
+        assert_eq!(all[2].text, "Noted");
+        let text = recent_text(&all[..2], 1);
         assert!(text.starts_with("(1 earlier entries left out)"));
         assert!(text.contains("**The user:** Postgres"));
     }

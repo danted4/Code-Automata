@@ -286,17 +286,26 @@ fn tree_block(task: &Task) -> String {
 pub fn turn(task: &Task, resumed: bool, recent: &str, ctx: &PromptContext<'_>) -> String {
     let d = &task.planning.discussion;
     let marker = turn_marker(d.turns + 1);
+    let heading = if d.pending_from_engine {
+        "# The plan step found"
+    } else {
+        "# The user says"
+    };
     let pending = d
         .pending
         .as_deref()
-        .map(|p| format!("\n# The user says\n\n{}\n", p.trim()))
+        .map(|p| format!("\n{heading}\n\n{}\n", p.trim()))
         .unwrap_or_default();
     if resumed {
+        // The task as it stands now: its title, description or the project memory may have
+        // changed since the session began.
         return format!(
-            "{marker}\n{pending}\n# The decision tree as it stands\n\n{}\n\
+            "{marker}\n\n# The task as it stands now\n\n{}\n{pending}\n\
+             # The decision tree as it stands\n\n{}\n\
              Answer as before: one question per turn with your recommendation, the whole tree in \
              `nodes`, `checkpoint` after a detour, `reopen` on a conflict, `done` when every \
              decision is settled.\n\n{READ_ONLY_NOTE}{}",
+            task_header(task, ctx),
             tree_block(task),
             output_instructions::<TurnOut>()
         );
@@ -375,6 +384,16 @@ fn decisions_block(task: &Task) -> String {
     }
     if d.skipped {
         s.push_str("\nThe user skipped the rest of the discussion.\n");
+    }
+    // A reply no turn answered (plan approval was switched off meanwhile) is the user's last
+    // word: it wins over a recommendation.
+    if let Some(p) = d.pending.as_deref().filter(|_| !d.pending_from_engine) {
+        let _ = write!(
+            s,
+            "\nThe user's last reply, not discussed yet (it wins over the recommendations \
+             above):\n\n> {}\n",
+            p.trim().replace('\n', "\n> ")
+        );
     }
     s
 }

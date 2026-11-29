@@ -59,7 +59,12 @@ impl NodeOut {
             id: self.id.trim().to_string(),
             question: self.question.trim().to_string(),
             recommendation: self.recommendation.trim().to_string(),
-            depends_on: self.depends_on,
+            depends_on: self
+                .depends_on
+                .iter()
+                .map(|d| d.trim().to_string())
+                .filter(|d| !d.is_empty())
+                .collect(),
             status: self.status,
             decision: clean(self.decision),
             pruned_why: clean(self.pruned_why),
@@ -96,16 +101,16 @@ impl AgentOutput for TurnOut {
                           "description": "question: ask the next question; checkpoint: answer a detour and ask whether it is done and where to resume; reopen: an answer conflicts with an earlier decision, ask it again; done: every decision is settled" },
                 "message": { "type": "string", "description": "What you say to the user this turn, in markdown: your reply to what they said, then the question in your own words" },
                 "question": {
-                    "type": "object",
+                    "type": ["object", "null"],
                     "properties": {
                         "text": { "type": "string", "description": "The one question, short" },
                         "options": { "type": "array", "items": { "type": "string" }, "description": "2 to 5 short answers where they make sense; the user can always write their own" },
                         "recommendation": { "type": "string", "description": "The answer you recommend" },
                         "why": { "type": "string", "description": "Why, in a sentence or two" },
-                        "node": { "type": "string", "description": "The decision it settles (D-<n>)" }
+                        "node": { "type": ["string", "null"], "description": "The decision it settles (D-<n>)" }
                     },
                     "required": ["text", "options", "recommendation", "why", "node"],
-                    "description": "The question asked this turn; null when done"
+                    "description": "The question asked this turn; null when the discussion is done"
                 },
                 "nodes": { "type": "array", "items": {
                     "type": "object",
@@ -115,8 +120,8 @@ impl AgentOutput for TurnOut {
                         "recommendation": { "type": "string" },
                         "dependsOn": { "type": "array", "items": { "type": "string" } },
                         "status": { "type": "string", "enum": ["open", "resolved", "reopened", "pruned"] },
-                        "decision": { "type": "string", "description": "What was decided (resolved only)" },
-                        "prunedWhy": { "type": "string", "description": "Why it no longer matters (pruned only)" }
+                        "decision": { "type": ["string", "null"], "description": "What was decided (resolved only)" },
+                        "prunedWhy": { "type": ["string", "null"], "description": "Why it no longer matters (pruned only)" }
                     },
                     "required": ["id", "question", "recommendation", "dependsOn", "status"]
                 }, "description": "The whole decision tree after this turn" }
@@ -155,7 +160,7 @@ impl AgentOutput for TurnOut {
                 if q.options.len() > 8 {
                     return Err("give at most 8 options".into());
                 }
-                if let Some(node) = q.node.as_deref().filter(|n| !n.trim().is_empty())
+                if let Some(node) = q.node.as_deref().map(str::trim).filter(|n| !n.is_empty())
                     && !tree.iter().any(|n| n.id == node)
                 {
                     return Err(format!(
@@ -454,8 +459,8 @@ impl AgentOutput for QaOut {
                         "kind": { "type": "string", "enum": ["fix", "person", "note"],
                                   "description": "fix: must be fixed (goes back to dev); person: only a person can settle it; note: worth recording, no action" },
                         "title": { "type": "string", "description": "One line" },
-                        "file": { "type": "string", "description": "The file, relative to the worktree" },
-                        "line": { "type": "integer" },
+                        "file": { "type": ["string", "null"], "description": "The file, relative to the worktree" },
+                        "line": { "type": ["integer", "null"] },
                         "scenario": { "type": "string", "description": "The concrete failure you confirmed by reading the code or running something: input or steps, what happens, what should happen" }
                     },
                     "required": ["kind", "title", "scenario"]
@@ -465,12 +470,12 @@ impl AgentOutput for QaOut {
                     "properties": {
                         "id": { "type": "string", "description": "An earlier finding's id, F-<n>" },
                         "status": { "type": "string", "enum": ["open", "closed", "dispute_accepted", "duplicate"] },
-                        "of": { "type": "string", "description": "For a duplicate: the id it repeats" },
+                        "of": { "type": ["string", "null"], "description": "For a duplicate: the id it repeats" },
                         "why": { "type": "string" }
                     },
                     "required": ["id", "status", "why"]
                 }, "description": "One per earlier finding you rule on" },
-                "recommendation": { "type": "string", "description": "Only when asked for one" },
+                "recommendation": { "type": ["string", "null"], "description": "Only when asked for one" },
                 "learnings": learnings_schema()
             },
             "required": ["summary", "findings", "rulings"]

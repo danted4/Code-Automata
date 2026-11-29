@@ -481,7 +481,14 @@ async fn run_agent(
             } else {
                 // A fresh session gets the last turns from the transcript.
                 let dir = inner.store.task_dir(id)?;
-                let entries = super::discussion::read(&dir).await.unwrap_or_default();
+                let mut entries = super::discussion::read(&dir).await.unwrap_or_default();
+                // The reply this turn answers is in the prompt already: not twice.
+                let d = &task.planning.discussion;
+                if let Some(p) = d.pending.as_deref()
+                    && entries.last().is_some_and(|e| e.text.trim() == p.trim())
+                {
+                    entries.pop();
+                }
                 super::discussion::recent_text(&entries, 12)
             };
             let prompt = prompts::turn(&task, session.is_some(), &recent, layout);
@@ -509,19 +516,29 @@ async fn run_agent(
                     node: q.node.clone(),
                 }),
             };
-            if let Err(e) = super::discussion::append(&dir, &entry).await {
-                log::warn!("task {id}: could not write the discussion: {e}");
-            }
-            finish(&ctx, |t| {
-                // The run's session (recorded as the agent started) is the one to resume.
-                let session = t
-                    .run
-                    .as_ref()
-                    .and_then(|r| r.session_id.clone())
-                    .map(|id| crate::task::DiscussionSession { id, provider });
-                super::step::apply_turn(t, out, session)
-            })
-            .await
+            // Written once the turn is recorded (a refused write reruns the turn, which must not
+            // leave it twice), then the task is touched so the page reads it.
+            let done = finish_then(
+                &ctx,
+                |t| {
+                    // The run's session (recorded as the agent started) is the one to resume.
+                    let session = t
+                        .run
+                        .as_ref()
+                        .and_then(|r| r.session_id.clone())
+                        .map(|id| crate::task::DiscussionSession { id, provider });
+                    super::step::apply_turn(t, out, session)
+                },
+                || async move {
+                    if let Err(e) = super::discussion::append(&dir, &entry).await {
+                        log::warn!("task {id}: could not write the discussion: {e}");
+                    }
+                    // A change event after the entry exists, so the page reads it.
+                    let _ = inner.update(id, |_| Ok(())).await;
+                },
+            )
+            .await?;
+            Ok(done)
         }
         AgentStep::Plan => {
             let revising = task.planning.revision.is_some();
@@ -547,25 +564,20 @@ async fn run_agent(
                 return Ok(false);
             };
             if send_back && !p.missed.is_empty() {
+                // In the transcript before the update that shows the page the open decisions.
                 let dir = inner.store.task_dir(id)?;
-                let missed = p.missed.clone();
-                let mut note = String::new();
-                let done = finish(&ctx, |t| {
-                    note = super::step::apply_missed(t, &missed)?;
-                    Ok(())
-                })
-                .await?;
                 let entry = super::discussion::DiscussionEntry {
                     at: now_ms(),
                     by: super::discussion::Speaker::Engine,
                     kind: None,
-                    text: note,
+                    text: super::step::missed_note(&task, &p.missed),
                     question: None,
                 };
                 if let Err(e) = super::discussion::append(&dir, &entry).await {
                     log::warn!("task {id}: could not write the discussion: {e}");
                 }
-                return Ok(done);
+                let missed = p.missed.clone();
+                return finish(&ctx, |t| super::step::apply_missed(t, &missed).map(drop)).await;
             }
             // A repaired answer that still sent decisions back without a plan cannot be used.
             if let Err(e) = super::output::check_plan_text(&p.plan) {
@@ -576,6 +588,9 @@ async fn run_agent(
                 t.planning.plan = Some(p.plan);
                 t.planning.revision = None;
                 t.planning.stage = PlanningStage::PlanReady;
+                // A reply no turn answered went into this plan's prompt.
+                t.planning.discussion.pending = None;
+                t.planning.discussion.pending_from_engine = false;
                 Ok(())
             })
             .await
@@ -814,6 +829,18 @@ async fn finish_dev(
         Ok(())
     })
     .await
+}
+
+/// [`finish`], then `after` once the result is written, before the next step.
+async fn finish_then<F, A, Fut>(ctx: &Ctx<'_>, apply: F, after: A) -> Result<bool>
+where
+    F: FnOnce(&mut Task) -> Result<()>,
+    A: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let done = finish(ctx, apply).await?;
+    after().await;
+    Ok(done)
 }
 
 /// Write a step's result and clear its run, together.
