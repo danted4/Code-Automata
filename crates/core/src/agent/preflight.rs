@@ -70,13 +70,11 @@ pub async fn check_agent(agent: &AgentConfig, bins: &Binaries) -> Preflight {
     if provider != Provider::Mock {
         report.chosen = bins.chosen_paths().remove(&provider);
     }
-    let (binary, source) = match bins.find(provider) {
+    let (binary, source) = match bins.find_or_other(provider) {
         Ok(found) => found,
-        Err(e) => {
+        Err((e, other)) => {
             report.problem = Some(e.to_string());
-            if report.chosen.is_none() {
-                report.other_node = bins.in_other_node(provider);
-            }
+            report.other_node = other;
             return report;
         }
     };

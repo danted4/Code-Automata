@@ -485,15 +485,27 @@ impl Binaries {
 
     /// The provider's CLI and how it was found (see the module docs for the order).
     pub fn find(&self, provider: Provider) -> Result<(PathBuf, BinarySource)> {
+        self.find_or_other(provider).map_err(|(e, _)| e)
+    }
+
+    /// [`Binaries::find`], and when the CLI is not found, a copy in another node version's folder
+    /// (searched once, for the error and for preflight's offer).
+    pub fn find_or_other(
+        &self,
+        provider: Provider,
+    ) -> std::result::Result<(PathBuf, BinarySource), (CoreError, Option<OtherNode>)> {
         let name = binary_name(provider);
         if let Some(path) = self.overrides.get(&provider) {
             return if is_executable(path) {
                 Ok((path.clone(), BinarySource::Configured))
             } else {
-                Err(CoreError::Cli(format!(
-                    "the configured {name} binary {} is not an executable file",
-                    path.display()
-                )))
+                Err((
+                    CoreError::Cli(format!(
+                        "the configured {name} binary {} is not an executable file",
+                        path.display()
+                    )),
+                    None,
+                ))
             };
         }
         if provider != Provider::Mock
@@ -503,11 +515,14 @@ impl Binaries {
             return if is_executable(&path) {
                 Ok((path, BinarySource::Chosen))
             } else {
-                Err(CoreError::Cli(format!(
-                    "the {name} file you chose, {}, is not an executable file any more; choose \
-                     it again",
-                    path.display()
-                )))
+                Err((
+                    CoreError::Cli(format!(
+                        "the {name} file you chose, {}, is not an executable file any more; \
+                         choose it again",
+                        path.display()
+                    )),
+                    None,
+                ))
             };
         }
         if let Some(home) = &self.home
@@ -529,10 +544,13 @@ impl Binaries {
             })
             .map(|path| (path, BinarySource::InstallFolder))
             .ok_or_else(|| {
-                CoreError::Cli(match self.in_other_node(provider) {
+                let other = self.in_other_node(provider);
+                let message = match &other {
+                    // Not "not your current one": the login shell's PATH may lack the active
+                    // version's folder (nvm loaded lazily), so this may be the active node.
                     Some(other) => format!(
-                        "`{name}` was found in Node {}, not your current one ({}); use that \
-                         copy, or install it for your current Node",
+                        "`{name}` was found under Node {} ({}), not on your PATH; use that copy, \
+                         or install it where your PATH finds it",
                         other.version,
                         other.path.display()
                     ),
@@ -540,7 +558,8 @@ impl Binaries {
                         "`{name}` was not found in its install folder or on PATH; install it, or \
                          choose its file"
                     ),
-                })
+                };
+                (CoreError::Cli(message), other)
             })
     }
 

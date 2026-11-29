@@ -10,14 +10,14 @@ Small fixes for finding agent CLIs, and workspace instructions and skills reach 
 
 ### Changed
 
-- **A CLI found only under another Node version is no longer run without asking.** An install left behind under an older nvm or fnm version used to be picked up and run to check it, which a security tool on one machine flagged. Now Settings and the new-task dialog show "Found in Node v22.19.0, not your current one" with its path and a **Use it** button. Nothing runs it until you choose it.
+- **A CLI found only under another Node version is no longer run without asking.** An install left behind under an older nvm or fnm version used to be picked up and run to check it, which a security tool on one machine flagged. Now Settings and the task dialogs show "Found under Node v22.19.0, not on your PATH" with its path and a **Use it** button. Nothing runs it until you choose it. **If your agents worked through such a copy before, they stop after this update until you click Use it once** (Settings → Agent CLIs, or in the new-task dialog).
 - **Workspace instructions and skills reach every agent.** In a workspace, the prompts say to read the workspace's own `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` first, then each repository's. They also list the skills kept at the workspace's root and at each repository's root (`.claude/skills`, `.agents/skills`, `.cursor/skills`, `.codex/skills`, `.gemini/skills`), each with its description, whichever agent they were written for. No CLI finds these from a workspace task's folder on its own.
 
 ### Fixed
 
 - **A missing CLI's note no longer starts with "invalid task:"**, in Settings or as a run's error.
 - **"Could not read the login state" says why it may have happened**: when the CLI does not even answer `--version`, it may be damaged, or a security tool may have blocked or removed part of it.
-- **A dialog's scrollbar no longer covers its content.** It sits in the dialog's margin (New Task, Edit Task, task details, plan review, Human Review, the review decision, the discussion's decisions).
+- **A dialog's scrollbar no longer covers its content.** It sits in the dialog's margin (New Task, Edit Task, task details, plan review, Human Review, the review decision, the discussion's decisions). A body that fits keeps the header's edge.
 
 ---
 

@@ -24,9 +24,12 @@ export function offerCliChoice(p: Preflight | null): boolean {
   return p.binary === null || p.loggedIn === null;
 }
 
-/** The offer for a CLI found only under another node version, which is never run until chosen. */
+/**
+ * The offer for a CLI found only in another node version's folder, which is never run until chosen.
+ * It does not say that version is not the active one: the login shell's PATH may simply lack it.
+ */
 export function otherNodeText(other: OtherNode): string {
-  return `Found in Node ${other.version}, not your current one`;
+  return `Found under Node ${other.version}, not on your PATH`;
 }
 
 /** Why a typed path cannot be sent yet, or null. */

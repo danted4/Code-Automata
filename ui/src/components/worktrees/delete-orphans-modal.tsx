@@ -62,7 +62,7 @@ export function DeleteOrphansModal({
           <DialogDescription>{text.description}</DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-3">
-          <ul className="space-y-1 max-h-48 overflow-y-auto pr-3 [scrollbar-gutter:stable]">
+          <ul className="space-y-1 max-h-48 overflow-y-auto pr-3">
             {worktrees.map((w) => (
               <li
                 key={w.taskId}

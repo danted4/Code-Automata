@@ -7,13 +7,9 @@ describe('DialogBody', () => {
   it('keeps its scrollbar in the dialog margin, clear of the content', () => {
     render(<DialogBody className="space-y-4">x</DialogBody>);
     const classes = screen.getByTestId('dialog-body').className.split(' ');
-    for (const c of [
-      'overflow-y-auto',
-      '-mr-4',
-      'pr-4',
-      '[scrollbar-gutter:stable]',
-      'space-y-4',
-    ]) {
+    // No reserved gutter: a classic scrollbar takes room only while the body scrolls.
+    expect(classes.some((c) => c.includes('scrollbar-gutter'))).toBe(false);
+    for (const c of ['overflow-y-auto', '-mr-4', 'pr-4', 'space-y-4']) {
       expect(classes).toContain(c);
     }
   });

@@ -270,7 +270,7 @@ fn a_cli_under_another_nvm_version_is_named_but_not_used() {
     assert_eq!(other.version, "v22.22.0");
     let err = bins.find(Provider::Amp).unwrap_err().to_string();
     assert!(
-        err.starts_with("`amp` was found in Node v22.22.0, not your current one"),
+        err.starts_with("`amp` was found under Node v22.22.0 ("),
         "{err}"
     );
     // A node script there, once chosen, runs on its own version's node; the PATH is not changed.
@@ -339,7 +339,7 @@ esac"#,
     );
     let problem = report.problem.unwrap();
     assert!(
-        problem.contains("found in Node v22.19.0, not your current one"),
+        problem.contains("found under Node v22.19.0") && problem.contains("not on your PATH"),
         "{problem}"
     );
     assert!(!problem.starts_with("invalid task"), "{problem}");

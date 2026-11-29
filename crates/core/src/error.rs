@@ -63,8 +63,9 @@ pub enum CoreError {
     #[error("invalid task: {0}")]
     Invalid(String),
 
-    /// An agent CLI that cannot be used (not found, or a chosen file that went away). Its text is
-    /// shown as it is, in Settings and as a run's error.
+    /// A program the app runs that cannot be used: an agent CLI (not found, or a chosen file that
+    /// went away) or a helper tool such as `gh`. Its text is shown as it is, in Settings, as a
+    /// run's error or in an API answer.
     #[error("{0}")]
     Cli(String),
 }

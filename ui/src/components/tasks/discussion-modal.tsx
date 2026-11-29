@@ -190,7 +190,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
             {/* A column whose first child takes the free space: short logs sit at the bottom. */}
             <div
               ref={log}
-              className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-3 [scrollbar-gutter:stable]"
+              className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-3"
               data-testid="discussion-log"
               onScroll={(e) => {
                 const el = e.currentTarget;
@@ -313,7 +313,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
           </section>
 
           <aside
-            className={`hidden w-72 shrink-0 space-y-4 overflow-y-auto border-l pl-4 sm:block ${SCROLL_CLEAR}`}
+            className={`hidden w-[19rem] shrink-0 space-y-4 overflow-y-auto border-l pl-4 sm:block ${SCROLL_CLEAR}`}
             style={{ borderColor: 'var(--color-border)' }}
             data-testid="discussion-tree"
           >

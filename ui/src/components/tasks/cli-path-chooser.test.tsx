@@ -28,7 +28,7 @@ describe('CliPathChooser', () => {
       />
     );
     const offer = screen.getByTestId('cli-other-node-codex');
-    expect(offer.textContent).toContain('Found in Node v22.19.0, not your current one');
+    expect(offer.textContent).toContain('Found under Node v22.19.0, not on your PATH');
     expect(offer.textContent).toContain(other.path);
     expect(mocks.choose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('cli-other-node-use-codex'));

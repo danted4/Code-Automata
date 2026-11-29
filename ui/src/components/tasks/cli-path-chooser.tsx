@@ -80,29 +80,7 @@ export function CliPathChooser({ provider, label, chosen, otherNode, onChosen }:
   return (
     <div className="space-y-1.5" data-testid={`cli-chooser-${provider}`}>
       {otherNode && (
-        <div
-          className="flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs"
-          style={{ borderColor: 'var(--color-border)' }}
-          data-testid={`cli-other-node-${provider}`}
-        >
-          <span className="min-w-0 truncate" title={otherNode.path}>
-            {otherNodeText(otherNode)}:{' '}
-            <span className="font-mono" style={{ color: 'var(--color-text-muted)' }}>
-              {otherNode.path}
-            </span>
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="shrink-0"
-            disabled={saving}
-            onClick={() => void save(otherNode.path)}
-            data-testid={`cli-other-node-use-${provider}`}
-          >
-            Use it
-          </Button>
-        </div>
+        <OtherNodeOffer provider={provider} otherNode={otherNode} onChosen={onChosen} />
       )}
       <div className="flex gap-2">
         <Input
@@ -164,6 +142,72 @@ export function CliPathChooser({ provider, label, chosen, otherNode, onChosen }:
           className="text-xs"
           style={{ color: 'var(--color-error)' }}
           data-testid={`cli-path-error-${provider}`}
+        >
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A CLI found only under another node version, with "Use it", which chooses that file (the server
+ * checks it, then the agent is checked again). Nothing runs it before. Shown by the chooser, and by
+ * the per-phase agent picker, which has no chooser.
+ */
+export function OtherNodeOffer({
+  provider,
+  otherNode,
+  onChosen,
+}: {
+  provider: Provider;
+  otherNode: OtherNode;
+  onChosen: (info: ProviderInfo) => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const use = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      onChosen(await api.cliPaths.choose(provider, otherNode.path));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="space-y-1">
+      <div
+        className="flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs"
+        style={{ borderColor: 'var(--color-border)' }}
+        data-testid={`cli-other-node-${provider}`}
+      >
+        <span className="min-w-0 truncate" title={otherNode.path}>
+          {otherNodeText(otherNode)}:{' '}
+          <span className="font-mono" style={{ color: 'var(--color-text-muted)' }}>
+            {otherNode.path}
+          </span>
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0"
+          disabled={saving}
+          onClick={() => void use()}
+          data-testid={`cli-other-node-use-${provider}`}
+        >
+          {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+          Use it
+        </Button>
+      </div>
+      {error && (
+        <p
+          className="text-xs"
+          style={{ color: 'var(--color-error)' }}
+          data-testid={`cli-other-node-error-${provider}`}
         >
           {error}
         </p>

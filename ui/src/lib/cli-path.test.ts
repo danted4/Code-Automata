@@ -57,7 +57,7 @@ describe('cli-path', () => {
 
   it('offers a copy under another node version without having run it', () => {
     const other = { path: '/u/.nvm/versions/node/v22.19.0/bin/codex', version: 'v22.19.0' };
-    expect(otherNodeText(other)).toBe('Found in Node v22.19.0, not your current one');
+    expect(otherNodeText(other)).toBe('Found under Node v22.19.0, not on your PATH');
     expect(
       offerCliChoice(preflight({ binary: null, source: null, otherNode: other, problem: 'x' }))
     ).toBe(true);

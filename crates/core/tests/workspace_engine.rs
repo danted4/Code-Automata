@@ -403,7 +403,13 @@ async fn agents_are_told_the_layout_and_the_planner_names_each_subtasks_reposito
         "the workspace's own instructions"
     );
     assert!(plan[0].contains("Read the workspace instructions first"));
-    let root_skill = env.ws.path.join(".claude/skills/release/SKILL.md");
+    let root_skill = env
+        .ws
+        .path
+        .join(".claude")
+        .join("skills")
+        .join("release")
+        .join("SKILL.md");
     assert!(
         plan[0].contains(&format!(
             "- release (`{}`): Release every repository",
