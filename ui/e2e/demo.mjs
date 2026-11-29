@@ -784,7 +784,9 @@ async function main() {
     shot('human-review');
     await scrollThrough('human-review-modal');
     await pause(2500);
-    closeDialog();
+    // Done: the learnings it kept go into the project memory shown next.
+    click('review-mark-done');
+    await untilCard(LIMITS, 'done', (c) => c.phase === 'done', 30_000);
     await pause(1500);
 
     ab('open', `${BASE}/settings`);

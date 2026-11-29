@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use super::types::{
     AcceptAllRequest, AnswersRequest, CreateTaskRequest, DecisionRoundRequest, FeedbackRequest,
-    MoveRequest, PlanRequest,
+    LearningsRequest, MoveRequest, PlanRequest,
 };
 use super::{Body, check_provider};
 use crate::error::ApiError;
@@ -203,6 +203,14 @@ pub async fn accept_findings(
 ) -> ApiResult<Task> {
     engine.accept_findings(&id, &req.note).await?;
     current(&engine, &id).await
+}
+
+pub async fn choose_learnings(
+    Project(engine): Project,
+    Path(id): Path<String>,
+    Body(req): Body<LearningsRequest>,
+) -> ApiResult<Task> {
+    Ok(Json(engine.choose_learnings(&id, &req.keep).await?))
 }
 
 pub async fn skip_subtask(

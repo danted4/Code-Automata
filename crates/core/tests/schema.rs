@@ -59,6 +59,8 @@ async fn example_file_loads_with_every_field() {
     assert_eq!(task.review_round(), 2);
     assert_eq!(task.next_finding_id(), "F-5");
     assert_eq!(task.usage.dev.runs_without_cost, 1);
+    assert_eq!(task.learnings.len(), 2);
+    assert!(task.learnings[0].written && !task.learnings[1].keep);
     assert!(!task.review.checks["api"].passed);
     assert_eq!(task.repos().collect::<Vec<_>>(), ["api", "web"]);
     assert!(task.base_commit("api").unwrap().starts_with("9d8c"));
@@ -109,6 +111,7 @@ async fn unknown_keys_are_refused_at_every_level() {
         ("/review/findings/0/severity", json!("high")),
         ("/review/findings/0/history/0/mood", json!("calm")),
         ("/usage/qa/tokens", json!(9)),
+        ("/learnings/0/source", json!("x")),
         ("/run/thread", json!("t")),
     ];
     for (pointer, value) in cases {

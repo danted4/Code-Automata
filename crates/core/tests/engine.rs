@@ -2219,13 +2219,79 @@ async fn opening_a_project_sweeps_run_files_a_crash_left() {
         std::fs::write(runs.join(name), "secret").unwrap();
     }
     std::fs::write(runs.join("r-1-run.events.ndjson"), "{}\n").unwrap();
+    // A crashed run's scratch folder, and a marker naming a folder that is not one.
+    let scratch = std::env::temp_dir().join("ca-sweeptst");
+    std::fs::create_dir_all(scratch.join("sub")).unwrap();
+    std::fs::write(scratch.join("sub/f"), "x").unwrap();
+    std::fs::write(
+        runs.join("r-1-run.scratch"),
+        scratch.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let not_ours = env.path("keep-me");
+    std::fs::create_dir_all(&not_ours).unwrap();
+    std::fs::write(
+        runs.join("r-2-run.scratch"),
+        not_ours.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
     let _engine = env.engine().await;
+    assert!(!scratch.exists(), "the crash's scratch folder is removed");
+    assert!(
+        not_ours.exists(),
+        "only a scratch folder in the temp folder is ever removed"
+    );
     let left: Vec<String> = std::fs::read_dir(&runs)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left, ["r-1-run.events.ndjson"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn each_run_gets_its_own_temp_folder_which_goes_with_it() {
+    let env = Env::new().await;
+    let seen = env.path("tmpdirs.txt");
+    let record = json!({ "whenPrompt": "(dev-1)", "steps": [
+        { "spawnChild": { "command": format!("echo \"$TMPDIR $TEMP $TMP\" >> '{}'", seen.display()) } },
+        { "sleepMs": 200 },
+        { "write": { "path": "dev-1.txt", "content": "1" } },
+        dev_answer("dev-1")
+    ]});
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Tmp", "", env.agent(1, vec![record]), false)
+        .await
+        .unwrap();
+    let t = run_to_end(&engine, &task.id).await;
+    assert_eq!(t.phase, Phase::HumanReview, "{t:?}");
+    let line = std::fs::read_to_string(&seen).unwrap();
+    let dirs: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(dirs.len(), 3, "{line}");
+    assert!(dirs.iter().all(|d| *d == dirs[0]), "{line}");
+    let dir = std::path::Path::new(dirs[0]);
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("ca-"),
+        "{line}"
+    );
+    assert!(
+        dir.as_os_str().len() < 80,
+        "short enough for Unix sockets: {line}"
+    );
+    assert!(!dir.exists(), "removed after the run");
+    let runs = env.project.tasks_dir().join(&task.id).join("runs");
+    assert!(
+        std::fs::read_dir(&runs)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().ends_with(".scratch")),
+        "no marker left"
+    );
 }
 
 // Project memory -----------------------------------------------------------------------------------
@@ -2237,7 +2303,7 @@ async fn learnings_go_into_the_project_memory_and_later_prompts() {
     let learn = json!({ "whenPrompt": "(dev-1)", "onceFile": env.once("learn"), "steps": [
         { "write": { "path": "dev-1.txt", "content": "1" } },
         structured(json!({ "summary": "did dev-1", "handoff": "",
-            "learnings": ["Tests need DATABASE_URL set", "  "] }))
+            "learnings": ["Tests need DATABASE_URL set", "  ", "The dev box runs Node 24", "a", "b"] }))
     ]});
     let first = engine
         .create_task("First", "", env.agent(1, vec![learn]), false)
@@ -2245,6 +2311,36 @@ async fn learnings_go_into_the_project_memory_and_later_prompts() {
         .unwrap();
     let done = run_to_end(&engine, &first.id).await;
     assert_eq!(done.phase, Phase::HumanReview, "{:?}", done.run);
+    // Held on the task, at most three from one run, until the task is done.
+    let held: Vec<&str> = done.learnings.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(
+        held,
+        [
+            "Tests need DATABASE_URL set",
+            "The dev box runs Node 24",
+            "a"
+        ]
+    );
+    assert_eq!(engine.memory().await.unwrap().text, "");
+    // The user drops the machine-specific one and the trivia, then marks it done.
+    assert!(
+        engine.choose_learnings(&first.id, &[true]).await.is_err(),
+        "one choice per learning"
+    );
+    engine
+        .choose_learnings(&first.id, &[true, false, false])
+        .await
+        .unwrap();
+    let t = engine.move_task(&first.id, Phase::Done).await.unwrap();
+    assert!(t.learnings[0].written && !t.learnings[1].written);
+    let memory = engine.memory().await.unwrap();
+    assert!(!memory.text.contains("Node 24"), "{}", memory.text);
+    // Reopened and done again: nothing is written twice.
+    engine
+        .move_task(&first.id, Phase::HumanReview)
+        .await
+        .unwrap();
+    engine.move_task(&first.id, Phase::Done).await.unwrap();
     let memory = engine.memory().await.unwrap();
     assert!(
         memory
@@ -2285,7 +2381,9 @@ async fn learnings_go_into_the_project_memory_and_later_prompts() {
         .create_task("Third", "", env.agent(1, vec![note]), false)
         .await
         .unwrap();
-    run_to_end(&engine, &third.id).await;
+    let t = run_to_end(&engine, &third.id).await;
+    assert!(t.learnings.is_empty(), "with memory off nothing is held");
+    engine.move_task(&third.id, Phase::Done).await.unwrap();
     assert_eq!(engine.memory().await.unwrap().text, "");
 }
 
@@ -2307,6 +2405,7 @@ async fn an_edit_of_the_memory_from_before_a_learning_is_refused() {
         .await
         .unwrap();
     run_to_end(&engine, &task.id).await;
+    engine.move_task(&task.id, Phase::Done).await.unwrap();
     let now = std::fs::read_to_string(&file).unwrap();
     assert!(
         now.starts_with(start) && now.contains("Agent line"),

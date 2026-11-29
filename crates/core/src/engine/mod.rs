@@ -386,7 +386,7 @@ fn resume_run(t: &mut Task) {
 /// The suffixes of the files a run writes beside its log (`CommandSpec::files`).
 const RUN_FILE_SUFFIXES: [&str; 3] = [".mcp.json", ".schema.json", ".gemini-settings.json"];
 
-/// Delete run files left in `tasks/*/runs/`.
+/// Delete run files left in `tasks/*/runs/`, and the scratch folders their markers name.
 async fn sweep_run_files(tasks_dir: &std::path::Path) {
     let Ok(mut tasks) = tokio::fs::read_dir(tasks_dir).await else {
         return;
@@ -399,6 +399,8 @@ async fn sweep_run_files(tasks_dir: &std::path::Path) {
             let name = file.file_name().to_string_lossy().into_owned();
             if RUN_FILE_SUFFIXES.iter().any(|s| name.ends_with(s)) {
                 let _ = tokio::fs::remove_file(file.path()).await;
+            } else if name.ends_with(crate::proc::SCRATCH_MARKER_SUFFIX) {
+                crate::proc::sweep_scratch(&file.path());
             }
         }
     }
@@ -909,8 +911,8 @@ impl Engine {
             let _guard = self.inner.memory_lock.lock().await;
             if memory::read(&self.inner.project).await? != base {
                 return Err(CoreError::Invalid(
-                    "the project memory changed since you opened it (an agent added to it); \
-                     your edit was not saved."
+                    "the project memory changed since you opened it (a task marked done added \
+                     to it); your edit was not saved."
                         .into(),
                 ));
             }
@@ -1303,7 +1305,72 @@ impl Engine {
         self.inner.emit(EngineEvent::TaskChanged {
             task_id: id.to_string(),
         });
+        if to == Phase::Done {
+            return Ok(self.write_learnings(task).await);
+        }
         Ok(task)
+    }
+
+    /// A done task's kept learnings go into the project memory (outside the task's lock, under the
+    /// memory's), then are marked written. A memory that cannot be written is logged, and the
+    /// learnings stay for the next time the task is done.
+    async fn write_learnings(&self, task: Task) -> Task {
+        let settings = self.inner.settings();
+        let kept: Vec<String> = task
+            .learnings
+            .iter()
+            .filter(|l| l.keep && !l.written)
+            .map(|l| l.text.clone())
+            .collect();
+        if kept.is_empty() || !settings.use_project_memory {
+            return task;
+        }
+        let id = task.id.clone();
+        if let Err(e) =
+            memory::append(&self.inner.project, &self.inner.memory_lock, &kept, &id).await
+        {
+            log::warn!("task {id}: could not update the project memory: {e}");
+            return task;
+        }
+        match self
+            .inner
+            .update(&id, |t| {
+                for l in t
+                    .learnings
+                    .iter_mut()
+                    .filter(|l| l.keep && kept.contains(&l.text))
+                {
+                    l.written = true;
+                }
+                Ok(())
+            })
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                log::warn!("task {id}: could not mark its learnings written: {e}");
+                task
+            }
+        }
+    }
+
+    /// Keep or drop each of the task's learnings (`keep`, in their order) before it is done.
+    pub async fn choose_learnings(&self, id: &str, keep: &[bool]) -> Result<Task> {
+        self.inner
+            .update(id, |t| {
+                let open: Vec<&mut crate::task::PendingLearning> =
+                    t.learnings.iter_mut().filter(|l| !l.written).collect();
+                if open.len() != keep.len() {
+                    return Err(CoreError::Invalid(
+                        "the task's learnings changed; reload and choose again".into(),
+                    ));
+                }
+                for (l, k) in open.into_iter().zip(keep) {
+                    l.keep = *k;
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// Open the task's pull request, or push new work to the one already open.

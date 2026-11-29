@@ -240,6 +240,8 @@ export function HumanReviewModal({ taskId, open, onOpenChange }: TaskModalProps)
                 </section>
               )}
 
+              <LearningsSection task={task} />
+
               {/* What was built */}
               <section className="space-y-2" data-testid="review-built">
                 <h3 className={sectionTitle} style={{ color: 'var(--color-text-primary)' }}>
@@ -610,6 +612,55 @@ export function HumanReviewModal({ taskId, open, onOpenChange }: TaskModalProps)
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * What the agents learned about the project: each is kept unless unticked, and the kept ones go
+ * into the project memory when the task is marked done.
+ */
+function LearningsSection({ task }: { task: NonNullable<ReturnType<typeof useTask>> }) {
+  const open = (task.learnings ?? []).filter((l) => !l.written);
+  const [saving, setSaving] = useState(false);
+  if (open.length === 0) return null;
+  const toggle = async (i: number) => {
+    setSaving(true);
+    const keep = open.map((l, j) => (j === i ? !l.keep : l.keep));
+    await act(() => api.tasks.chooseLearnings(task.id, keep));
+    setSaving(false);
+  };
+  return (
+    <section className="space-y-2" data-testid="review-learnings">
+      <h3 className={sectionTitle} style={{ color: 'var(--color-text-primary)' }}>
+        What the agents learned ({open.filter((l) => l.keep).length} of {open.length} kept)
+      </h3>
+      <p className="pl-5 text-xs" style={{ color: 'var(--color-text-muted)' }}>
+        Kept ones go into the project memory, which every later task&rsquo;s prompts carry, when you
+        mark this task done. Untick anything wrong, about this machine, or only about this task.
+      </p>
+      <ul className="pl-5 space-y-1">
+        {open.map((l, i) => (
+          <li key={`${l.from}-${i}`} className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              data-testid={`review-learning-${i}`}
+              checked={l.keep}
+              disabled={saving}
+              onChange={() => toggle(i)}
+            />
+            <span
+              style={{
+                color: l.keep ? 'var(--color-text-primary)' : 'var(--color-text-muted)',
+                textDecoration: l.keep ? undefined : 'line-through',
+              }}
+            >
+              {l.text} <span style={{ color: 'var(--color-text-muted)' }}>({l.from})</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

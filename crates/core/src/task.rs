@@ -693,6 +693,32 @@ impl Run {
     }
 }
 
+/// A lasting fact an agent learned about the project, held on the task until it is done: the user
+/// keeps or drops each one in Human Review, and the kept ones go into the project memory when the
+/// task moves to Done.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingLearning {
+    pub text: String,
+    /// The subtask whose run learned it.
+    pub from: String,
+    /// The user's choice; kept unless dropped.
+    #[serde(default = "keep_default")]
+    pub keep: bool,
+    /// Written to the project memory (a reopened task does not write it twice).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub written: bool,
+}
+
+fn keep_default() -> bool {
+    true
+}
+
+/// Learnings one run may add, and the most a task holds (the newest are kept).
+pub const LEARNINGS_PER_RUN: usize = 3;
+pub const LEARNINGS_PER_TASK: usize = 5;
+
 /// What a phase's runs have cost. Only some CLIs report a cost; the others are counted apart.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -782,6 +808,9 @@ pub struct Task {
     /// What the agents' runs have cost so far, by phase.
     #[serde(default, skip_serializing_if = "TaskUsage::is_empty")]
     pub usage: TaskUsage,
+    /// What the agents learned about the project, waiting for the task to be done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub learnings: Vec<PendingLearning>,
 
     /// The commit each repository's task branch started from, set when the worktrees are created.
     /// Its keys are the task's repositories; empty until then. The branch (`code-automata/<id>` in
@@ -820,6 +849,7 @@ impl Task {
             subtasks: Vec::new(),
             review: Review::default(),
             usage: TaskUsage::default(),
+            learnings: Vec::new(),
             base_commits: BTreeMap::new(),
             pull_requests: BTreeMap::new(),
             run: None,
@@ -931,6 +961,45 @@ impl Task {
     /// The findings that send the work back to dev.
     pub fn open_fixes(&self) -> impl Iterator<Item = &Finding> {
         self.review.findings.iter().filter(|f| f.is_open_fix())
+    }
+
+    /// Hold a run's learnings: one line each, at most [`LEARNINGS_PER_RUN`] of them, none already
+    /// held (or, `known`, already in the project memory); the task keeps the newest
+    /// [`LEARNINGS_PER_TASK`] that are not written yet.
+    pub fn add_learnings(&mut self, from: &str, learnings: &[String], known: &str) {
+        let one_line = |s: &str| -> String {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(500)
+                .collect()
+        };
+        let mut added = 0;
+        for l in learnings {
+            let text = one_line(l);
+            if text.is_empty()
+                || added == LEARNINGS_PER_RUN
+                || self.learnings.iter().any(|p| p.text == text)
+                || known
+                    .lines()
+                    .any(|line| line.trim_end().ends_with(&format!(": {text}")))
+            {
+                continue;
+            }
+            self.learnings.push(PendingLearning {
+                text,
+                from: from.to_string(),
+                keep: true,
+                written: false,
+            });
+            added += 1;
+        }
+        while self.learnings.iter().filter(|p| !p.written).count() > LEARNINGS_PER_TASK {
+            if let Some(i) = self.learnings.iter().position(|p| !p.written) {
+                self.learnings.remove(i);
+            }
+        }
     }
 
     /// The id the next finding gets.
@@ -1090,6 +1159,11 @@ impl Task {
                     s.id
                 )));
             }
+        }
+        if self.learnings.iter().filter(|l| !l.written).count() > LEARNINGS_PER_TASK {
+            return Err(Invalid(format!(
+                "a task holds at most {LEARNINGS_PER_TASK} learnings"
+            )));
         }
         if self.review.decision.is_some() && (self.phase != Phase::AiReview || self.run.is_some()) {
             return Err(Invalid(

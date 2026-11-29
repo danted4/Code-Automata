@@ -87,14 +87,52 @@ pub const INSTRUCTION_FILES: [&str; 4] = ["CLAUDE.md", "AGENTS.md", "GEMINI.md",
 pub struct PromptContext<'a> {
     pub layout: Option<&'a Layout>,
     pub memory: Option<&'a str>,
+    /// The CLI the prompt is for, to name its own tools.
+    pub provider: Option<crate::task::Provider>,
+}
+
+/// The tool a CLI changes files with, as the dev prompt names it.
+fn edit_tool(provider: Option<crate::task::Provider>) -> &'static str {
+    use crate::task::Provider;
+    match provider {
+        Some(Provider::Claude) => "the Edit and Write tools",
+        Some(Provider::Codex) => "apply_patch",
+        Some(Provider::Gemini) => "the replace and write_file tools",
+        Some(Provider::Amp) => "the edit_file and create_file tools",
+        Some(Provider::Cursor | Provider::Mock) | None => "your file-editing tool",
+    }
+}
+
+/// How every dev subtask works, whatever the plan says.
+fn dev_rules(ctx: &PromptContext<'_>) -> String {
+    format!(
+        "\n# How to work\n\n\
+         - Change files with {}, never with shell heredocs, `sed` or scripts that rewrite files: \
+         a text replacement that does not match changes nothing and says nothing.\n\
+         - Keep scratch files in the temp folder (`$TMPDIR`), which is this run's own and is \
+         removed after it; never write outside the worktree otherwise.\n\
+         - Read the whole function you change, not only the lines you touch, and question the \
+         code beside your change too.\n\
+         - For each new call that can fail, decide what the user sees when it does, and test that \
+         failure path.\n\
+         - When the subtask fixes a bug, prove its test fails on the old code (put the old code \
+         back, run the test, restore it) and say so in the summary.\n\
+         - In `unverified`, list what you could not try yourself (a UI behaviour in a real page, \
+         a platform you are not on), one item each; QA tries these first. Trying the change in \
+         a browser is QA's job, so do not start the app just for that.\n",
+        edit_tool(ctx.provider)
+    )
 }
 
 /// What dev and QA agents are told about `learnings`; nothing when project memory is off.
 fn learnings_note(ctx: &PromptContext<'_>) -> &'static str {
     if ctx.memory.is_some() {
-        " In `learnings`, add any lasting fact about this project that a later task would want \
-         (a build or test quirk, a convention, a pitfall), one short sentence each; leave it \
-         empty when there is none."
+        " In `learnings`, add at most three lasting facts about this project that a later task \
+         would want (a build or test quirk, a convention, a pitfall), one short sentence each; \
+         usually there are none. Only what stays true of the project: nothing about this \
+         machine (versions, paths), nothing about this task's own progress, and never that \
+         something cannot be done or tried, which steers later tasks away from trying. The user \
+         reviews them before they are kept."
     } else {
         ""
     }
@@ -318,8 +356,14 @@ plan. QA subtasks never change code; if something must be fixed, it belongs in a
 code review of the whole diff is always added after them, so do not write one.
 - These counts are a guide, not a limit: use as many subtasks as the work needs, and never split \
 or merge subtasks just to fit the range.
-- For a check that needs a person (UI, visual review), write a `qa` subtask whose detail says \
-\"Manual check:\" and lists what the person should look at.
+- A fix and its tests go in the same dev subtask, never tests in a subtask of their own: each \
+subtask ends in a commit that must stand on its own.
+- No subtask only to run the build, the linters or the tests: the system runs the project's \
+checks after development.
+- When the task changes how a page or window behaves, include a `qa` subtask that tries it in a \
+real browser or app, key presses and dialogs included.
+- QA tries everything it can itself, and reports only what a person must settle (real hardware, \
+an account, a product choice); never write a subtask that hands work to a person.
 - Give each a short title (3 to 6 words), a detailed `detail`, and optionally a present-tense \
 `progressLabel` (\"Adding validation\").";
 
@@ -489,7 +533,16 @@ pub fn dev(
         let _ = write!(
             s,
             "\nThis is rework round {round}: the work was checked and the problems above must be \
-             fixed. Fix them without undoing the rest.\n"
+             fixed. Fix them without undoing the rest.{}\n",
+            if subtask.fixes.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " In `answers`, answer each of {} as `fixed`, or `disputed` with the reason \
+                     when it is not a problem; review judges disputes in the next round.",
+                    subtask.fixes.join(", ")
+                )
+            }
         );
     }
     if let Some(diff) = resume {
@@ -499,6 +552,7 @@ pub fn dev(
             diff_block(diff)
         );
     }
+    s.push_str(&dev_rules(ctx));
     s.push_str(
         "\nDo only this subtask; later subtasks will be done after it. Do not commit: the \
          system commits your work when the subtask is done. In `handoff`, write what the next \
@@ -812,8 +866,8 @@ mod tests {
         let off = dev(&t, &t.subtasks[1], None, &PromptContext::default());
         assert!(!off.contains("learnings"));
         let on = PromptContext {
-            layout: None,
             memory: Some(""),
+            ..PromptContext::default()
         };
         assert!(dev(&t, &t.subtasks[1], None, &on).contains("In `learnings`"));
         assert!(qa(&t, &t.subtasks[2], &on).contains("In `learnings`"));
@@ -861,6 +915,30 @@ mod tests {
             p.contains("# Answer format"),
             "the engine's instructions must still follow"
         );
+    }
+
+    #[test]
+    fn dev_prompts_name_the_clis_edit_tool_and_the_working_rules() {
+        use crate::task::Provider;
+        let t = task();
+        let ctx = |p| PromptContext {
+            provider: Some(p),
+            ..PromptContext::default()
+        };
+        let claude = dev(&t, &t.subtasks[1], None, &ctx(Provider::Claude));
+        assert!(claude.contains("Change files with the Edit and Write tools"));
+        assert!(claude.contains("$TMPDIR"));
+        assert!(claude.contains("fails on the old code"));
+        assert!(claude.contains("`unverified`"));
+        assert!(dev(&t, &t.subtasks[1], None, &ctx(Provider::Codex)).contains("apply_patch"));
+        let mut rework = t.subtasks[1].clone();
+        rework.rework_round = Some(1);
+        rework.fixes = vec!["F-1".into(), "F-2".into()];
+        let p = dev(&t, &rework, None, &PromptContext::default());
+        assert!(p.contains("answer each of F-1, F-2"));
+        let plan = subtasks(&t, &Settings::default(), &PromptContext::default());
+        assert!(plan.contains("A fix and its tests go in the same dev subtask"));
+        assert!(!plan.contains("Manual check"));
     }
 
     #[test]
@@ -937,7 +1015,7 @@ mod tests {
             None,
             &PromptContext {
                 layout: Some(&layout),
-                memory: None,
+                ..PromptContext::default()
             },
         );
         assert!(p.contains("# Workspace layout"));
@@ -951,7 +1029,7 @@ mod tests {
             &Settings::default(),
             &PromptContext {
                 layout: Some(&layout),
-                memory: None,
+                ..PromptContext::default()
             },
         );
         assert!(s.contains("give each subtask `repos`"));

@@ -188,7 +188,7 @@ fn learnings_schema() -> Value {
     json!({
         "type": "array",
         "items": { "type": "string" },
-        "description": "Lasting facts about this project that later tasks should know (a build or test quirk, a convention, a pitfall), one short sentence each; not this task's progress. Usually empty."
+        "description": "At most three lasting facts about this project that later tasks should know (a build or test quirk, a convention, a pitfall), one short sentence each; nothing about this machine, this task's progress, or what cannot be done. Usually empty."
     })
 }
 

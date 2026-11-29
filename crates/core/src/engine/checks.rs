@@ -4,11 +4,13 @@
 //! The commands come from settings, or are detected:
 //!
 //! * **JavaScript/TypeScript** (`package.json`): the package manager comes from the lockfile, and
-//!   the `typecheck`, `build` and `lint` scripts run if they exist. With no `typecheck` script but a
+//!   the `typecheck`, `build`, `lint` and `test` scripts run if they exist (with `CI=1`, so test
+//!   runners do not watch). A direct subfolder with a `package.json` of its own (an app's `ui/`)
+//!   gets the same, run in that folder. With no `typecheck` script but a
 //!   `tsconfig.json`, `npx --no-install tsc --noEmit` runs; 2.2.4 ran `tsc` in every repository.
 //!   A worktree without `node_modules` (a fresh worktree never has them) installs first from the
 //!   lockfile.
-//! * **Rust** (`Cargo.toml`): `cargo check --all-targets`.
+//! * **Rust** (`Cargo.toml`): `cargo check --all-targets`, then `cargo test`.
 //!
 //! Each command runs with `sh -c` in the worktree, in its own process group, with `CI=1` and no
 //! stdin so nothing waits for input, and with a timeout. The last 64 KB of its combined output is
@@ -92,54 +94,94 @@ pub async fn commands_for(
     resolved(detect(worktree), CheckSource::Detected)
 }
 
-/// The checks to run in `worktree` when settings name none.
+/// The checks to run in `worktree` when settings name none: its own JavaScript and Rust checks,
+/// then those of each direct subfolder that is a JavaScript package of its own (an app's `ui/` or
+/// `web/`), run in that folder and named after it.
 pub fn detect(worktree: &Path) -> Vec<CheckCommand> {
-    let mut checks = Vec::new();
-    let check = |name: &str, command: String| CheckCommand {
-        name: name.to_string(),
-        command,
-    };
-
-    if let Ok(text) = std::fs::read_to_string(worktree.join("package.json")) {
-        let scripts: Vec<String> = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("scripts").and_then(|s| s.as_object()).cloned())
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        let has = |s: &str| scripts.iter().any(|k| k == s);
-        let (pm, install) = if worktree.join("pnpm-lock.yaml").exists() {
-            ("pnpm", "pnpm install --frozen-lockfile")
-        } else if worktree.join("yarn.lock").exists() {
-            ("yarn", "yarn install --frozen-lockfile")
-        } else if worktree.join("bun.lockb").exists() || worktree.join("bun.lock").exists() {
-            ("bun", "bun install --frozen-lockfile")
-        } else if worktree.join("package-lock.json").exists() {
-            ("npm", "npm ci")
-        } else {
-            ("npm", "npm install")
-        };
-        if !worktree.join("node_modules").exists() {
-            checks.push(check("install", install.to_string()));
-        }
-        if has("typecheck") {
-            checks.push(check("typecheck", format!("{pm} run typecheck")));
-        } else if worktree.join("tsconfig.json").exists() {
-            checks.push(check(
-                "typecheck",
-                "npx --no-install tsc --noEmit".to_string(),
-            ));
-        }
-        for script in ["build", "lint"] {
-            if has(script) {
-                checks.push(check(script, format!("{pm} run {script}")));
-            }
-        }
-    }
+    let mut checks = js_checks(worktree, None);
     if worktree.join("Cargo.toml").exists() {
+        let check = |name: &str, command: &str| CheckCommand {
+            name: name.to_string(),
+            command: command.to_string(),
+        };
+        checks.push(check("cargo check", "cargo check --all-targets"));
+        checks.push(check("cargo test", "cargo test"));
+    }
+    let mut packages: Vec<String> = std::fs::read_dir(worktree)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| plain_folder_name(name) && name != "node_modules")
+        .filter(|name| worktree.join(name).join("package.json").is_file())
+        .collect();
+    packages.sort();
+    for name in packages {
+        checks.extend(js_checks(&worktree.join(&name), Some(&name)));
+    }
+    checks
+}
+
+/// A folder name that is safe to `cd` into in `sh` and `cmd` alike, and not hidden.
+fn plain_folder_name(name: &str) -> bool {
+    !name.starts_with('.')
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// A JavaScript package's checks (none without a `package.json`): install when it has no
+/// `node_modules`, then typecheck, build, lint and test. In a subfolder `sub`, each runs there and
+/// its name says so (`ui: lint`).
+fn js_checks(dir: &Path, sub: Option<&str>) -> Vec<CheckCommand> {
+    let Ok(text) = std::fs::read_to_string(dir.join("package.json")) else {
+        return Vec::new();
+    };
+    let check = |name: &str, command: String| match sub {
+        None => CheckCommand {
+            name: name.to_string(),
+            command,
+        },
+        Some(sub) => CheckCommand {
+            name: format!("{sub}: {name}"),
+            command: format!("cd {sub} && {command}"),
+        },
+    };
+    let mut checks = Vec::new();
+    let scripts: Vec<String> = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("scripts").and_then(|s| s.as_object()).cloned())
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let has = |s: &str| scripts.iter().any(|k| k == s);
+    let (pm, install) = if dir.join("pnpm-lock.yaml").exists() {
+        ("pnpm", "pnpm install --frozen-lockfile")
+    } else if dir.join("yarn.lock").exists() {
+        ("yarn", "yarn install --frozen-lockfile")
+    } else if dir.join("bun.lockb").exists() || dir.join("bun.lock").exists() {
+        ("bun", "bun install --frozen-lockfile")
+    } else if dir.join("package-lock.json").exists() {
+        ("npm", "npm ci")
+    } else {
+        ("npm", "npm install")
+    };
+    if !dir.join("node_modules").exists() {
+        checks.push(check("install", install.to_string()));
+    }
+    if has("typecheck") {
+        checks.push(check("typecheck", format!("{pm} run typecheck")));
+    } else if dir.join("tsconfig.json").exists() {
         checks.push(check(
-            "cargo check",
-            "cargo check --all-targets".to_string(),
+            "typecheck",
+            "npx --no-install tsc --noEmit".to_string(),
         ));
+    }
+    for script in ["build", "lint", "test"] {
+        if has(script) {
+            checks.push(check(script, format!("{pm} run {script}")));
+        }
     }
     checks
 }
@@ -150,10 +192,11 @@ pub async fn run_all(
     commands: &[CheckCommand],
     path_var: Option<&OsStr>,
     timeout: Duration,
+    scratch: Option<&crate::proc::Scratch>,
 ) -> Vec<CheckRun> {
     let mut runs = Vec::new();
     for c in commands {
-        let run = run_one(worktree, c, path_var, timeout).await;
+        let run = run_one(worktree, c, path_var, timeout, scratch).await;
         let failed = !run.passed;
         runs.push(run);
         if failed {
@@ -168,6 +211,7 @@ async fn run_one(
     check: &CheckCommand,
     path_var: Option<&OsStr>,
     timeout: Duration,
+    scratch: Option<&crate::proc::Scratch>,
 ) -> CheckRun {
     let started = Instant::now();
     let mut cmd = crate::proc::shell_command(&check.command);
@@ -178,6 +222,9 @@ async fn run_one(
         .stderr(Stdio::piped());
     if let Some(p) = path_var {
         cmd.env("PATH", p);
+    }
+    if let Some(s) = scratch {
+        s.apply(&mut cmd);
     }
 
     let finish = |passed, exit_code, timed_out, output: String| CheckRun {
@@ -357,6 +404,7 @@ mod tests {
                 ("install", "yarn install --frozen-lockfile"),
                 ("typecheck", "yarn run typecheck"),
                 ("build", "yarn run build"),
+                ("test", "yarn run test"),
             ]
         );
     }
@@ -382,10 +430,39 @@ mod tests {
         let d = dir_with(&[("Cargo.toml", "[package]")]);
         assert_eq!(
             names(&detect(d.path())),
-            [("cargo check", "cargo check --all-targets")]
+            [
+                ("cargo check", "cargo check --all-targets"),
+                ("cargo test", "cargo test")
+            ]
         );
         let empty = dir_with(&[("README.md", "x")]);
         assert!(detect(empty.path()).is_empty());
+    }
+
+    #[test]
+    fn a_package_in_a_subfolder_is_checked_there() {
+        let d = dir_with(&[
+            ("Cargo.toml", "[workspace]"),
+            (
+                "ui/package.json",
+                r#"{"scripts":{"lint":"eslint .","test":"vitest"}}"#,
+            ),
+            ("ui/yarn.lock", ""),
+            ("ui/node_modules/.keep", ""),
+            (".hidden/package.json", r#"{"scripts":{"lint":"x"}}"#),
+            ("node_modules/pkg/package.json", "{}"),
+            ("has space/package.json", r#"{"scripts":{"lint":"x"}}"#),
+            ("docs/README.md", "x"),
+        ]);
+        assert_eq!(
+            names(&detect(d.path())),
+            [
+                ("cargo check", "cargo check --all-targets"),
+                ("cargo test", "cargo test"),
+                ("ui: lint", "cd ui && yarn run lint"),
+                ("ui: test", "cd ui && yarn run test"),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -406,7 +483,7 @@ mod tests {
                 command: "echo x> ran.txt".into(),
             },
         ];
-        let runs = run_all(d.path(), &cmds, None, Duration::from_secs(10)).await;
+        let runs = run_all(d.path(), &cmds, None, Duration::from_secs(10), None).await;
         assert_eq!(runs.len(), 2);
         assert!(runs[0].passed);
         assert_eq!(runs[1].exit_code, Some(3));
@@ -428,7 +505,7 @@ mod tests {
             command: SLEEP_30.into(),
         }];
         let started = Instant::now();
-        let runs = run_all(d.path(), &cmds, None, Duration::from_millis(300)).await;
+        let runs = run_all(d.path(), &cmds, None, Duration::from_millis(300), None).await;
         assert!(runs[0].timed_out);
         assert!(!runs[0].passed);
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -447,7 +524,7 @@ mod tests {
             },
         }];
         let started = Instant::now();
-        let runs = run_all(d.path(), &cmds, None, Duration::from_secs(10)).await;
+        let runs = run_all(d.path(), &cmds, None, Duration::from_secs(10), None).await;
         assert!(runs[0].passed, "{:?}", runs[0]);
         assert!(runs[0].output.contains("built"));
         assert!(
@@ -464,7 +541,7 @@ mod tests {
             name: "slow".into(),
             command: format!("echo compiling module 7&& {SLEEP_30}"),
         }];
-        let runs = run_all(d.path(), &cmds, None, Duration::from_millis(500)).await;
+        let runs = run_all(d.path(), &cmds, None, Duration::from_millis(500), None).await;
         assert!(runs[0].timed_out);
         assert!(
             runs[0].output.contains("compiling module 7"),
@@ -491,8 +568,9 @@ mod tests {
             command: format!("sleep 60 & echo $! > {}; wait", pid_file.display()),
         }];
         let path = d.path().to_path_buf();
-        let task =
-            tokio::spawn(async move { run_all(&path, &cmds, None, Duration::from_secs(60)).await });
+        let task = tokio::spawn(async move {
+            run_all(&path, &cmds, None, Duration::from_secs(60), None).await
+        });
         let mut pid = None;
         for _ in 0..100 {
             if let Ok(t) = std::fs::read_to_string(&pid_file)

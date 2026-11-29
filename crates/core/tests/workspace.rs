@@ -234,7 +234,7 @@ async fn work_committed_but_never_recorded_becomes_uncommitted_again() {
     let info = Worktrees::new(project).create("task-1").await.unwrap();
     let base = info.base_commit.unwrap();
     std::fs::write(info.path.join("a.txt"), "a").unwrap();
-    git::checkpoint_commit(&info.path, "task-1", "dev-1", "a")
+    git::checkpoint_commit(&info.path, "task-1", "dev-1", "a", "")
         .await
         .unwrap();
     git::uncommit_to(&info.path, &base).await.unwrap();

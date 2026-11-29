@@ -47,6 +47,7 @@ pub fn api() -> Router<Arc<AppState>> {
             "/api/tasks/{id}/decision/accept",
             post(tasks::accept_findings),
         )
+        .route("/api/tasks/{id}/learnings", post(tasks::choose_learnings))
         .route(
             "/api/tasks/{id}/subtasks/{subtask}/skip",
             post(tasks::skip_subtask),

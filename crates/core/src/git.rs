@@ -1333,7 +1333,8 @@ pub async fn checkpoint_commit(
     worktree: &Path,
     task_id: &str,
     subtask_id: &str,
-    label: &str,
+    title: &str,
+    body: &str,
 ) -> Result<Checkpoint> {
     run_git(worktree, &["add", "-A"]).await?;
     if git_succeeds(worktree, &["diff", "--cached", "--quiet"]).await? {
@@ -1342,9 +1343,7 @@ pub async fn checkpoint_commit(
             created: false,
         });
     }
-    let message = format!(
-        "code-automata: {label}\n\nCode-Automata-Task: {task_id}\nCode-Automata-Subtask: {subtask_id}"
-    );
+    let message = checkpoint_message(task_id, subtask_id, title, body);
     run_with_identity(
         worktree,
         &["commit", "--no-verify", "--no-gpg-sign", "-m", &message],
@@ -1354,6 +1353,56 @@ pub async fn checkpoint_commit(
         commit: head(worktree).await?,
         created: true,
     })
+}
+
+/// The longest subject line a checkpoint gets (git's and GitHub's convention).
+const SUBJECT_MAX: usize = 72;
+
+/// A checkpoint's message: a short subject (`code-automata: <title>`, cut to [`SUBJECT_MAX`]
+/// characters), the summary wrapped below it, then the trailers. A subject that would read as
+/// [`PARKED_SUBJECT`] is changed, so it is never undone as parked work.
+pub fn checkpoint_message(task_id: &str, subtask_id: &str, title: &str, body: &str) -> String {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut subject = format!("code-automata: {title}");
+    if subject.chars().count() > SUBJECT_MAX {
+        subject = subject.chars().take(SUBJECT_MAX - 1).collect::<String>();
+        subject = format!("{}…", subject.trim_end());
+    }
+    if subject == PARKED_SUBJECT {
+        subject = format!("code-automata: {subtask_id}: {title}");
+    }
+    let body = wrap(body.trim(), SUBJECT_MAX);
+    let body = if body.is_empty() {
+        String::new()
+    } else {
+        format!("{body}\n\n")
+    };
+    format!("{subject}\n\n{body}Code-Automata-Task: {task_id}\nCode-Automata-Subtask: {subtask_id}")
+}
+
+/// Wrap each paragraph of `text` at `width` characters, at spaces; a longer word stays whole.
+fn wrap(text: &str, width: usize) -> String {
+    text.split("\n\n")
+        .map(|para| {
+            let mut lines: Vec<String> = Vec::new();
+            let mut line = String::new();
+            for word in para.split_whitespace() {
+                if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+                    lines.push(std::mem::take(&mut line));
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+            if !line.is_empty() {
+                lines.push(line);
+            }
+            lines.join("\n")
+        })
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// What changed since the last checkpoint, for the prompt of a resumed subtask. The tracked diff is

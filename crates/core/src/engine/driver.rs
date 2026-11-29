@@ -291,10 +291,28 @@ async fn run_checks(
         })
         .await?;
     let mut results = std::collections::BTreeMap::new();
+    // One temp folder for this run of the checks, removed when they end.
+    let marker = inner.store.task_dir(id)?.join("runs").join(format!(
+        "{run_id}-checks{}",
+        crate::proc::SCRATCH_MARKER_SUFFIX
+    ));
+    let scratch = match crate::proc::Scratch::create(Some(&marker)) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn!("task {id}: no scratch folder for the checks: {e}");
+            None
+        }
+    };
     for (repo, wt, expected, commands) in plan {
         // A halt drops the running check, whose guard kills its process group.
         let runs = tokio::select! {
-            runs = checks::run_all(&wt, &commands.commands, inner.bins.path_var(), settings.timeouts.check()) => runs,
+            runs = checks::run_all(
+                &wt,
+                &commands.commands,
+                inner.bins.path_var(),
+                settings.timeouts.check(),
+                scratch.as_ref(),
+            ) => runs,
             () = control.halted() => {
                 git::discard_to(&wt, &expected).await?;
                 let state = control.halt_requested().map_or(RunState::Interrupted, halted_state);
@@ -456,6 +474,7 @@ async fn run_agent(
     let pctx = prompts::PromptContext {
         layout: layout.as_ref(),
         memory: memory.as_deref(),
+        provider: Some(provider),
     };
     let layout = &pctx;
 
@@ -558,7 +577,7 @@ async fn run_agent(
             };
             let learnings = v.learnings.clone();
             let done = finish(&ctx, |t| apply_qa_answer(t, &sub_id, v)).await?;
-            remember(&ctx, done, &learnings).await;
+            remember(&ctx, done, &sub_id, &learnings).await;
             Ok(done)
         }
         AgentStep::Dev(sub_id) => {
@@ -628,23 +647,33 @@ async fn run_agent(
                 d.answers,
             )
             .await?;
-            remember(&ctx, done, &d.learnings).await;
+            remember(&ctx, done, &sub_id, &d.learnings).await;
             Ok(done)
         }
     }
 }
 
-/// Keep a finished step's learnings in the project memory (after its result is written, outside
-/// the task's lock). A memory that cannot be written is logged, never a failed step.
-async fn remember(ctx: &Ctx<'_>, finished: bool, learnings: &[String]) {
-    if !finished || !ctx.settings.use_project_memory {
+/// Hold a finished step's learnings on the task (written to the project memory when it is done).
+/// A memory that cannot be read only loses the duplicate check, never the step.
+async fn remember(ctx: &Ctx<'_>, finished: bool, from: &str, learnings: &[String]) {
+    if !finished
+        || !ctx.settings.use_project_memory
+        || learnings.iter().all(|l| l.trim().is_empty())
+    {
         return;
     }
-    let inner = ctx.inner;
-    if let Err(e) =
-        super::memory::append(&inner.project, &inner.memory_lock, learnings, ctx.id).await
+    let known = super::memory::read(&ctx.inner.project)
+        .await
+        .unwrap_or_default();
+    if let Err(e) = ctx
+        .inner
+        .update(ctx.id, |t| {
+            t.add_learnings(from, learnings, &known);
+            Ok(())
+        })
+        .await
     {
-        log::warn!("task {}: could not update the project memory: {e}", ctx.id);
+        log::warn!("task {}: could not keep its learnings: {e}", ctx.id);
     }
 }
 
@@ -672,20 +701,12 @@ async fn finish_dev(
     unverified: Vec<String>,
     answers: Vec<super::output::DevAnswerOut>,
 ) -> Result<bool> {
-    let label = if summary.trim().is_empty() {
-        sub.title.clone()
-    } else {
-        format!(
-            "{}: {}",
-            sub.title,
-            summary.lines().next().unwrap_or_default()
-        )
-    };
     // Only repositories whose HEAD moves get a checkpoint. All commits are made before the one
     // update that records them; a crash in between is undone on resume (`uncommit_to`).
     let mut checkpoints = std::collections::BTreeMap::new();
     for w in ctx.inner.task_worktrees(task)? {
-        let checkpoint = git::checkpoint_commit(&w.path, &task.id, &sub.id, &label).await?;
+        let checkpoint =
+            git::checkpoint_commit(&w.path, &task.id, &sub.id, &sub.title, summary).await?;
         // A commit the agent made itself moves HEAD too, and counts as the checkpoint.
         if checkpoint.created || task.last_dev_checkpoint(&w.repo) != Some(&checkpoint.commit) {
             checkpoints.insert(w.repo, checkpoint.commit);

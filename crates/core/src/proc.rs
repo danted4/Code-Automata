@@ -231,3 +231,99 @@ pub(crate) fn shell_command(line: &str) -> Command {
         cmd
     }
 }
+
+/// A run's own scratch folder, given to it as `TMPDIR`, `TEMP` and `TMP` and removed with
+/// everything in it when this is dropped (the run ended, or never started). It sits in the system
+/// temp folder under a short name (`ca-<8 characters>`): tools make Unix sockets there, whose path
+/// may be at most about 104 bytes on macOS, so a folder deep in the project would break them.
+///
+/// Its path is written to `marker` (beside the run's log) while it exists, so a crash's leftover
+/// is found and removed when the project is next opened ([`sweep_scratch`]).
+pub struct Scratch {
+    dir: std::path::PathBuf,
+    marker: Option<std::path::PathBuf>,
+}
+
+/// What a scratch folder's name starts with.
+const SCRATCH_PREFIX: &str = "ca-";
+
+/// The suffix of a scratch folder's marker file.
+pub const SCRATCH_MARKER_SUFFIX: &str = ".scratch";
+
+impl Scratch {
+    /// A new, empty folder only the user can enter.
+    pub fn create(marker: Option<&std::path::Path>) -> io::Result<Scratch> {
+        let base = std::env::temp_dir();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let mut tries = 0;
+        let dir = loop {
+            let dir = base.join(format!("{SCRATCH_PREFIX}{}", crate::util::random_base36(8)));
+            match builder.create(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 5 => tries += 1,
+                Err(e) => return Err(e),
+            }
+        };
+        let scratch = Scratch {
+            dir,
+            marker: marker.map(std::path::Path::to_path_buf),
+        };
+        if let Some(m) = &scratch.marker {
+            if let Some(parent) = m.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(m, scratch.dir.to_string_lossy().as_bytes())?;
+        }
+        Ok(scratch)
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// Point the temp-folder variables of `cmd` here.
+    pub fn apply(&self, cmd: &mut Command) {
+        for key in ["TMPDIR", "TEMP", "TMP"] {
+            cmd.env(key, &self.dir);
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.dir)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            // A file still open on Windows, say; the next open's sweep tries again.
+            log::warn!("could not remove {}: {e}", self.dir.display());
+            return;
+        }
+        if let Some(m) = &self.marker {
+            let _ = std::fs::remove_file(m);
+        }
+    }
+}
+
+/// Remove the scratch folder a crash left, named by `marker`, and the marker. Only a folder
+/// directly in the system temp folder with a scratch folder's name is ever removed, whatever the
+/// marker says.
+pub fn sweep_scratch(marker: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(marker) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(text.trim());
+    let ours = dir.parent() == Some(std::env::temp_dir().as_path())
+        && dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(SCRATCH_PREFIX) && n.len() == SCRATCH_PREFIX.len() + 8);
+    if ours {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    if !ours || !dir.exists() {
+        let _ = std::fs::remove_file(marker);
+    }
+}

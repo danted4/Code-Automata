@@ -43,7 +43,7 @@ export function ProjectMemory() {
     return <Loader2 className="h-4 w-4 animate-spin" />;
   }
 
-  // Saves the text over `base`. A refusal (the file changed meanwhile, an agent added to it)
+  // Saves the text over `base`. A refusal (the file changed meanwhile: a task was marked done)
   // keeps the text and shows what is in the file now, to reload it or save over it.
   const submit = async (base: string) => {
     setSaving(true);
@@ -105,8 +105,8 @@ export function ProjectMemory() {
         >
           <p className="flex items-start gap-2" style={{ color: 'var(--color-warning)' }}>
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            The memory file changed while you were editing (an agent added to it). Your text is kept
-            and has not been saved.
+            The memory file changed while you were editing (a task marked done added to it). Your
+            text is kept and has not been saved.
           </p>
           {added.length > 0 ? (
             <ul className="space-y-0.5 font-mono" data-testid="settings-memory-added">

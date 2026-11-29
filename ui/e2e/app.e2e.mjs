@@ -440,35 +440,52 @@ test('13. a usage limit shows on the card, and the task resumes on its own', asy
   await untilCard('Limited', 'in review', inReview, 30_000);
 });
 
-test('14. what an agent learns lands in the project memory, which can be edited', async () => {
+test('14. what an agent learns is kept on Done, and the project memory can be edited', async () => {
   const repo = makeRepo();
   const learn = {
     whenPrompt: '(dev-1)',
     steps: [
       { write: { path: 'file-1.txt', content: '1' } },
-      structured({ summary: 'wrote it', handoff: '', learnings: ['Tests need DATABASE_URL'] }),
+      structured({
+        summary: 'wrote it',
+        handoff: '',
+        learnings: ['Tests need DATABASE_URL', 'This machine runs Node 24'],
+      }),
     ],
   };
   server = await startServer(rules(1, [learn]));
   await openProject(repo.path);
   await createTask('Learns');
   await untilCard('Learns', 'in review', inReview);
+  const file = path.join(repo.path, '.code-automata', 'memory.md');
+  assert.ok(!existsSync(file), 'nothing is written before the task is done');
+  // Untick the machine-specific one in Human Review, then mark the task done.
+  cardAction('Learns', 'human_review');
+  await until('the learnings', () => exists('review-learning-1'));
+  click('review-learning-1');
+  await until(
+    'the untick to save',
+    () => js(`document.querySelector('[data-testid="review-learnings"]')?.innerText ?? ''`),
+    (t) => t.includes('1 of 2 kept')
+  );
+  click('review-mark-done');
+  await untilCard('Learns', 'done', (c) => c.phase === 'done');
   ab('open', `${BASE}/settings`);
   await until(
     'the memory',
     () => js(`document.querySelector('[data-testid="settings-memory-text"]')?.value ?? ''`),
     (v) => v.includes('Tests need DATABASE_URL')
   );
+  assert.ok(!readFileSync(file, 'utf8').includes('Node 24'));
   fill('settings-memory-text', '- by hand: Use pnpm');
   click('settings-memory-save');
-  const file = path.join(repo.path, '.code-automata', 'memory.md');
   await until(
     'memory.md',
     () => readFileSync(file, 'utf8'),
     (t) => t === '- by hand: Use pnpm'
   );
 
-  // An agent adds to the file while the user edits it: the save is refused and the text is kept.
+  // Another task adds to the file while the user edits it: the save is refused, the text kept.
   const agentLine = (text) => {
     const now = readFileSync(file, 'utf8');
     appendFileSync(file, `${now.endsWith('\n') ? '' : '\n'}- 2026-11-28 · task-x: ${text}\n`);

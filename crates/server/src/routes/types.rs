@@ -130,6 +130,14 @@ pub struct AcceptAllRequest {
     pub note: String,
 }
 
+/// Keep or drop each of a task's learnings not written yet, in their order.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LearningsRequest {
+    pub keep: Vec<bool>,
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
