@@ -11,7 +11,11 @@
   </p>
 </div>
 
-https://github.com/user-attachments/assets/60175a07-d98f-4772-a192-3408e79c696c
+<a href="#demo"><img src="./docs/images/discussion-teaser.gif" alt="The planning discussion: the planner asks one question at a time with its recommendation, the user answers, and the decisions build up beside the conversation" /></a>
+
+<p align="center"><strong>A coding harness for AI agents, built for work you would merge:</strong> they plan with you, build in their own worktrees, and review the change before you do.</p>
+
+<p align="center"><em>Planning, as a discussion (sped up). <a href="#demo">Watch the full demo</a>.</em></p>
 
 _"Ever since the first MVP was shipped, Code-Automata™ has started modifying its **own code**..."_ — It felt weird at first, but it is fun to watch it ship its own features one by one to production. That's the power of a clean workflow design!
 
@@ -25,6 +29,10 @@ _"Ever since the first MVP was shipped, Code-Automata™ has started modifying i
 | A development run as it happens: searches, edits, tests | Four tasks: one in discussion, three in development |
 | ![Human review](docs/images/screenshots/human-review.png) | ![MCP servers and project memory](docs/images/screenshots/settings-mcp-memory.png) |
 | Human review: what the agents learned, what was built, checks, QA | Settings: MCP servers for agents, and what agents learned |
+
+### Demo
+
+https://github.com/user-attachments/assets/60175a07-d98f-4772-a192-3408e79c696c
 
 ---
 
@@ -126,7 +134,7 @@ The app checks for a new version once at launch and asks before installing it. U
 
 ## What it is
 
-Code-Automata runs AI coding agents (Claude Code, Codex, Cursor, Amp, and Gemini as experimental) through a five-column Kanban workflow, with an agent of your choice for each phase. Each task gets its own git worktree and branch inside the project you open.
+Code-Automata is a coding harness: it runs AI coding agents (Claude Code, Codex, Cursor, Amp, and Gemini as experimental) through a five-column Kanban workflow, with an agent of your choice for each phase. Each task gets its own git worktree and branch inside the project you open.
 
 ```
 ┌──────────┐    ┌─────────────┐    ┌───────────┐    ┌──────────────┐    ┌──────┐
