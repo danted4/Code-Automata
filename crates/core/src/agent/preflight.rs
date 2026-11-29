@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::Binaries;
-use super::env::BinarySource;
+use super::env::{BinarySource, OtherNode};
 use crate::task::{AgentConfig, Provider};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -25,6 +25,9 @@ pub struct Preflight {
     /// The file the user chose for this provider, if any, even when it no longer works (then
     /// `binary` is None and `problem` says so): the UI offers to go back to finding it.
     pub chosen: Option<PathBuf>,
+    /// When the CLI was not found, a copy in the folder of a node version that is not the active
+    /// one: never run until the user chooses it ("Use it").
+    pub other_node: Option<OtherNode>,
     pub version: Option<String>,
     /// `None` when the login state could not be determined.
     pub logged_in: Option<bool>,
@@ -53,6 +56,7 @@ pub async fn check_agent(agent: &AgentConfig, bins: &Binaries) -> Preflight {
         binary: None,
         source: None,
         chosen: None,
+        other_node: None,
         version: None,
         logged_in: None,
         problem: None,
@@ -70,6 +74,9 @@ pub async fn check_agent(agent: &AgentConfig, bins: &Binaries) -> Preflight {
         Ok(found) => found,
         Err(e) => {
             report.problem = Some(e.to_string());
+            if report.chosen.is_none() {
+                report.other_node = bins.in_other_node(provider);
+            }
             return report;
         }
     };
@@ -160,16 +167,21 @@ pub async fn check_agent(agent: &AgentConfig, bins: &Binaries) -> Preflight {
         Some(false) => Some(format!("not logged in: {how_to_fix}")),
         // Often an old version without the status command (an npm copy left behind by a move
         // to the native install), so the file is named.
-        None => Some(format!(
-            "could not read the login state from {}{}: {how_to_fix}, or update it, or choose \
-             another file",
-            binary.display(),
-            report
-                .version
-                .as_deref()
-                .map(|v| format!(" ({v})"))
-                .unwrap_or_default()
-        )),
+        None => Some(match &report.version {
+            Some(v) => format!(
+                "could not read the login state from {} ({v}): {how_to_fix}, or update it, or \
+                 choose another file",
+                binary.display()
+            ),
+            // It does not even start: an npm wrapper whose native program is gone, often removed
+            // or blocked by a security tool that flagged it.
+            None => format!(
+                "could not read the login state from {}: it did not answer `--version` either, so \
+                 it may be damaged, or a security tool may have blocked or removed part of it; \
+                 reinstall it, or choose another file",
+                binary.display()
+            ),
+        }),
     };
     report
 }

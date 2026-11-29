@@ -42,6 +42,7 @@ impl From<CoreError> for ApiError {
             // A command that does not fit the task's current state.
             CoreError::Invalid(_) => (StatusCode::CONFLICT, "conflict"),
             CoreError::TaskExists(_) => (StatusCode::CONFLICT, "conflict"),
+            CoreError::Cli(_) => (StatusCode::CONFLICT, "cli_unavailable"),
             CoreError::Patch(_) | CoreError::InvalidTaskId(_) => {
                 (StatusCode::BAD_REQUEST, "bad_request")
             }

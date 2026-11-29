@@ -62,6 +62,11 @@ pub enum CoreError {
 
     #[error("invalid task: {0}")]
     Invalid(String),
+
+    /// An agent CLI that cannot be used (not found, or a chosen file that went away). Its text is
+    /// shown as it is, in Settings and as a run's error.
+    #[error("{0}")]
+    Cli(String),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

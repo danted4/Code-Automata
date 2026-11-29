@@ -20,14 +20,17 @@
 //!    old npm copy earlier on `PATH`. Only names the installer itself writes there, so an
 //!    unrelated program cannot be taken for an agent;
 //! 3. on the `PATH`;
-//! 4. in the folders of node versions other than the active one (nvm, fnm), newest first: an npm
-//!    install under another version is not on the login shell's `PATH`. Such a CLI, when it is a
-//!    node script, is run by its own version's node (`<version>/bin/node <script>`), so it gets
-//!    the node it was installed with while everything the agent runs keeps the user's active node
-//!    ([`Binaries::launch`]);
-//! 5. in folders of older installs (`legacy_locations`), after `PATH` so a current copy on `PATH`
+//! 4. in folders of older installs (`legacy_locations`), after `PATH` so a current copy on `PATH`
 //!    wins over one left behind: the older Claude Code local install was reached through a shell
 //!    alias, which no `PATH` search sees.
+//!
+//! A CLI found only in the folder of a node version other than the active one (nvm, fnm; newest
+//! first, [`Binaries::in_other_node`]) is not used, nor run to check it: it is often an install
+//! left behind when the user moved to another version, and a security tool may flag it. Preflight
+//! names it, and the user can choose it (the UI's "Use it"). A chosen CLI there that is a node
+//! script is run by its own version's node (`<version>/bin/node <script>`), so it gets the node it
+//! was installed with while everything the agent runs keeps the user's active node
+//! ([`Binaries::launch`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -123,8 +126,16 @@ pub enum BinarySource {
     InstallFolder,
     /// The `PATH`.
     Path,
-    /// The folder of a node version that is not the active one (nvm, fnm).
-    NodeVersion,
+}
+
+/// A CLI found only in the folder of a node version that is not the active one.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherNode {
+    pub path: PathBuf,
+    /// That node version as its folder names it ("v22.19.0").
+    pub version: String,
 }
 
 /// The CLI file the user chose for each provider, shared by every clone of the `Binaries` that
@@ -316,8 +327,11 @@ impl Binaries {
                 path.display()
             )));
         }
-        let mut cmd = crate::proc::command(path);
-        cmd.arg("--version")
+        // As runs will start it: a node script in another node version's folder on that node.
+        let (program, launch_args) = self.launch(path);
+        let mut cmd = crate::proc::command(&program);
+        cmd.args(&launch_args)
+            .arg("--version")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         if let Some(search) = &self.search_path {
@@ -423,7 +437,7 @@ impl Binaries {
             return Ok(path.clone());
         }
         self.search(name).ok_or_else(|| {
-            CoreError::Invalid(format!("`{name}` was not found on PATH; install it first"))
+            CoreError::Cli(format!("`{name}` was not found on PATH; install it first"))
         })
     }
 
@@ -476,7 +490,7 @@ impl Binaries {
             return if is_executable(path) {
                 Ok((path.clone(), BinarySource::Configured))
             } else {
-                Err(CoreError::Invalid(format!(
+                Err(CoreError::Cli(format!(
                     "the configured {name} binary {} is not an executable file",
                     path.display()
                 )))
@@ -489,7 +503,7 @@ impl Binaries {
             return if is_executable(&path) {
                 Ok((path, BinarySource::Chosen))
             } else {
-                Err(CoreError::Invalid(format!(
+                Err(CoreError::Cli(format!(
                     "the {name} file you chose, {}, is not an executable file any more; choose \
                      it again",
                     path.display()
@@ -506,16 +520,6 @@ impl Binaries {
         if let Some(path) = self.search(name) {
             return Ok((path, BinarySource::Path));
         }
-        if let Some(home) = &self.home {
-            let names = executable_names(name, std::env::var_os("PATHEXT").as_deref());
-            if let Some(path) = node_version_dirs(home, &self.node_roots)
-                .iter()
-                .flat_map(|dir| names.iter().map(|n| dir.join(n)).collect::<Vec<_>>())
-                .find(|candidate| is_executable(candidate))
-            {
-                return Ok((path, BinarySource::NodeVersion));
-            }
-        }
         self.home
             .as_deref()
             .and_then(|home| {
@@ -525,11 +529,45 @@ impl Binaries {
             })
             .map(|path| (path, BinarySource::InstallFolder))
             .ok_or_else(|| {
-                CoreError::Invalid(format!(
-                    "`{name}` was not found in its install folder or on PATH; install it, or \
-                     choose its file"
-                ))
+                CoreError::Cli(match self.in_other_node(provider) {
+                    Some(other) => format!(
+                        "`{name}` was found in Node {}, not your current one ({}); use that \
+                         copy, or install it for your current Node",
+                        other.version,
+                        other.path.display()
+                    ),
+                    None => format!(
+                        "`{name}` was not found in its install folder or on PATH; install it, or \
+                         choose its file"
+                    ),
+                })
             })
+    }
+
+    /// The provider's CLI in the folder of a node version other than the active one (the newest
+    /// such version holding it), which [`Binaries::find`] does not use unless the user chooses it.
+    /// `None` without a home folder (tests, `from_env`).
+    pub fn in_other_node(&self, provider: Provider) -> Option<OtherNode> {
+        let home = self.home.as_deref()?;
+        if provider == Provider::Mock {
+            return None;
+        }
+        let names = executable_names(
+            binary_name(provider),
+            std::env::var_os("PATHEXT").as_deref(),
+        );
+        let path = node_version_dirs(home, &self.node_roots)
+            .iter()
+            .flat_map(|dir| names.iter().map(|n| dir.join(n)).collect::<Vec<_>>())
+            .find(|candidate| is_executable(candidate))?;
+        let version = path
+            .ancestors()
+            .skip(1)
+            .filter_map(|dir| dir.file_name()?.to_str())
+            .find(|name| parse_version(name).is_some())
+            .map(|name| format!("v{}", name.strip_prefix('v').unwrap_or(name)))
+            .unwrap_or_else(|| "another version".into());
+        Some(OtherNode { path, version })
     }
 
     /// The first executable called `name` on the search path.

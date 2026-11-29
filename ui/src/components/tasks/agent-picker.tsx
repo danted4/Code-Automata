@@ -256,6 +256,7 @@ export function AgentPicker({ state, value, onChange, lockedReason }: AgentPicke
             provider={selected.provider}
             label={selected.label}
             chosen={selected.preflight?.chosen ?? null}
+            otherNode={selected.preflight?.otherNode ?? null}
             onChosen={replace}
           />
         </div>

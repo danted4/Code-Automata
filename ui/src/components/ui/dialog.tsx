@@ -2,7 +2,7 @@ import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 
-import { cn } from '@/lib/utils';
+import { SCROLL_CLEAR, cn } from '@/lib/utils';
 
 const Dialog = DialogPrimitive.Root;
 
@@ -78,9 +78,13 @@ const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivEleme
 );
 DialogHeader.displayName = 'DialogHeader';
 
-/** Scrollable body - use for modal content that may overflow */
+/** Scrollable body - use for modal content that may overflow; its scrollbar clears the content. */
 const DialogBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn('min-h-0 flex-1 overflow-y-auto', className)} {...props} />
+  <div
+    className={cn('min-h-0 flex-1 overflow-y-auto', SCROLL_CLEAR, className)}
+    data-testid="dialog-body"
+    {...props}
+  />
 );
 DialogBody.displayName = 'DialogBody';
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Preflight } from '@/lib/api/types/Preflight';
-import { canChooseCli, cliPathError, offerCliChoice, sourceText } from './cli-path';
+import { canChooseCli, cliPathError, offerCliChoice, otherNodeText, sourceText } from './cli-path';
 
 function preflight(over: Partial<Preflight> = {}): Preflight {
   return {
@@ -8,6 +8,7 @@ function preflight(over: Partial<Preflight> = {}): Preflight {
     binary: '/usr/local/bin/claude',
     source: 'path',
     chosen: null,
+    otherNode: null,
     version: '2.1.0',
     loggedIn: true,
     problem: null,
@@ -52,5 +53,13 @@ describe('cli-path', () => {
     expect(sourceText('path')).toBe('from PATH');
     expect(sourceText('configured')).toBeNull();
     expect(sourceText(null)).toBeNull();
+  });
+
+  it('offers a copy under another node version without having run it', () => {
+    const other = { path: '/u/.nvm/versions/node/v22.19.0/bin/codex', version: 'v22.19.0' };
+    expect(otherNodeText(other)).toBe('Found in Node v22.19.0, not your current one');
+    expect(
+      offerCliChoice(preflight({ binary: null, source: null, otherNode: other, problem: 'x' }))
+    ).toBe(true);
   });
 });

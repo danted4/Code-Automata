@@ -88,6 +88,7 @@ export function AgentClis() {
               provider={info.provider}
               label={info.label}
               chosen={p.chosen}
+              otherNode={p.otherNode}
               onChosen={replace}
             />
           </div>

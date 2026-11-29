@@ -16,6 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { SCROLL_CLEAR } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
@@ -189,7 +190,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
             {/* A column whose first child takes the free space: short logs sit at the bottom. */}
             <div
               ref={log}
-              className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-1"
+              className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-3 [scrollbar-gutter:stable]"
               data-testid="discussion-log"
               onScroll={(e) => {
                 const el = e.currentTarget;
@@ -312,7 +313,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
           </section>
 
           <aside
-            className="hidden w-72 shrink-0 space-y-4 overflow-y-auto border-l pl-4 sm:block"
+            className={`hidden w-72 shrink-0 space-y-4 overflow-y-auto border-l pl-4 sm:block ${SCROLL_CLEAR}`}
             style={{ borderColor: 'var(--color-border)' }}
             data-testid="discussion-tree"
           >

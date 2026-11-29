@@ -5,6 +5,7 @@
  */
 
 import type { BinarySource } from '@/lib/api/types/BinarySource';
+import type { OtherNode } from '@/lib/api/types/OtherNode';
 import type { Preflight } from '@/lib/api/types/Preflight';
 import type { Provider } from '@/lib/api/types/Provider';
 
@@ -21,6 +22,11 @@ export function canChooseCli(provider: Provider): boolean {
 export function offerCliChoice(p: Preflight | null): boolean {
   if (!p || !canChooseCli(p.provider)) return false;
   return p.binary === null || p.loggedIn === null;
+}
+
+/** The offer for a CLI found only under another node version, which is never run until chosen. */
+export function otherNodeText(other: OtherNode): string {
+  return `Found in Node ${other.version}, not your current one`;
 }
 
 /** Why a typed path cannot be sent yet, or null. */
@@ -41,8 +47,6 @@ export function sourceText(source: BinarySource | null): string | null {
       return 'install folder';
     case 'path':
       return 'from PATH';
-    case 'nodeVersion':
-      return 'from another node version';
     case 'configured':
     case null:
       return null;

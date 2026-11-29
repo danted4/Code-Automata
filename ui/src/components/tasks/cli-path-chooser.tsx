@@ -2,8 +2,9 @@
  * Choose an agent's CLI file by hand: a path field, a file picker in the desktop app, and "Use this
  * file". The server checks the file and answers with the agent checked again, which is handed to
  * `onChosen`. With a saved choice (`chosen`), "Find it automatically" goes back to finding the
- * file, which is the way out when a chosen file stops working. Used where an agent is reported
- * missing and in Settings.
+ * file, which is the way out when a chosen file stops working. A copy found only under another
+ * node version (`otherNode`) is offered with "Use it", which chooses it like any other file: until
+ * then nothing runs it. Used where an agent is reported missing and in Settings.
  */
 
 import { useState } from 'react';
@@ -11,9 +12,10 @@ import { FolderOpen, Loader2, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, errorMessage } from '@/lib/api';
+import type { OtherNode } from '@/lib/api/types/OtherNode';
 import type { Provider } from '@/lib/api/types/Provider';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
-import { cliPathError } from '@/lib/cli-path';
+import { cliPathError, otherNodeText } from '@/lib/cli-path';
 import { native } from '@/lib/native';
 
 type Props = {
@@ -21,10 +23,12 @@ type Props = {
   label: string;
   /** The file chosen for this agent, if any, even when it no longer works. */
   chosen: string | null;
+  /** A copy found only under another node version, offered with "Use it". */
+  otherNode?: OtherNode | null;
   onChosen: (info: ProviderInfo) => void;
 };
 
-export function CliPathChooser({ provider, label, chosen, onChosen }: Props) {
+export function CliPathChooser({ provider, label, chosen, otherNode, onChosen }: Props) {
   const [path, setPath] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -75,6 +79,31 @@ export function CliPathChooser({ provider, label, chosen, onChosen }: Props) {
 
   return (
     <div className="space-y-1.5" data-testid={`cli-chooser-${provider}`}>
+      {otherNode && (
+        <div
+          className="flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs"
+          style={{ borderColor: 'var(--color-border)' }}
+          data-testid={`cli-other-node-${provider}`}
+        >
+          <span className="min-w-0 truncate" title={otherNode.path}>
+            {otherNodeText(otherNode)}:{' '}
+            <span className="font-mono" style={{ color: 'var(--color-text-muted)' }}>
+              {otherNode.path}
+            </span>
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            disabled={saving}
+            onClick={() => void save(otherNode.path)}
+            data-testid={`cli-other-node-use-${provider}`}
+          >
+            Use it
+          </Button>
+        </div>
+      )}
       <div className="flex gap-2">
         <Input
           value={path}
