@@ -4,13 +4,29 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.3.1
+
+The planning discussion opens in a dialog, like the plan review. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Changed
+
+- **The discussion is a dialog, not a page.** "Continue discussion" (or a click on the card) opens it over the board, like "Review plan". The question, its quick replies, the reply box and Send stay at the bottom. The conversation starts just above them and grows upwards, so each new message lands just above the reply box. Once it fills the dialog, only the conversation scrolls. The decisions stay on the right. "Skip to plan" closes the dialog, and "Review the plan" at the end of the discussion opens the plan review.
+
+### Fixed
+
+- **A switch that is on keeps the same gap on the right as it has on the left when off.** The knob used to touch the right edge.
+- **A decision's id no longer wraps** onto two lines in the decision list.
+- **The demo script answers the engine's own review step**, so a recording runs to the end.
+
+---
+
 ## 3.3.0
 
 Planning as a discussion, review rounds that stop for you, and diagrams in plans. If you have an earlier 3.x installed, it offers this update when it starts.
 
 ### New
 
-- **Planning is a discussion.** With "Require plan approval", the planner no longer asks a batch of questions. It asks one at a time on the task's discussion page, each with its recommendation and why, after reading the code. You answer in your own words: the options only fill in the reply box, so you can add to them or ask something back. A side question gets a full answer, then the planner checks whether you are done with it. When an answer conflicts with an earlier decision, the planner reopens that decision. The decisions build up as a tree beside the conversation, and a decided one can be revisited. "Skip to plan" writes the plan from what is decided so far. The card says "Your turn" while it waits for you.
+- **Planning is a discussion.** With "Require plan approval", the planner no longer asks a batch of questions. It asks one at a time in the task's discussion, each with its recommendation and why, after reading the code. You answer in your own words: the options only fill in the reply box, so you can add to them or ask something back. A side question gets a full answer, then the planner checks whether you are done with it. When an answer conflicts with an earlier decision, the planner reopens that decision. The decisions build up as a tree beside the conversation, and a decided one can be revisited. "Skip to plan" writes the plan from what is decided so far. The card says "Your turn" while it waits for you.
 - **Before writing the plan, the planner checks for decisions the discussion missed**, and if the plan needs them, takes them back to the discussion (once).
 - **Plans can have diagrams.** Mermaid diagrams in a plan or a discussion turn are drawn in the app, in the theme's colours. A diagram that does not draw is fixed by the planner on its own (once per diagram) while you read the rest of the plan.
 - **The engine reviews every task's whole change itself**, after the planner's QA checks: a cold read of the diff against the task description, which does not depend on what the plan thought to check.
@@ -18,7 +34,7 @@ Planning as a discussion, review rounds that stop for you, and diagrams in plans
 - **Review stops for you instead of looping.** After 5 rework rounds (the setting's new default), or as soon as a round fixes none of the findings it was sent, the task waits in AI Review with "Needs you". You choose: one more round (accepting some findings as they are, with a note), replan, delete, or accept everything as it is. Accepted findings go into the pull request description.
 - **What agents learn waits for you.** Learnings are kept with the task until it is done: Human Review lists them, ticked, and you untick anything wrong or only about your machine. Marking the task done writes the ticked ones to the project memory. At most three per run, and five per task (the newest are kept).
 - **Notifications.** When a task starts waiting for you (a question, a plan, a decision, a review), the app says so, and the desktop app notifies you when its window is not in front.
-- **What a task has cost so far** is shown on the discussion page (planning) and in the review decision (development and review), where the CLI reports it (Claude Code).
+- **What a task has cost so far** is shown in the discussion (planning) and in the review decision (development and review), where the CLI reports it (Claude Code).
 
 ### Changed
 
