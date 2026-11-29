@@ -115,9 +115,14 @@ pub(crate) async fn spawn(
     let marker = req
         .log_path
         .with_extension(crate::proc::SCRATCH_MARKER_SUFFIX.trim_start_matches('.'));
-    let scratch = crate::proc::Scratch::create(Some(&marker)).map_err(|e| {
-        CoreError::Invalid(format!("could not create the run's scratch folder: {e}"))
-    })?;
+    // Without one the run goes on (its scratch files then go where the agent puts them).
+    let scratch = match crate::proc::Scratch::create(Some(&marker)) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn!("no scratch folder for this run: {e}");
+            None
+        }
+    };
     let (program, launch_args) = bins.launch(&spec.program);
     let mut cmd = crate::proc::command(&program);
     cmd.args(&launch_args)
@@ -129,7 +134,9 @@ pub(crate) async fn spawn(
     if let Some(path) = bins.path_var() {
         cmd.env("PATH", path);
     }
-    scratch.apply(&mut cmd);
+    if let Some(s) = &scratch {
+        s.apply(&mut cmd);
+    }
     for key in &spec.env_remove {
         cmd.env_remove(key);
     }
@@ -257,8 +264,8 @@ struct Supervisor {
     reaped: bool,
     /// The run's own files, deleted when it ends (on drop).
     _files: RunFiles,
-    /// The run's temp folder, removed when it ends (on drop).
-    _scratch: crate::proc::Scratch,
+    /// The run's scratch folder, removed when it ends (on drop).
+    _scratch: Option<crate::proc::Scratch>,
 }
 
 /// One line-oriented pipe. Lines are read as bytes and decoded lossily, so a stray non-UTF-8

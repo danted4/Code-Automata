@@ -83,9 +83,9 @@ export const api = {
     /** At a review decision: accept these findings as they are, send the rest back for a round. */
     decideRound: (id: string, accept: { id: string; note: string }[], note: string) =>
       request<Task>('POST', task(id, '/decision/round'), { body: { accept, note } }),
-    /** Keep or drop each learning not written yet, in their order. */
-    chooseLearnings: (id: string, keep: boolean[]) =>
-      request<Task>('POST', task(id, '/learnings'), { body: { keep } }),
+    /** Keep or drop learnings not written yet, each named by its text. */
+    chooseLearnings: (id: string, choices: { text: string; keep: boolean }[]) =>
+      request<Task>('POST', task(id, '/learnings'), { body: { choices } }),
     /** At a review decision: accept every open finding and go on to Human Review. */
     acceptFindings: (id: string, note: string) =>
       request<Task>('POST', task(id, '/decision/accept'), { body: { note } }),

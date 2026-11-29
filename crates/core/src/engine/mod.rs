@@ -1354,19 +1354,22 @@ impl Engine {
         }
     }
 
-    /// Keep or drop each of the task's learnings (`keep`, in their order) before it is done.
-    pub async fn choose_learnings(&self, id: &str, keep: &[bool]) -> Result<Task> {
+    /// Keep or drop the task's learnings before it is done, each named by its text (a learning
+    /// the agent added since the page loaded is not changed by mistake).
+    pub async fn choose_learnings(&self, id: &str, choices: &[(String, bool)]) -> Result<Task> {
         self.inner
             .update(id, |t| {
-                let open: Vec<&mut crate::task::PendingLearning> =
-                    t.learnings.iter_mut().filter(|l| !l.written).collect();
-                if open.len() != keep.len() {
-                    return Err(CoreError::Invalid(
-                        "the task's learnings changed; reload and choose again".into(),
-                    ));
-                }
-                for (l, k) in open.into_iter().zip(keep) {
-                    l.keep = *k;
+                for (text, keep) in choices {
+                    let l = t
+                        .learnings
+                        .iter_mut()
+                        .find(|l| !l.written && &l.text == text)
+                        .ok_or_else(|| {
+                            CoreError::Invalid(
+                                "the task's learnings changed; reload and choose again".into(),
+                            )
+                        })?;
+                    l.keep = *keep;
                 }
                 Ok(())
             })

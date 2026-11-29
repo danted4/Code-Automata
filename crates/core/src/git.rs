@@ -1380,29 +1380,50 @@ pub fn checkpoint_message(task_id: &str, subtask_id: &str, title: &str, body: &s
     format!("{subject}\n\n{body}Code-Automata-Task: {task_id}\nCode-Automata-Subtask: {subtask_id}")
 }
 
-/// Wrap each paragraph of `text` at `width` characters, at spaces; a longer word stays whole.
+/// Wrap the prose lines of `text` at `width` characters, at spaces (a longer word stays whole).
+/// Each line is wrapped on its own, so paragraphs, list items and code keep their shape; a list
+/// item's continuation is indented under it, and indented or fenced lines are left as they are.
 fn wrap(text: &str, width: usize) -> String {
-    text.split("\n\n")
-        .map(|para| {
-            let mut lines: Vec<String> = Vec::new();
-            let mut line = String::new();
-            for word in para.split_whitespace() {
-                if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
-                    lines.push(std::mem::take(&mut line));
-                }
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(word);
+    let mut out: Vec<String> = Vec::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            fenced = !fenced;
+            out.push(line.to_string());
+            continue;
+        }
+        if fenced || line.starts_with("    ") || line.starts_with('\t') || trimmed.is_empty() {
+            out.push(line.trim_end().to_string());
+            continue;
+        }
+        let lead = line.len() - trimmed.len();
+        let marker = ["- ", "* ", "+ "]
+            .iter()
+            .find(|m| trimmed.starts_with(**m))
+            .map(|m| m.len())
+            .or_else(|| {
+                let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
+                (digits > 0 && trimmed[digits..].starts_with(". ")).then_some(digits + 2)
+            })
+            .unwrap_or(0);
+        let indent = " ".repeat(lead + marker);
+        let mut current = line[..lead + marker].to_string();
+        let mut empty = true;
+        for word in trimmed[marker..].split_whitespace() {
+            if !empty && current.chars().count() + 1 + word.chars().count() > width {
+                out.push(std::mem::replace(&mut current, indent.clone()));
+                empty = true;
             }
-            if !line.is_empty() {
-                lines.push(line);
+            if !empty {
+                current.push(' ');
             }
-            lines.join("\n")
-        })
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+            current.push_str(word);
+            empty = false;
+        }
+        out.push(current);
+    }
+    out.join("\n")
 }
 
 /// What changed since the last checkpoint, for the prompt of a resumed subtask. The tracked diff is

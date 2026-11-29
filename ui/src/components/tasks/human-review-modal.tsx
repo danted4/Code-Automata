@@ -625,8 +625,8 @@ function LearningsSection({ task }: { task: NonNullable<ReturnType<typeof useTas
   if (open.length === 0) return null;
   const toggle = async (i: number) => {
     setSaving(true);
-    const keep = open.map((l, j) => (j === i ? !l.keep : l.keep));
-    await act(() => api.tasks.chooseLearnings(task.id, keep));
+    const l = open[i];
+    await act(() => api.tasks.chooseLearnings(task.id, [{ text: l.text, keep: !l.keep }]));
     setSaving(false);
   };
   return (

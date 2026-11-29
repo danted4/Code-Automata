@@ -463,6 +463,9 @@ pub struct Checks {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
+    /// A check ran past its time limit: no failure for dev to fix, so the user decides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
     #[cfg_attr(feature = "ts", ts(as = "f64"))]
     pub at: i64,
     /// The commit the checks ran against. They are current while it is the last dev checkpoint.
@@ -508,6 +511,8 @@ pub enum DecisionReason {
     Stuck,
     /// The round the user allowed has finished.
     Granted,
+    /// A check ran past its time limit (`timeouts.checkMinutes`).
+    ChecksTimedOut,
 }
 
 impl Review {
@@ -927,6 +932,16 @@ impl Task {
         } else {
             self.changed_repos()
         }
+    }
+
+    /// Did a check of a repository that counts run past its time limit?
+    pub fn checks_timed_out(&self) -> bool {
+        self.repos_to_check().iter().any(|r| {
+            self.review
+                .checks
+                .get(*r)
+                .is_some_and(|c| !c.passed && c.timed_out)
+        })
     }
 
     /// Did the checks of a repository that counts fail?

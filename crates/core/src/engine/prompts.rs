@@ -109,8 +109,10 @@ fn dev_rules(ctx: &PromptContext<'_>) -> String {
         "\n# How to work\n\n\
          - Change files with {}, never with shell heredocs, `sed` or scripts that rewrite files: \
          a text replacement that does not match changes nothing and says nothing.\n\
-         - Keep scratch files in the temp folder (`$TMPDIR`), which is this run's own and is \
-         removed after it; never write outside the worktree otherwise.\n\
+         - Keep your own scratch files (copies, notes, throwaway scripts) in the folder named by \
+         `CODE_AUTOMATA_SCRATCH` (`$CODE_AUTOMATA_SCRATCH`, or `%CODE_AUTOMATA_SCRATCH%` on \
+         Windows), never elsewhere outside the worktree. It is removed when this run ends, so \
+         nothing there survives a pause or a follow-up turn.\n\
          - Read the whole function you change, not only the lines you touch, and question the \
          code beside your change too.\n\
          - For each new call that can fail, decide what the user sees when it does, and test that \
@@ -927,7 +929,7 @@ mod tests {
         };
         let claude = dev(&t, &t.subtasks[1], None, &ctx(Provider::Claude));
         assert!(claude.contains("Change files with the Edit and Write tools"));
-        assert!(claude.contains("$TMPDIR"));
+        assert!(claude.contains("$CODE_AUTOMATA_SCRATCH"));
         assert!(claude.contains("fails on the old code"));
         assert!(claude.contains("`unverified`"));
         assert!(dev(&t, &t.subtasks[1], None, &ctx(Provider::Codex)).contains("apply_patch"));

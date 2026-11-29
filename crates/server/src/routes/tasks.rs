@@ -210,7 +210,8 @@ pub async fn choose_learnings(
     Path(id): Path<String>,
     Body(req): Body<LearningsRequest>,
 ) -> ApiResult<Task> {
-    Ok(Json(engine.choose_learnings(&id, &req.keep).await?))
+    let choices: Vec<(String, bool)> = req.choices.into_iter().map(|c| (c.text, c.keep)).collect();
+    Ok(Json(engine.choose_learnings(&id, &choices).await?))
 }
 
 pub async fn skip_subtask(

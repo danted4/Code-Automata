@@ -2220,7 +2220,13 @@ async fn opening_a_project_sweeps_run_files_a_crash_left() {
     }
     std::fs::write(runs.join("r-1-run.events.ndjson"), "{}\n").unwrap();
     // A crashed run's scratch folder, and a marker naming a folder that is not one.
-    let scratch = std::env::temp_dir().join("ca-sweeptst");
+    // A crashed run's folder (the name a scratch folder has: ca- and 8 characters).
+    let scratch = tempfile::Builder::new()
+        .prefix("ca-")
+        .rand_bytes(8)
+        .tempdir_in(std::env::temp_dir())
+        .unwrap()
+        .keep();
     std::fs::create_dir_all(scratch.join("sub")).unwrap();
     std::fs::write(scratch.join("sub/f"), "x").unwrap();
     std::fs::write(
@@ -2251,11 +2257,12 @@ async fn opening_a_project_sweeps_run_files_a_crash_left() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn each_run_gets_its_own_temp_folder_which_goes_with_it() {
+async fn each_agent_run_gets_its_own_scratch_folder_which_goes_with_it() {
     let env = Env::new().await;
-    let seen = env.path("tmpdirs.txt");
+    let seen = env.path("scratch.txt");
     let record = json!({ "whenPrompt": "(dev-1)", "steps": [
-        { "spawnChild": { "command": format!("echo \"$TMPDIR $TEMP $TMP\" >> '{}'", seen.display()) } },
+        { "spawnChild": { "command": format!(
+            "echo \"$CODE_AUTOMATA_SCRATCH ${{TMPDIR:-unset}}\" >> '{}'", seen.display()) } },
         { "sleepMs": 200 },
         { "write": { "path": "dev-1.txt", "content": "1" } },
         dev_answer("dev-1")
@@ -2268,10 +2275,9 @@ async fn each_run_gets_its_own_temp_folder_which_goes_with_it() {
     let t = run_to_end(&engine, &task.id).await;
     assert_eq!(t.phase, Phase::HumanReview, "{t:?}");
     let line = std::fs::read_to_string(&seen).unwrap();
-    let dirs: Vec<&str> = line.split_whitespace().collect();
-    assert_eq!(dirs.len(), 3, "{line}");
-    assert!(dirs.iter().all(|d| *d == dirs[0]), "{line}");
-    let dir = std::path::Path::new(dirs[0]);
+    let words: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(words.len(), 2, "{line}");
+    let dir = std::path::Path::new(words[0]);
     assert!(
         dir.file_name()
             .unwrap()
@@ -2279,19 +2285,31 @@ async fn each_run_gets_its_own_temp_folder_which_goes_with_it() {
             .starts_with("ca-"),
         "{line}"
     );
-    assert!(
-        dir.as_os_str().len() < 80,
-        "short enough for Unix sockets: {line}"
+    // The temp folder tools use is left alone: a daemon the run starts may outlive it.
+    assert_ne!(
+        words[1], words[0],
+        "TMPDIR is not the scratch folder: {line}"
     );
+    // Removed after the run (off the async runtime, so give it a moment).
+    for _ in 0..100 {
+        if !dir.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(!dir.exists(), "removed after the run");
     let runs = env.project.tasks_dir().join(&task.id).join("runs");
-    assert!(
-        std::fs::read_dir(&runs)
+    for _ in 0..100 {
+        let left = std::fs::read_dir(&runs)
             .unwrap()
             .flatten()
-            .all(|e| !e.file_name().to_string_lossy().ends_with(".scratch")),
-        "no marker left"
-    );
+            .any(|e| e.file_name().to_string_lossy().ends_with(".scratch"));
+        if !left {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("a marker was left");
 }
 
 // Project memory -----------------------------------------------------------------------------------
@@ -2324,11 +2342,20 @@ async fn learnings_go_into_the_project_memory_and_later_prompts() {
     assert_eq!(engine.memory().await.unwrap().text, "");
     // The user drops the machine-specific one and the trivia, then marks it done.
     assert!(
-        engine.choose_learnings(&first.id, &[true]).await.is_err(),
-        "one choice per learning"
+        engine
+            .choose_learnings(&first.id, &[("Not one of them".into(), false)])
+            .await
+            .is_err(),
+        "a choice names a learning the task holds"
     );
     engine
-        .choose_learnings(&first.id, &[true, false, false])
+        .choose_learnings(
+            &first.id,
+            &[
+                ("The dev box runs Node 24".into(), false),
+                ("a".into(), false),
+            ],
+        )
         .await
         .unwrap();
     let t = engine.move_task(&first.id, Phase::Done).await.unwrap();

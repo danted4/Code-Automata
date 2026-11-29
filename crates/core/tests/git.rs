@@ -722,6 +722,19 @@ fn a_checkpoint_has_a_short_subject_and_the_summary_wrapped_below() {
         bare,
         "code-automata: Fix\n\nCode-Automata-Task: task-1\nCode-Automata-Subtask: dev-1"
     );
+    // Lists and code keep their shape.
+    let listed = checkpoint_message(
+        "task-1",
+        "dev-1",
+        "Fix",
+        "Changes:\n- a\n- b, which is a long item that has to wrap onto a second line because it goes on and on\n\n    let x = 1;",
+    );
+    assert!(listed.contains("Changes:\n- a\n- b, which"), "{listed}");
+    assert!(
+        listed.contains("\n  on and on") || listed.contains("\n  goes"),
+        "{listed}"
+    );
+    assert!(listed.contains("\n    let x = 1;"), "{listed}");
     // Never mistaken for parked work, which a resume undoes.
     let parked = checkpoint_message("task-1", "dev-1", "parked partial work", "");
     assert_ne!(parked.lines().next(), Some(ca_core::git::PARKED_SUBJECT));

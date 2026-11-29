@@ -109,6 +109,11 @@ pub fn next_step(task: &Task, settings: &Settings) -> Step {
                 return Step::RunChecks;
             }
             let stop = stop_reason(task, settings);
+            // A check that ran out of time is not a failure dev can fix: the user decides (more
+            // time in the settings, then try again; or accept).
+            if task.checks_timed_out() {
+                return Step::Decide(DecisionReason::ChecksTimedOut);
+            }
             if task.checks_failed() {
                 return match stop {
                     None => Step::Rework(ReworkCause::Checks),
@@ -476,6 +481,20 @@ pub fn apply_decision_round(
     for (id, why) in accept {
         accept_finding(task, id, why)?;
     }
+    // Checks that ran out of time run again (with the time limit as it is now), with no rework.
+    if task.checks_timed_out() {
+        let timed_out: Vec<String> = task
+            .repos_to_check()
+            .into_iter()
+            .filter(|r| task.review.checks.get(*r).is_some_and(|c| c.timed_out))
+            .map(String::from)
+            .collect();
+        for r in timed_out {
+            task.review.checks.remove(&r);
+        }
+        task.review.decision = None;
+        return Ok(None);
+    }
     let checks_failed = task.checks_failed();
     if !checks_failed && task.open_fixes().next().is_none() {
         apply_finish_review(task)?;
@@ -672,6 +691,7 @@ mod tests {
                 "✗ build".into()
             },
             details: (!passed).then(|| "error at x".into()),
+            timed_out: false,
             at: 0,
             commit: commit.into(),
         };
@@ -1328,5 +1348,23 @@ mod tests {
         u.add(Some(0.25), false);
         assert_eq!((u.runs, u.runs_without_cost), (3, 1));
         assert!((u.cost_usd - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_check_out_of_time_goes_to_the_user_and_runs_again_without_rework() {
+        let s = settings();
+        let mut t = in_review(&["qa-1"]);
+        let mut slow = checks(false, "c1");
+        slow.get_mut(ROOT_REPO).unwrap().timed_out = true;
+        t.review.checks = slow;
+        assert_eq!(
+            next_step(&t, &s),
+            Step::Decide(DecisionReason::ChecksTimedOut)
+        );
+        apply_decide(&mut t, DecisionReason::ChecksTimedOut).unwrap();
+        assert_eq!(apply_decision_round(&mut t, &[], "", &s).unwrap(), None);
+        assert_eq!(t.phase, Phase::AiReview, "no rework round");
+        assert_eq!(next_step(&t, &s), Step::RunChecks, "the checks run again");
+        t.validate().unwrap();
     }
 }

@@ -145,6 +145,7 @@ describe('decisionView', () => {
     expect(v.open.map((f) => f.id)).toEqual(['F-1', 'F-2']);
     expect(v.recommendation).toMatch(/Replan/);
     expect(v.checksFailed).toBe(false);
+    expect(v.timedOut).toBe(false);
     expect(v.cost).toEqual({ dev: '$3.00', qa: '$2.00' });
   });
 

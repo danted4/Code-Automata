@@ -291,18 +291,6 @@ async fn run_checks(
         })
         .await?;
     let mut results = std::collections::BTreeMap::new();
-    // One temp folder for this run of the checks, removed when they end.
-    let marker = inner.store.task_dir(id)?.join("runs").join(format!(
-        "{run_id}-checks{}",
-        crate::proc::SCRATCH_MARKER_SUFFIX
-    ));
-    let scratch = match crate::proc::Scratch::create(Some(&marker)) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            log::warn!("task {id}: no scratch folder for the checks: {e}");
-            None
-        }
-    };
     for (repo, wt, expected, commands) in plan {
         // A halt drops the running check, whose guard kills its process group.
         let runs = tokio::select! {
@@ -311,7 +299,6 @@ async fn run_checks(
                 &commands.commands,
                 inner.bins.path_var(),
                 settings.timeouts.check(),
-                scratch.as_ref(),
             ) => runs,
             () = control.halted() => {
                 git::discard_to(&wt, &expected).await?;
