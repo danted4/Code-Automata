@@ -20,66 +20,171 @@ pub trait AgentOutput: DeserializeOwned + Sized {
     fn validate(&self) -> Result<(), String>;
 }
 
+/// The question a discussion turn asks.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QuestionOut {
-    pub id: String,
+pub struct TurnQuestionOut {
     pub text: String,
     #[serde(default)]
     pub options: Vec<String>,
     #[serde(default)]
-    pub required: bool,
+    pub recommendation: String,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub node: Option<String>,
 }
 
+/// A decision in a turn's tree.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct QuestionsOut {
-    pub questions: Vec<QuestionOut>,
+#[serde(rename_all = "camelCase")]
+pub struct NodeOut {
+    pub id: String,
+    pub question: String,
+    #[serde(default)]
+    pub recommendation: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    pub status: crate::task::NodeStatus,
+    #[serde(default)]
+    pub decision: Option<String>,
+    #[serde(default)]
+    pub pruned_why: Option<String>,
 }
 
-impl AgentOutput for QuestionsOut {
-    const KEY: &'static str = "questions";
+impl NodeOut {
+    pub fn into_node(self) -> crate::task::DecisionNode {
+        let clean = |s: Option<String>| s.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        crate::task::DecisionNode {
+            id: self.id.trim().to_string(),
+            question: self.question.trim().to_string(),
+            recommendation: self.recommendation.trim().to_string(),
+            depends_on: self.depends_on,
+            status: self.status,
+            decision: clean(self.decision),
+            pruned_why: clean(self.pruned_why),
+        }
+    }
+}
+
+/// One turn of the planning discussion.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TurnOut {
+    pub kind: super::discussion::TurnKind,
+    /// What the agent says to the user (markdown).
+    pub message: String,
+    #[serde(default)]
+    pub question: Option<TurnQuestionOut>,
+    /// The whole tree as it stands after this turn.
+    #[serde(default)]
+    pub nodes: Vec<NodeOut>,
+}
+
+impl TurnOut {
+    pub fn tree(&self) -> Vec<crate::task::DecisionNode> {
+        self.nodes.iter().cloned().map(NodeOut::into_node).collect()
+    }
+}
+
+impl AgentOutput for TurnOut {
+    const KEY: &'static str = "kind";
     fn schema() -> Value {
         json!({
             "type": "object",
-            "properties": { "questions": { "type": "array", "items": {
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string" },
-                    "text": { "type": "string" },
-                    "options": { "type": "array", "items": { "type": "string" } },
-                    "required": { "type": "boolean" }
+            "properties": {
+                "kind": { "type": "string", "enum": ["question", "checkpoint", "reopen", "done"],
+                          "description": "question: ask the next question; checkpoint: answer a detour and ask whether it is done and where to resume; reopen: an answer conflicts with an earlier decision, ask it again; done: every decision is settled" },
+                "message": { "type": "string", "description": "What you say to the user this turn, in markdown: your reply to what they said, then the question in your own words" },
+                "question": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "description": "The one question, short" },
+                        "options": { "type": "array", "items": { "type": "string" }, "description": "2 to 5 short answers where they make sense; the user can always write their own" },
+                        "recommendation": { "type": "string", "description": "The answer you recommend" },
+                        "why": { "type": "string", "description": "Why, in a sentence or two" },
+                        "node": { "type": "string", "description": "The decision it settles (D-<n>)" }
+                    },
+                    "required": ["text", "options", "recommendation", "why", "node"],
+                    "description": "The question asked this turn; null when done"
                 },
-                "required": ["id", "text", "options", "required"]
-            } } },
-            "required": ["questions"]
+                "nodes": { "type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "D-<n>; keep ids stable" },
+                        "question": { "type": "string" },
+                        "recommendation": { "type": "string" },
+                        "dependsOn": { "type": "array", "items": { "type": "string" } },
+                        "status": { "type": "string", "enum": ["open", "resolved", "reopened", "pruned"] },
+                        "decision": { "type": "string", "description": "What was decided (resolved only)" },
+                        "prunedWhy": { "type": "string", "description": "Why it no longer matters (pruned only)" }
+                    },
+                    "required": ["id", "question", "recommendation", "dependsOn", "status"]
+                }, "description": "The whole decision tree after this turn" }
+            },
+            "required": ["kind", "message", "nodes"]
         })
     }
     fn example() -> &'static str {
-        r#"{"questions":[{"id":"q1","text":"Which database?","options":["Postgres","SQLite"],"required":true}]}"#
+        r#"{"kind":"question","message":"The list endpoint reads every row today (src/list.rs:40). Before the plan, one choice:","question":{"text":"Cursor or offset pagination?","options":["Cursor","Offset"],"recommendation":"Cursor","why":"Stable under inserts; the table grows fast.","node":"D-1"},"nodes":[{"id":"D-1","question":"Cursor or offset pagination?","recommendation":"Cursor","dependsOn":[],"status":"open"}]}"#
     }
     fn validate(&self) -> Result<(), String> {
-        if self.questions.is_empty() || self.questions.len() > 20 {
-            return Err(format!(
-                "give between 1 and 20 questions (got {})",
-                self.questions.len()
-            ));
+        use super::discussion::TurnKind;
+        use crate::task::NodeStatus;
+        if self.message.trim().is_empty() {
+            return Err("the message is empty".into());
         }
-        unique_ids(self.questions.iter().map(|q| q.id.as_str()), "question")?;
-        for q in &self.questions {
-            if q.text.trim().is_empty() {
-                return Err(format!("question {:?} has no text", q.id));
+        let tree = self.tree();
+        crate::task::Discussion::check_tree(&tree)?;
+        match (self.kind, &self.question) {
+            (TurnKind::Done, _) => {
+                if let Some(n) = tree
+                    .iter()
+                    .find(|n| matches!(n.status, NodeStatus::Open | NodeStatus::Reopened))
+                {
+                    return Err(format!(
+                        "a finished discussion leaves no decision open ({} is {:?})",
+                        n.id, n.status
+                    ));
+                }
             }
-            if q.options.len() > 8 {
-                return Err(format!("question {:?} has more than 8 options", q.id));
+            (_, None) => return Err("ask a question unless the discussion is done".into()),
+            (_, Some(q)) => {
+                if q.text.trim().is_empty() {
+                    return Err("the question has no text".into());
+                }
+                if q.options.len() > 8 {
+                    return Err("give at most 8 options".into());
+                }
+                if let Some(node) = q.node.as_deref().filter(|n| !n.trim().is_empty())
+                    && !tree.iter().any(|n| n.id == node)
+                {
+                    return Err(format!(
+                        "the question names {node}, which is not in the tree"
+                    ));
+                }
             }
         }
         Ok(())
     }
 }
 
+/// A branch the discussion never reached, which the plan step sends back once.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MissedOut {
+    pub question: String,
+    #[serde(default)]
+    pub recommendation: String,
+    #[serde(default)]
+    pub why: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PlanOut {
+    #[serde(default)]
     pub plan: String,
+    /// Decisions the discussion missed (only when the prompt allows sending them back).
+    #[serde(default)]
+    pub missed: Vec<MissedOut>,
 }
 
 impl AgentOutput for PlanOut {
@@ -87,23 +192,46 @@ impl AgentOutput for PlanOut {
     fn schema() -> Value {
         json!({
             "type": "object",
-            "properties": { "plan": { "type": "string", "description": "The plan as markdown" } },
+            "properties": {
+                "plan": { "type": "string", "description": "The plan as markdown" },
+                "missed": { "type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string" },
+                        "recommendation": { "type": "string" },
+                        "why": { "type": "string" }
+                    },
+                    "required": ["question", "recommendation", "why"]
+                }, "description": "Only when the prompt says you may: decisions the discussion never reached that the plan cannot be written without. Empty otherwise." }
+            },
             "required": ["plan"]
         })
     }
     fn example() -> &'static str {
-        r##"{"plan":"# Title\n\n## Overview\n...\n\n## Implementation Steps\n1. ...\n2. ..."}"##
+        r##"{"plan":"# Title\n\n## Overview\n...\n\n## Implementation Steps\n1. ...\n2. ...","missed":[]}"##
     }
     fn validate(&self) -> Result<(), String> {
-        let plan = self.plan.trim();
-        if plan.len() < 40 {
-            return Err("the plan is empty or too short to act on".into());
+        if self.missed.iter().any(|m| m.question.trim().is_empty()) {
+            return Err("a missed decision has no question".into());
         }
-        if !plan.lines().any(|l| l.trim_start().starts_with('#')) {
-            return Err("the plan needs markdown headings".into());
+        if !self.missed.is_empty() {
+            // The plan is written after the discussion settles them.
+            return Ok(());
         }
-        Ok(())
+        check_plan_text(&self.plan)
     }
+}
+
+/// A plan the next steps can act on: long enough, with markdown headings.
+pub fn check_plan_text(plan: &str) -> Result<(), String> {
+    let plan = plan.trim();
+    if plan.len() < 40 {
+        return Err("the plan is empty or too short to act on".into());
+    }
+    if !plan.lines().any(|l| l.trim_start().starts_with('#')) {
+        return Err("the plan needs markdown headings".into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

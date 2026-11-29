@@ -173,7 +173,7 @@ function NewTaskForm({
             </Label>
             <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
               {requirePlanApproval
-                ? 'Planning asks you clarifying questions and waits for you to approve the plan.'
+                ? 'Planning discusses the decisions with you, one question at a time, and waits for you to approve the plan.'
                 : 'Planning runs straight through to development without stopping.'}
             </p>
           </div>

@@ -155,46 +155,182 @@ impl From<AgentConfig> for PhaseAgents {
     }
 }
 
-/// Where planning stands. While an agent is producing questions or a plan, the stage stays put and
-/// a `plan` run is active.
+/// Where planning stands. While an agent takes a discussion turn or writes a plan, the stage stays
+/// put and a `plan` run is active.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanningStage {
     #[default]
     NotStarted,
-    /// Questions are waiting for the user's answers.
-    Questions,
-    /// The user answered; the plan is next.
-    Answered,
+    /// The planning discussion is under way: a turn is due, or the user's reply is awaited.
+    Discussing,
+    /// The discussion ended (done or skipped); the plan is next.
+    Decided,
     /// A plan is written and waiting for approval.
     PlanReady,
     Approved,
 }
 
+/// Where a decision in the planning discussion stands.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Answer {
-    /// The option picked, if the question offered options.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub choice: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeStatus {
+    Open,
+    Resolved,
+    /// Settled once, opened again (a later answer conflicts with it).
+    Reopened,
+    /// No longer relevant, with the reason.
+    Pruned,
 }
 
+/// One decision in the planning discussion's tree. The agent proposes and rewrites the tree; the
+/// engine only checks its structure (see [`Discussion::check_tree`]).
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Question {
+pub struct DecisionNode {
+    /// `D-1`, `D-2`, …
     pub id: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recommendation: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    pub status: NodeStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned_why: Option<String>,
+}
+
+/// The question the agent asked last, as the discussion page shows it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TurnQuestion {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
-    #[serde(default)]
-    pub required: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recommendation: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// The decision it settles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answer: Option<Answer>,
+    pub node: Option<String>,
+}
+
+/// The planning agent's conversation, resumed turn after turn by the CLI that started it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscussionSession {
+    pub id: String,
+    pub provider: Provider,
+}
+
+/// The grill-style planning discussion: one question per turn, a decision tree, the user's reply
+/// awaited between turns. The words of each turn are in `tasks/<id>/discussion.ndjson`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Discussion {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<DecisionNode>,
+    /// What the next turn answers: the user's reply, or the plan step's missed branches. A turn
+    /// is due while it is set; it is cleared with the turn's result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<String>,
+    /// The agent's last question, until the user replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<TurnQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<DiscussionSession>,
+    /// Agent turns taken.
+    #[serde(default)]
+    pub turns: u32,
+    /// The plan step has sent missed branches back once (it may not again).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missed_used: bool,
+    /// The user skipped to the plan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
+}
+
+impl Discussion {
+    pub fn is_empty(&self) -> bool {
+        *self == Discussion::default()
+    }
+
+    /// The id the next node gets.
+    pub fn next_node_id(&self) -> String {
+        let n = self
+            .nodes
+            .iter()
+            .filter_map(|d| d.id.strip_prefix("D-")?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        format!("D-{}", n + 1)
+    }
+
+    /// A tree's structure: unique ids, `dependsOn` naming nodes that exist, no cycles, a decision
+    /// on every resolved node and a reason on every pruned one.
+    pub fn check_tree(nodes: &[DecisionNode]) -> std::result::Result<(), String> {
+        let mut ids = std::collections::HashSet::new();
+        for n in nodes {
+            if n.id.trim().is_empty() || n.question.trim().is_empty() {
+                return Err("every decision needs an id and a question".into());
+            }
+            if !ids.insert(n.id.as_str()) {
+                return Err(format!("decision {} appears twice", n.id));
+            }
+        }
+        for n in nodes {
+            if let Some(d) = n.depends_on.iter().find(|d| !ids.contains(d.as_str())) {
+                return Err(format!("{} depends on {d}, which is not a decision", n.id));
+            }
+            if n.status == NodeStatus::Resolved
+                && n.decision.as_deref().is_none_or(|d| d.trim().is_empty())
+            {
+                return Err(format!("{} is resolved but has no decision", n.id));
+            }
+            if n.status == NodeStatus::Pruned
+                && n.pruned_why.as_deref().is_none_or(|d| d.trim().is_empty())
+            {
+                return Err(format!("{} is pruned but says not why", n.id));
+            }
+        }
+        // No cycles: a depth-first walk that never meets a node on its own path.
+        fn visit<'a>(
+            id: &'a str,
+            nodes: &'a [DecisionNode],
+            path: &mut Vec<&'a str>,
+            done: &mut std::collections::HashSet<&'a str>,
+        ) -> std::result::Result<(), String> {
+            if done.contains(id) {
+                return Ok(());
+            }
+            if path.contains(&id) {
+                return Err(format!("decisions depend on each other in a circle ({id})"));
+            }
+            path.push(id);
+            if let Some(n) = nodes.iter().find(|n| n.id == id) {
+                for d in &n.depends_on {
+                    visit(d, nodes, path, done)?;
+                }
+            }
+            path.pop();
+            done.insert(id);
+            Ok(())
+        }
+        let mut done = std::collections::HashSet::new();
+        for n in nodes {
+            visit(&n.id, nodes, &mut Vec::new(), &mut done)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -203,9 +339,8 @@ pub struct Question {
 pub struct Planning {
     #[serde(default)]
     pub stage: PlanningStage,
-    /// In the order they are asked.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub questions: Vec<Question>,
+    #[serde(default, skip_serializing_if = "Discussion::is_empty")]
+    pub discussion: Discussion,
     /// The plan, as markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
@@ -1106,12 +1241,8 @@ impl Task {
         for repo in self.pull_requests.keys() {
             self.known_repo(repo, "a pull request")?;
         }
-        let mut seen = std::collections::HashSet::new();
-        for q in &self.planning.questions {
-            if !seen.insert(q.id.as_str()) {
-                return Err(Invalid(format!("duplicate question id {:?}", q.id)));
-            }
-        }
+        Discussion::check_tree(&self.planning.discussion.nodes)
+            .map_err(|e| Invalid(format!("the planning discussion: {e}")))?;
         if let Some(run) = &self.run {
             self.validate_run(run)?;
             for repo in run.heads.keys() {

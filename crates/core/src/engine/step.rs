@@ -9,12 +9,14 @@
 
 use crate::error::Result;
 use crate::task::{
-    Decision, DecisionReason, ENGINE_REVIEW_ID, Finding, FindingKind, FindingNote, FindingStatus,
-    Phase, PlanningStage, QaVerdict, Said, Subtask, SubtaskKind, SubtaskStatus, Task, USER,
+    Decision, DecisionNode, DecisionReason, DiscussionSession, ENGINE_REVIEW_ID, Finding,
+    FindingKind, FindingNote, FindingStatus, NodeStatus, Phase, PlanningStage, QaVerdict, Said,
+    Subtask, SubtaskKind, SubtaskStatus, Task, TurnQuestion, USER,
 };
 use crate::transitions::{Mover, apply_move};
 
-use super::output::{DevAnswerOut, DevSaid, QaOut, RulingStatus};
+use super::discussion::TurnKind;
+use super::output::{DevAnswerOut, DevSaid, MissedOut, QaOut, RulingStatus, TurnOut};
 use super::settings::Settings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +44,8 @@ pub enum Step {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentStep {
-    Questions,
+    /// A turn of the planning discussion.
+    Turn,
     Plan,
     Subtasks,
     Dev(String),
@@ -51,7 +54,8 @@ pub enum AgentStep {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Waiting {
-    Answers,
+    /// The planning discussion waits for the user's reply.
+    Reply,
     Approval,
     /// Open findings wait for the user's decision in AI review.
     Decision,
@@ -75,15 +79,21 @@ pub fn next_step(task: &Task, settings: &Settings) -> Step {
                 return Step::CreateWorktree;
             }
             match task.planning.stage {
+                // With plan approval, planning starts with the discussion; its first turn needs no
+                // reply.
                 PlanningStage::NotStarted if task.require_plan_approval => {
-                    Step::Agent(AgentStep::Questions)
+                    Step::Agent(AgentStep::Turn)
                 }
-                PlanningStage::NotStarted | PlanningStage::Answered => Step::Agent(AgentStep::Plan),
-                // Plan approval switched off while questions waited: they become optional.
-                PlanningStage::Questions if !task.require_plan_approval => {
+                PlanningStage::NotStarted | PlanningStage::Decided => Step::Agent(AgentStep::Plan),
+                // Plan approval switched off mid-discussion: the plan is written from the
+                // decisions so far.
+                PlanningStage::Discussing if !task.require_plan_approval => {
                     Step::Agent(AgentStep::Plan)
                 }
-                PlanningStage::Questions => Step::Wait(Waiting::Answers),
+                PlanningStage::Discussing if task.planning.discussion.pending.is_some() => {
+                    Step::Agent(AgentStep::Turn)
+                }
+                PlanningStage::Discussing => Step::Wait(Waiting::Reply),
                 PlanningStage::PlanReady if task.planning.revision.is_some() => {
                     Step::Agent(AgentStep::Plan)
                 }
@@ -416,6 +426,151 @@ fn add_rework(
     task.run = None;
     apply_move(task, Phase::InProgress, Mover::Engine)?;
     Ok(id)
+}
+
+/// The previous tree's decisions that `next` dropped: a decision is pruned, with a reason, never
+/// silently deleted.
+pub fn dropped_nodes(previous: &[DecisionNode], next: &[DecisionNode]) -> Vec<String> {
+    previous
+        .iter()
+        .filter(|p| !next.iter().any(|n| n.id == p.id))
+        .map(|p| p.id.clone())
+        .collect()
+}
+
+/// A turn's answer, as an error for a repair turn when it drops a decision the task holds.
+pub fn check_turn(task: &Task, out: &TurnOut) -> std::result::Result<(), String> {
+    let dropped = dropped_nodes(&task.planning.discussion.nodes, &out.tree());
+    if dropped.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the tree lost {}: keep every decision, and mark one that no longer matters `pruned` \
+             with `prunedWhy`",
+            dropped.join(", ")
+        ))
+    }
+}
+
+/// Record a discussion turn: the new tree and question, the session to resume next time, and,
+/// when it is done, the stage that sends planning on to the plan.
+pub fn apply_turn(task: &mut Task, out: TurnOut, session: Option<DiscussionSession>) -> Result<()> {
+    let tree = out.tree();
+    let d = &mut task.planning.discussion;
+    // A decision the agent dropped anyway (a repaired answer that still lost it) is kept.
+    let mut nodes = tree;
+    for old in &d.nodes {
+        if !nodes.iter().any(|n| n.id == old.id) {
+            nodes.push(old.clone());
+        }
+    }
+    d.nodes = nodes;
+    d.question = out.question.map(|q| TurnQuestion {
+        text: q.text.trim().to_string(),
+        options: q
+            .options
+            .into_iter()
+            .map(|o| o.trim().to_string())
+            .filter(|o| !o.is_empty())
+            .collect(),
+        recommendation: q.recommendation.trim().to_string(),
+        why: q.why.trim().to_string(),
+        node: q.node.filter(|n| !n.trim().is_empty()),
+    });
+    d.pending = None;
+    d.turns += 1;
+    if session.is_some() {
+        d.session = session;
+    }
+    task.planning.stage = if out.kind == TurnKind::Done {
+        task.planning.discussion.question = None;
+        PlanningStage::Decided
+    } else {
+        PlanningStage::Discussing
+    };
+    task.run = None;
+    Ok(())
+}
+
+/// The user's reply: the next turn answers it.
+pub fn apply_reply(task: &mut Task, text: &str) -> Result<()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(crate::error::CoreError::Invalid(
+            "the reply is empty".into(),
+        ));
+    }
+    if task.phase != Phase::Planning || task.planning.stage != PlanningStage::Discussing {
+        return Err(crate::error::CoreError::Invalid(
+            "the planning discussion is not waiting for a reply".into(),
+        ));
+    }
+    if task.planning.discussion.pending.is_some() || task.has_active_run() {
+        return Err(crate::error::CoreError::Invalid(
+            "the planner is still answering the last reply".into(),
+        ));
+    }
+    task.planning.discussion.pending = Some(text.to_string());
+    Ok(())
+}
+
+/// "Skip to plan": the plan is written from the decisions so far.
+pub fn apply_skip(task: &mut Task) -> Result<()> {
+    let ok = task.phase == Phase::Planning
+        && matches!(
+            task.planning.stage,
+            PlanningStage::Discussing | PlanningStage::NotStarted
+        )
+        && task.require_plan_approval;
+    if !ok {
+        return Err(crate::error::CoreError::Invalid(
+            "there is no planning discussion to skip".into(),
+        ));
+    }
+    if task.has_active_run() {
+        return Err(crate::error::CoreError::Invalid(
+            "pause the task before skipping to the plan".into(),
+        ));
+    }
+    let d = &mut task.planning.discussion;
+    d.skipped = true;
+    d.pending = None;
+    d.question = None;
+    task.planning.stage = PlanningStage::Decided;
+    task.run = None;
+    Ok(())
+}
+
+/// The plan step found decisions the discussion never reached: they become open decisions and
+/// the discussion resumes on them, once (`missed_used`). Returns the note the next turn answers.
+pub fn apply_missed(task: &mut Task, missed: &[MissedOut]) -> Result<String> {
+    let d = &mut task.planning.discussion;
+    let mut note = String::from(
+        "Before writing the plan, the plan step found decisions the discussion has not settled. \
+         They are now open in the tree; ask about them, one at a time:\n",
+    );
+    for m in missed {
+        let id = d.next_node_id();
+        note.push_str(&format!("\n- {id}: {}", m.question.trim()));
+        if !m.why.trim().is_empty() {
+            note.push_str(&format!(" ({})", m.why.trim()));
+        }
+        d.nodes.push(DecisionNode {
+            id,
+            question: m.question.trim().to_string(),
+            recommendation: m.recommendation.trim().to_string(),
+            depends_on: Vec::new(),
+            status: NodeStatus::Open,
+            decision: None,
+            pruned_why: None,
+        });
+    }
+    d.missed_used = true;
+    d.pending = Some(note.clone());
+    d.question = None;
+    task.planning.stage = PlanningStage::Discussing;
+    task.run = None;
+    Ok(note)
 }
 
 /// The engine's own QA subtask (see [`ENGINE_REVIEW_ID`]).
@@ -775,10 +930,13 @@ mod tests {
         t.base_commits.insert(ROOT_REPO.into(), "abc".into());
         assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Plan));
         t.require_plan_approval = true;
-        assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Questions));
-        t.planning.stage = PlanningStage::Questions;
-        assert_eq!(next_step(&t, &s), Step::Wait(Waiting::Answers));
-        t.planning.stage = PlanningStage::Answered;
+        assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Turn));
+        t.planning.stage = PlanningStage::Discussing;
+        assert_eq!(next_step(&t, &s), Step::Wait(Waiting::Reply));
+        t.planning.discussion.pending = Some("cursor".into());
+        assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Turn));
+        t.planning.discussion.pending = None;
+        t.planning.stage = PlanningStage::Decided;
         assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Plan));
         t.planning.stage = PlanningStage::PlanReady;
         assert_eq!(next_step(&t, &s), Step::Wait(Waiting::Approval));
@@ -1127,12 +1285,145 @@ mod tests {
     }
 
     #[test]
-    fn questions_become_optional_when_approval_is_switched_off() {
+    fn the_discussion_ends_when_approval_is_switched_off() {
         let s = settings();
         let mut t = base();
-        t.planning.stage = PlanningStage::Questions;
+        t.planning.stage = PlanningStage::Discussing;
+        t.planning.discussion.pending = Some("a reply".into());
         t.require_plan_approval = false;
         assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Plan));
+    }
+
+    fn node(id: &str, status: NodeStatus, deps: &[&str]) -> crate::engine::output::NodeOut {
+        crate::engine::output::NodeOut {
+            id: id.into(),
+            question: format!("{id}?"),
+            recommendation: String::new(),
+            depends_on: deps.iter().map(|d| d.to_string()).collect(),
+            status,
+            decision: (status == NodeStatus::Resolved).then(|| "yes".into()),
+            pruned_why: (status == NodeStatus::Pruned).then(|| "moot".into()),
+        }
+    }
+
+    fn turn(kind: TurnKind, nodes: Vec<crate::engine::output::NodeOut>) -> TurnOut {
+        TurnOut {
+            kind,
+            message: "m".into(),
+            question: (kind != TurnKind::Done).then(|| crate::engine::output::TurnQuestionOut {
+                text: "q".into(),
+                options: vec![],
+                recommendation: String::new(),
+                why: String::new(),
+                node: nodes.last().map(|n| n.id.clone()),
+            }),
+            nodes,
+        }
+    }
+
+    #[test]
+    fn turns_build_the_tree_and_done_hands_over_to_the_plan() {
+        use crate::engine::output::AgentOutput;
+        let mut t = base();
+        t.require_plan_approval = true;
+        let first = turn(TurnKind::Question, vec![node("D-1", NodeStatus::Open, &[])]);
+        first.validate().unwrap();
+        let session = DiscussionSession {
+            id: "s1".into(),
+            provider: crate::task::Provider::Mock,
+        };
+        apply_turn(&mut t, first, Some(session.clone())).unwrap();
+        assert_eq!(t.planning.stage, PlanningStage::Discussing);
+        assert_eq!(t.planning.discussion.turns, 1);
+        assert_eq!(t.planning.discussion.session, Some(session));
+        apply_reply(&mut t, "yes").unwrap();
+        assert!(apply_reply(&mut t, "again").is_err(), "one reply per turn");
+
+        // A turn that drops D-1 is refused for repair; a repaired one that still drops it keeps it.
+        let lossy = turn(TurnKind::Question, vec![node("D-2", NodeStatus::Open, &[])]);
+        assert!(check_turn(&t, &lossy).unwrap_err().contains("D-1"));
+        apply_turn(&mut t, lossy, None).unwrap();
+        let ids: Vec<_> = t
+            .planning
+            .discussion
+            .nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(ids, ["D-2", "D-1"]);
+
+        // Structure: a cycle, a dangling dependency and a resolved node without a decision.
+        let cycle = turn(
+            TurnKind::Question,
+            vec![
+                node("D-1", NodeStatus::Open, &["D-2"]),
+                node("D-2", NodeStatus::Open, &["D-1"]),
+            ],
+        );
+        assert!(cycle.validate().unwrap_err().contains("circle"));
+        let dangling = turn(
+            TurnKind::Question,
+            vec![node("D-1", NodeStatus::Open, &["D-9"])],
+        );
+        assert!(dangling.validate().is_err());
+        let mut undecided = node("D-1", NodeStatus::Resolved, &[]);
+        undecided.decision = None;
+        assert!(
+            turn(TurnKind::Question, vec![undecided])
+                .validate()
+                .is_err()
+        );
+        // Done with a decision still open is refused.
+        assert!(
+            turn(TurnKind::Done, vec![node("D-1", NodeStatus::Open, &[])])
+                .validate()
+                .is_err()
+        );
+
+        let done = turn(
+            TurnKind::Done,
+            vec![
+                node("D-1", NodeStatus::Resolved, &[]),
+                node("D-2", NodeStatus::Pruned, &["D-1"]),
+            ],
+        );
+        done.validate().unwrap();
+        t.planning.discussion.pending = Some("ok".into());
+        apply_turn(&mut t, done, None).unwrap();
+        assert_eq!(t.planning.stage, PlanningStage::Decided);
+        assert!(
+            t.planning.discussion.question.is_none() && t.planning.discussion.pending.is_none()
+        );
+        t.validate().unwrap();
+        assert_eq!(next_step(&t, &settings()), Step::Agent(AgentStep::Plan));
+
+        // The plan step's missed decisions reopen the discussion, once.
+        let note = apply_missed(
+            &mut t,
+            &[crate::engine::output::MissedOut {
+                question: "Page size?".into(),
+                recommendation: "50".into(),
+                why: "the plan needs it".into(),
+            }],
+        )
+        .unwrap();
+        assert!(note.contains("D-3: Page size?"));
+        assert!(t.planning.discussion.missed_used);
+        assert_eq!(next_step(&t, &settings()), Step::Agent(AgentStep::Turn));
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn skipping_is_only_for_a_discussion() {
+        let mut t = base();
+        assert!(
+            apply_skip(&mut t).is_err(),
+            "no plan approval, no discussion"
+        );
+        t.require_plan_approval = true;
+        apply_skip(&mut t).unwrap();
+        assert_eq!(t.planning.stage, PlanningStage::Decided);
+        assert!(t.planning.discussion.skipped);
     }
 
     #[test]

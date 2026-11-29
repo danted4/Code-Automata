@@ -28,15 +28,11 @@ async fn example_file_loads_with_every_field() {
     );
     assert!(task.require_plan_approval);
     assert_eq!(task.planning.stage, PlanningStage::Approved);
-    assert_eq!(
-        task.planning.questions[0]
-            .answer
-            .as_ref()
-            .unwrap()
-            .choice
-            .as_deref(),
-        Some("cursor")
-    );
+    let d = &task.planning.discussion;
+    assert_eq!(d.nodes[0].decision.as_deref(), Some("cursor"));
+    assert_eq!(d.nodes[1].depends_on, ["D-1"]);
+    assert_eq!(d.session.as_ref().unwrap().provider, Provider::Claude);
+    assert!(d.missed_used && d.turns == 3);
     assert_eq!(task.subtasks.len(), 4);
     assert_eq!(task.subtasks[0].status, SubtaskStatus::Done);
     assert_eq!(task.subtasks[0].unverified.len(), 1);
@@ -106,6 +102,7 @@ async fn unknown_keys_are_refused_at_every_level() {
         ("/agents/review", json!({ "provider": "claude" })),
         ("/agents/dev/temperature", json!(0.2)),
         ("/planning/notes", json!("x")),
+        ("/planning/discussion/nodes/0/weight", json!(1)),
         ("/subtasks/0/owner", json!("me")),
         ("/review/score", json!(3)),
         ("/review/findings/0/severity", json!("high")),
@@ -472,6 +469,35 @@ async fn a_schema_3_file_gets_its_findings_as_a_ledger() {
             .all(|f| f.raised_by == "qa-1")
     );
     assert_eq!(task.subtask("qa-review-planned").unwrap().title, "Read it");
+    // 3.2's answered question is a resolved decision now.
+    let node = &task.planning.discussion.nodes[0];
+    assert_eq!(node.id, "D-1");
+    assert_eq!(
+        node.decision.as_deref(),
+        Some("cursor (Keep page size configurable.)")
+    );
+
+    // Questions still waiting for answers leave the task discussing, open.
+    let mut waiting = fixture_json("task-example-v3.json");
+    waiting["phase"] = json!("planning");
+    waiting["planning"]["stage"] = json!("questions");
+    waiting["planning"]["questions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("answer");
+    waiting["subtasks"] = json!([]);
+    waiting.as_object_mut().unwrap().remove("run");
+    waiting.as_object_mut().unwrap().remove("review");
+    waiting.as_object_mut().unwrap().remove("pullRequests");
+    let wid = "task-1764000000000-wait1";
+    waiting["id"] = json!(wid);
+    write_task_json(&project, wid, &waiting);
+    let w = store.load(wid).await.unwrap().unwrap();
+    assert_eq!(w.planning.stage, PlanningStage::Discussing);
+    assert_eq!(
+        w.planning.discussion.nodes[0].status,
+        ca_core::task::NodeStatus::Open
+    );
     assert_eq!(task.review.findings[2].raised_by, "qa-review-planned");
 
     store.update(&id, |_| Ok(())).await.unwrap();

@@ -32,7 +32,8 @@ export type TaskStatus =
    * CLI gave no reset time, so that is a retry.
    */
   | { kind: 'rate_limited'; resumesAt: number; estimated: boolean; error: string }
-  | { kind: 'needs_answers' }
+  /** The planning discussion waits for the user's reply. */
+  | { kind: 'needs_reply' }
   | { kind: 'needs_plan_review' }
   /** Review stopped with findings open: the user decides what happens next. */
   | { kind: 'needs_decision' }
@@ -47,7 +48,7 @@ export type PrimaryAction =
   | 'resume'
   | 'retry'
   | 'resume_now'
-  | 'answer'
+  | 'discuss'
   | 'review_plan'
   | 'decide'
   | 'start'
@@ -66,8 +67,9 @@ function workingLabel(task: Task): string {
   switch (run.kind) {
     case 'plan':
       if (task.planning.revision) return 'Revising the plan';
-      return task.planning.stage === 'not_started' && task.requirePlanApproval
-        ? 'Asking questions'
+      return task.planning.stage === 'discussing' ||
+        (task.planning.stage === 'not_started' && task.requirePlanApproval)
+        ? 'Thinking…'
         : 'Writing the plan';
     case 'subtask_gen':
       return 'Splitting into subtasks';
@@ -108,7 +110,9 @@ export function taskStatus(task: Task): TaskStatus {
   if (task.phase === 'ai_review' && task.review?.decision) return { kind: 'needs_decision' };
   if (task.phase === 'planning') {
     const p = task.planning;
-    if (p.stage === 'questions') return { kind: 'needs_answers' };
+    if (p.stage === 'discussing' && task.requirePlanApproval && !p.discussion?.pending) {
+      return { kind: 'needs_reply' };
+    }
     const waitsForApproval = (task.requirePlanApproval || p.hold) && !p.revision;
     if (p.stage === 'plan_ready' && waitsForApproval) return { kind: 'needs_plan_review' };
   }
@@ -126,8 +130,8 @@ export function primaryAction(status: TaskStatus): PrimaryAction {
       return 'retry';
     case 'rate_limited':
       return 'resume_now';
-    case 'needs_answers':
-      return 'answer';
+    case 'needs_reply':
+      return 'discuss';
     case 'needs_plan_review':
       return 'review_plan';
     case 'needs_decision':
@@ -146,7 +150,7 @@ export const ACTION_LABELS: Record<Exclude<PrimaryAction, null>, string> = {
   resume: 'Resume',
   retry: 'Retry',
   resume_now: 'Resume now',
-  answer: 'Answer questions',
+  discuss: 'Continue discussion',
   review_plan: 'Review plan',
   decide: 'Decide',
   start: 'Start',
@@ -217,8 +221,8 @@ export function statusBadge(status: TaskStatus): { label: string; bg: string } {
       return { label: 'Failed', bg: 'var(--color-status-blocked)' };
     case 'rate_limited':
       return { label: 'Rate-limited', bg: 'var(--color-warning)' };
-    case 'needs_answers':
-      return { label: 'Questions', bg: 'var(--color-info)' };
+    case 'needs_reply':
+      return { label: 'Your turn', bg: 'var(--color-info)' };
     case 'needs_plan_review':
       return { label: 'Plan ready', bg: 'var(--color-info)' };
     case 'needs_decision':

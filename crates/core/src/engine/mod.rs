@@ -12,6 +12,7 @@
 //!   reset time, also after a restart, once its project is open again ([`limits`]).
 
 pub mod checks;
+pub mod discussion;
 pub mod driver;
 pub mod extract;
 pub mod limits;
@@ -36,9 +37,7 @@ use crate::error::{CoreError, Result};
 use crate::git::{self, DeleteOptions, Worktrees};
 use crate::project::ProjectDir;
 use crate::store::TaskStore;
-use crate::task::{
-    Answer, Phase, PhaseAgents, PlanningStage, RunKind, RunState, SubtaskStatus, Task,
-};
+use crate::task::{Phase, PhaseAgents, PlanningStage, RunKind, RunState, SubtaskStatus, Task};
 use crate::transitions::Mover;
 use crate::util::{now_ms, random_base36};
 
@@ -586,6 +585,17 @@ impl Engine {
         self.inner.emit(EngineEvent::TaskChanged {
             task_id: id.to_string(),
         });
+        // Plan approval switched off mid-discussion: the plan is written from the decisions so
+        // far, now (nothing else would start it).
+        if task.phase == Phase::Planning
+            && task.planning.stage == PlanningStage::Discussing
+            && !task.require_plan_approval
+            && task.run.is_none()
+            && !self.is_running(id)
+        {
+            self.spawn_driver(id);
+            return Ok(task);
+        }
         // Moved off the limited CLI (or model) onto one that is free: go on now.
         if let Some(run) = task
             .run
@@ -1024,39 +1034,49 @@ impl Engine {
         Ok(task)
     }
 
-    /// Record the user's answers and go on to the plan. Every required question needs an answer.
-    pub async fn answer_questions(&self, id: &str, answers: Vec<(String, Answer)>) -> Result<()> {
+    /// The user's reply in the planning discussion: written to the transcript, and the next turn
+    /// answers it.
+    pub async fn reply(&self, id: &str, text: &str) -> Result<()> {
+        self.settle(id, "replying").await?;
         self.inner
-            .update(id, |t| {
-                if t.phase != Phase::Planning || t.planning.stage != PlanningStage::Questions {
-                    return Err(CoreError::Invalid("there are no questions waiting".into()));
-                }
-                for (qid, answer) in answers {
-                    let q = t
-                        .planning
-                        .questions
-                        .iter_mut()
-                        .find(|q| q.id == qid)
-                        .ok_or_else(|| CoreError::Invalid(format!("no question {qid:?}")))?;
-                    q.answer = Some(answer);
-                }
-                if let Some(q) = t
-                    .planning
-                    .questions
-                    .iter()
-                    .find(|q| q.required && q.answer.is_none())
-                {
-                    return Err(CoreError::Invalid(format!(
-                        "question {:?} needs an answer",
-                        q.id
-                    )));
-                }
-                t.planning.stage = PlanningStage::Answered;
-                Ok(())
-            })
+            .update(id, |t| step::apply_reply(t, text))
             .await?;
+        let entry = discussion::DiscussionEntry {
+            at: now_ms(),
+            by: discussion::Speaker::User,
+            kind: None,
+            text: text.trim().to_string(),
+            question: None,
+        };
+        if let Err(e) = discussion::append(&self.inner.store.task_dir(id)?, &entry).await {
+            log::warn!("task {id}: could not write the discussion: {e}");
+        }
         self.spawn_driver(id);
         Ok(())
+    }
+
+    /// "Skip to plan": the plan is written from the decisions so far.
+    pub async fn skip_discussion(&self, id: &str) -> Result<()> {
+        self.settle(id, "skipping to the plan").await?;
+        self.inner.update(id, step::apply_skip).await?;
+        let entry = discussion::DiscussionEntry {
+            at: now_ms(),
+            by: discussion::Speaker::User,
+            kind: None,
+            text: "Skipped to the plan.".into(),
+            question: None,
+        };
+        if let Err(e) = discussion::append(&self.inner.store.task_dir(id)?, &entry).await {
+            log::warn!("task {id}: could not write the discussion: {e}");
+        }
+        self.spawn_driver(id);
+        Ok(())
+    }
+
+    /// The planning discussion's transcript, oldest first.
+    pub async fn discussion(&self, id: &str) -> Result<Vec<discussion::DiscussionEntry>> {
+        self.inner.load(id).await?;
+        discussion::read(&self.inner.store.task_dir(id)?).await
     }
 
     /// Ask for a revised plan from the user's feedback.
@@ -1077,11 +1097,7 @@ impl Engine {
 
     /// Replace the plan with the user's own text.
     pub async fn edit_plan(&self, id: &str, plan: &str) -> Result<Task> {
-        use self::output::AgentOutput as _;
-        let checked = output::PlanOut {
-            plan: plan.to_string(),
-        };
-        checked.validate().map_err(CoreError::Invalid)?;
+        output::check_plan_text(plan).map_err(CoreError::Invalid)?;
         self.inner
             .update(id, |t| {
                 require_plan_ready(t)?;

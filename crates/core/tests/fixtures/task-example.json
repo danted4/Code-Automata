@@ -26,21 +26,39 @@
   "requirePlanApproval": true,
   "planning": {
     "stage": "approved",
-    "questions": [
-      {
-        "id": "q1",
-        "text": "Cursor or offset pagination?",
-        "options": [
-          "cursor",
-          "offset"
-        ],
-        "required": true,
-        "answer": {
-          "choice": "cursor",
-          "note": "Keep page size configurable."
+    "discussion": {
+      "nodes": [
+        {
+          "id": "D-1",
+          "question": "Cursor or offset pagination?",
+          "recommendation": "Cursor",
+          "status": "resolved",
+          "decision": "cursor"
+        },
+        {
+          "id": "D-2",
+          "question": "How big is a page?",
+          "recommendation": "50",
+          "dependsOn": [
+            "D-1"
+          ],
+          "status": "resolved",
+          "decision": "50, configurable"
+        },
+        {
+          "id": "D-3",
+          "question": "Keep the old offset parameter?",
+          "status": "pruned",
+          "prunedWhy": "No client uses it."
         }
-      }
-    ],
+      ],
+      "session": {
+        "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+        "provider": "claude"
+      },
+      "turns": 3,
+      "missedUsed": true
+    },
     "plan": "# Plan\n\n1. Add a cursor to the list query.\n2. Return `next`.\n",
     "previousFindings": [
       {

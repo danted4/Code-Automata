@@ -87,19 +87,35 @@ test('1. open a project, create a task, run it to review, mark it done', async (
   await untilCard('Greeting files', 'done', (c) => c.phase === 'done');
 });
 
-test('2. plan approval: answer questions, revise, approve', async () => {
+test('2. plan approval: a planning discussion with a reopen, then revise and approve', async () => {
   const repo = makeRepo();
   server = await startServer(rules(1));
   await openProject(repo.path);
   await createTask('Planned', { approval: true });
 
-  await untilCard('Planned', 'questions', (c) => c.status === 'needs_answers');
-  cardAction('Planned', 'answer');
-  await until('the questions dialog', () => exists('questions-modal'));
-  click('question-option-q1-0');
-  click('questions-next');
-  fill('question-note-q2', 'Keep it short');
-  click('questions-submit');
+  await untilCard('Planned', 'its first question', (c) => c.status === 'needs_reply');
+  assert.equal(card('Planned').badge, 'Your turn');
+  cardAction('Planned', 'discuss');
+  await until('the discussion page', () => exists('discussion-question'));
+  assert.ok(exists('discussion-node-D-1'));
+  // A quick reply only fills the box; Send sends it.
+  click('discussion-option-0');
+  const filled = js(`document.querySelector('[data-testid="discussion-reply"]').value`);
+  assert.match(filled, /recommendation: hello/);
+  click('discussion-send');
+  await until(
+    'the reopen',
+    () => js(`document.querySelector('[data-testid="discussion-node-D-1"]')?.dataset.status`),
+    (s) => s === 'reopened'
+  );
+  // A free-text reply, as a discussion.
+  fill('discussion-reply', 'hello, but say why the file names matter');
+  click('discussion-send');
+  await until('the end of the discussion', () => exists('discussion-over'));
+  const log = js(`document.querySelector('[data-testid="discussion-log"]').innerText`);
+  assert.ok(log.includes('say why the file names matter') && log.includes('Decided'), log);
+  ab('open', `${BASE}/`);
+  await until('the board', () => exists('kanban-column-planning'));
 
   await untilCard('Planned', 'plan ready', (c) => c.status === 'needs_plan_review');
   cardAction('Planned', 'review_plan');

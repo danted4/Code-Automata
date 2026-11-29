@@ -1,11 +1,9 @@
 //! Request and response bodies that are not core types.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ca_core::agent::preflight::Preflight;
 use ca_core::engine::settings::Settings;
-use ca_core::task::Answer;
 use ca_core::{Phase, PhaseAgents, Provider};
 use serde::{Deserialize, Serialize};
 
@@ -87,9 +85,9 @@ pub struct MoveRequest {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AnswersRequest {
-    /// By question id.
-    pub answers: BTreeMap<String, Answer>,
+pub struct ReplyRequest {
+    /// The user's reply in the planning discussion.
+    pub text: String,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

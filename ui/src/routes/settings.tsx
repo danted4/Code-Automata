@@ -87,7 +87,7 @@ const PROMPTS = [
   {
     key: 'plan',
     title: 'Plan prompt',
-    placeholders: ['{{task}}', '{{answers}}'],
+    placeholders: ['{{task}}', '{{decisions}}'],
     testId: 'settings-prompt-plan',
   },
   {

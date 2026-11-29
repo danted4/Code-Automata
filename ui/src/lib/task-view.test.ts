@@ -99,7 +99,7 @@ describe('taskStatus and primaryAction', () => {
       taskStatus(task({ run: run({ kind: 'plan', subtaskId: null }), ...over }));
     expect(planning({ requirePlanApproval: true })).toEqual({
       kind: 'working',
-      label: 'Asking questions',
+      label: 'Thinking…',
     });
     expect(planning({})).toEqual({ kind: 'working', label: 'Writing the plan' });
     expect(planning({ planning: { stage: 'plan_ready', plan: 'p', revision: 'shorter' } })).toEqual(
@@ -113,8 +113,17 @@ describe('taskStatus and primaryAction', () => {
     expect(primaryAction(taskStatus(t))).toBe('start');
   });
 
-  it('waits on the user for questions and for plan approval', () => {
-    expect(taskStatus(task({ planning: { stage: 'questions' } })).kind).toBe('needs_answers');
+  it('waits on the user in the discussion and for plan approval', () => {
+    const discussing = task({ requirePlanApproval: true, planning: { stage: 'discussing' } });
+    expect(taskStatus(discussing).kind).toBe('needs_reply');
+    expect(primaryAction(taskStatus(discussing))).toBe('discuss');
+    expect(statusBadge(taskStatus(discussing)).label).toBe('Your turn');
+    // A reply waiting for its turn: Start continues it.
+    const replied = task({
+      requirePlanApproval: true,
+      planning: { stage: 'discussing', discussion: { pending: 'cursor', turns: 1 } },
+    });
+    expect(taskStatus(replied).kind).toBe('ready');
     const ready = { stage: 'plan_ready' as const, plan: 'p' };
     expect(taskStatus(task({ requirePlanApproval: true, planning: ready })).kind).toBe(
       'needs_plan_review'

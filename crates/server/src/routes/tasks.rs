@@ -10,8 +10,8 @@ use ca_core::{Provider, Task, TaskList};
 use serde_json::{Map, Value};
 
 use super::types::{
-    AcceptAllRequest, AnswersRequest, CreateTaskRequest, DecisionRoundRequest, FeedbackRequest,
-    LearningsRequest, MoveRequest, PlanRequest,
+    AcceptAllRequest, CreateTaskRequest, DecisionRoundRequest, FeedbackRequest, LearningsRequest,
+    MoveRequest, PlanRequest, ReplyRequest,
 };
 use super::{Body, check_provider};
 use crate::error::ApiError;
@@ -144,15 +144,25 @@ pub async fn resume(Project(engine): Project, Path(id): Path<String>) -> ApiResu
     current(&engine, &id).await
 }
 
-pub async fn answers(
+pub async fn reply(
     Project(engine): Project,
     Path(id): Path<String>,
-    Body(req): Body<AnswersRequest>,
+    Body(req): Body<ReplyRequest>,
 ) -> ApiResult<Task> {
-    engine
-        .answer_questions(&id, req.answers.into_iter().collect())
-        .await?;
+    engine.reply(&id, &req.text).await?;
     current(&engine, &id).await
+}
+
+pub async fn skip_discussion(Project(engine): Project, Path(id): Path<String>) -> ApiResult<Task> {
+    engine.skip_discussion(&id).await?;
+    current(&engine, &id).await
+}
+
+pub async fn discussion(
+    Project(engine): Project,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<ca_core::engine::discussion::DiscussionEntry>> {
+    Ok(Json(engine.discussion(&id).await?))
 }
 
 pub async fn revise_plan(

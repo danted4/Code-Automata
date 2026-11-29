@@ -279,10 +279,17 @@ fn standard_rules(devs: usize) -> Vec<Value> {
         json!({ "whenPrompt": "You were interrupted before finishing", "steps": [
             structured(json!({ "summary": "resumed", "handoff": "note" }))
         ]}),
-        json!({ "whenPrompt": "# Planning: clarifying questions", "steps": [
-            structured(json!({ "questions": [
-                { "id": "q1", "text": "Cursor or offset?", "options": ["cursor", "offset"], "required": true }
-            ]}))
+        json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+            structured(json!({ "kind": "question", "message": "First:",
+                "question": { "text": "Cursor or offset?", "options": ["cursor", "offset"],
+                              "recommendation": "cursor", "why": "stable", "node": "D-1" },
+                "nodes": [{ "id": "D-1", "question": "Cursor or offset?", "recommendation": "cursor",
+                            "dependsOn": [], "status": "open" }] }))
+        ]}),
+        json!({ "whenPrompt": "# Planning: discussion turn 2", "steps": [
+            structured(json!({ "kind": "done", "message": "Decided: cursor",
+                "nodes": [{ "id": "D-1", "question": "Cursor or offset?", "recommendation": "",
+                            "dependsOn": [], "status": "resolved", "decision": "cursor" }] }))
         ]}),
         json!({ "whenPrompt": "Revise the implementation plan", "steps": [
             structured(json!({ "plan": format!("{PLAN}\n\nREVISED") }))
@@ -765,7 +772,7 @@ async fn a_task_runs_from_creation_to_human_review_and_its_runs_replay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn planning_with_approval_goes_through_answers_revision_edit_and_approval() {
+async fn planning_with_approval_goes_through_the_discussion_revision_edit_and_approval() {
     let h = Harness::new(true);
     let repo = Repo::new().await;
     let id = h
@@ -773,28 +780,24 @@ async fn planning_with_approval_goes_through_answers_revision_edit_and_approval(
         .await;
     let p = &repo.path;
 
-    h.wait_for(p, &id, "questions", |t| {
-        t["planning"]["stage"] == "questions" && t["run"].is_null()
+    h.wait_for(p, &id, "the first question", |t| {
+        t["planning"]["stage"] == "discussing" && t["run"].is_null()
     })
     .await;
     let (status, body) = h
         .call(
             "POST",
-            &format!("/api/tasks/{id}/answers"),
+            &format!("/api/tasks/{id}/discussion/reply"),
             p,
-            Some(json!({ "answers": {} })),
+            Some(json!({ "text": "  " })),
         )
         .await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "a required answer is missing: {body}"
-    );
+    assert_eq!(status, StatusCode::CONFLICT, "an empty reply: {body}");
     h.ok(
         "POST",
-        &format!("/api/tasks/{id}/answers"),
+        &format!("/api/tasks/{id}/discussion/reply"),
         p,
-        Some(json!({ "answers": { "q1": { "choice": "cursor" } } })),
+        Some(json!({ "text": "cursor" })),
     )
     .await;
 
@@ -802,6 +805,17 @@ async fn planning_with_approval_goes_through_answers_revision_edit_and_approval(
         t["planning"]["stage"] == "plan_ready" && t["run"].is_null()
     })
     .await;
+    let words = h
+        .ok("GET", &format!("/api/tasks/{id}/discussion"), p, None)
+        .await;
+    let by: Vec<&str> = words
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["by"].as_str().unwrap())
+        .collect();
+    assert_eq!(by, ["agent", "user", "agent"], "{words}");
+    assert_eq!(words[0]["question"]["recommendation"], "cursor");
     h.ok(
         "POST",
         &format!("/api/tasks/{id}/plan/revise"),

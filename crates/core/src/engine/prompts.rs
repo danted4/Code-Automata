@@ -11,7 +11,7 @@
 
 use std::fmt::Write as _;
 
-use super::output::{AgentOutput, DevOut, PlanOut, QaOut, QuestionsOut, SubtasksOut, TriageOut};
+use super::output::{AgentOutput, DevOut, PlanOut, QaOut, SubtasksOut, TriageOut, TurnOut};
 use super::settings::Settings;
 use crate::git::WorkingDiff;
 use crate::task::{ENGINE_REVIEW_ID, Subtask, SubtaskKind, SubtaskStatus, Task};
@@ -220,18 +220,99 @@ fn task_header(task: &Task, ctx: &PromptContext<'_>) -> String {
 const READ_ONLY_NOTE: &str = "This is a planning step: read the code, but do not create, edit or \
 delete any file and do not run commands that change anything. Anything you change is discarded.";
 
-pub fn questions(task: &Task, ctx: &PromptContext<'_>) -> String {
+/// How the planner runs the discussion: the grill rules.
+const DISCUSSION_RULES: &str = "Settle the decisions this task needs with the user before a \
+plan is written, the way a senior engineer grills a design:\n\n\
+1. One question per turn. Never ask two things at once.\n\
+2. Give your recommended answer with each question, and why, so the user can accept, reject or \
+refine it.\n\
+3. Read the code first. Ask only what the code cannot tell you, and cite `file:line` when the \
+code shapes the question.\n\
+4. Settle a decision before the ones that depend on it.\n\
+5. Be adversarial: edge cases, failure modes, what happens when something fails.\n\
+6. Keep the decision tree in `nodes`, whole, every turn: ids stay stable (`D-1`, `D-2`, …), a \
+settled decision is `resolved` with its `decision`, one that no longer matters is `pruned` with \
+`prunedWhy`, never removed.\n\
+7. When the user's reply is a discussion, a side question or new information rather than an \
+answer, engage with it fully, then answer with kind `checkpoint`: say whether it changed the \
+approach (then rebuild the tree smaller, the settled decisions kept) or left it intact (then \
+resume where you were), and ask whether they are done with it.\n\
+8. When an answer conflicts with an earlier decision, answer with kind `reopen`: mark that \
+decision `reopened`, mark what depends on it `open` again, and ask it again.\n\
+9. Scale the discussion to the task: a small task may need one question or none. When every \
+decision is settled, answer with kind `done` and, in `message`, the decisions as a numbered list. \
+Do not write the plan: that is the next step.";
+
+/// The marker a discussion turn's prompt carries (for the mock agent and the run log).
+pub fn turn_marker(turn: u32) -> String {
+    format!("# Planning: discussion turn {turn}")
+}
+
+/// The tree as a prompt shows it.
+fn tree_block(task: &Task) -> String {
+    let nodes = &task.planning.discussion.nodes;
+    if nodes.is_empty() {
+        return "(no decisions yet)\n".into();
+    }
+    let mut s = String::new();
+    for n in nodes {
+        let status = match n.status {
+            crate::task::NodeStatus::Open => "open",
+            crate::task::NodeStatus::Resolved => "resolved",
+            crate::task::NodeStatus::Reopened => "reopened",
+            crate::task::NodeStatus::Pruned => "pruned",
+        };
+        let _ = write!(s, "- {} [{status}] {}", n.id, n.question);
+        if !n.depends_on.is_empty() {
+            let _ = write!(s, " (depends on {})", n.depends_on.join(", "));
+        }
+        if let Some(d) = &n.decision {
+            let _ = write!(s, " → {d}");
+        }
+        if let Some(w) = &n.pruned_why {
+            let _ = write!(s, " (pruned: {w})");
+        }
+        if !n.recommendation.is_empty() && n.decision.is_none() {
+            let _ = write!(s, " (recommended: {})", n.recommendation);
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// A discussion turn. `resumed`: the CLI resumes the session that holds the conversation, so the
+/// prompt only adds what is new; otherwise (the first turn, or the session is lost) it carries
+/// the task, the rules, the tree and the last turns of the transcript.
+pub fn turn(task: &Task, resumed: bool, recent: &str, ctx: &PromptContext<'_>) -> String {
+    let d = &task.planning.discussion;
+    let marker = turn_marker(d.turns + 1);
+    let pending = d
+        .pending
+        .as_deref()
+        .map(|p| format!("\n# The user says\n\n{}\n", p.trim()))
+        .unwrap_or_default();
+    if resumed {
+        return format!(
+            "{marker}\n{pending}\n# The decision tree as it stands\n\n{}\n\
+             Answer as before: one question per turn with your recommendation, the whole tree in \
+             `nodes`, `checkpoint` after a detour, `reopen` on a conflict, `done` when every \
+             decision is settled.\n\n{READ_ONLY_NOTE}{}",
+            tree_block(task),
+            output_instructions::<TurnOut>()
+        );
+    }
+    let history = if recent.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n# The discussion so far\n\n{recent}")
+    };
     format!(
-        "You are an AI planning assistant helping to plan the following task.\n\n{}\n\
-         # Planning: clarifying questions\n\n\
-         Before a plan is written, ask the questions whose answers would change the plan. \
-         Look at the code first so you only ask what the code cannot tell you. Cover, where \
-         relevant: technical approach and architecture, the user's preferences and priorities, \
-         edge cases and error handling, performance, and how the result should be tested.\n\n\
-         Ask between 3 and 10 questions. Give each 2 to 5 short options where options make \
-         sense (the user can always add a note), and mark whether it must be answered.\n\n{READ_ONLY_NOTE}{}",
+        "You are an AI planning assistant, planning the task below with the user through a \
+         discussion.\n\n{}\n{marker}\n\n{DISCUSSION_RULES}\n\n\
+         # The decision tree as it stands\n\n{}{history}{pending}\n{READ_ONLY_NOTE}{}",
         task_header(task, ctx),
-        output_instructions::<QuestionsOut>()
+        tree_block(task),
+        output_instructions::<TurnOut>()
     )
 }
 
@@ -241,7 +322,7 @@ pub const DEFAULT_PLAN_TEMPLATE: &str =
 plan for the task below.
 
 {{task}}
-{{answers}}
+{{decisions}}
 # Planning: implementation plan
 
 Read the relevant code first. Then write a plan in markdown that a developer could follow without \
@@ -256,35 +337,53 @@ asking questions, with these sections:
 - `## Potential Issues`: risks and edge cases
 - `## Success Criteria`: how to tell the task is done";
 
-fn answers_block(task: &Task) -> String {
-    let answered: Vec<_> = task
-        .planning
-        .questions
-        .iter()
-        .filter(|q| q.answer.is_some())
-        .collect();
-    if answered.is_empty() {
+/// The discussion's decisions, for the plan (`{{decisions}}`, also `{{answers}}` in templates from
+/// before 3.3).
+fn decisions_block(task: &Task) -> String {
+    let d = &task.planning.discussion;
+    if d.nodes.is_empty() {
         return String::new();
     }
-    let mut s = String::from("\n# The user's answers to your questions\n\n");
-    for q in answered {
-        let a = q.answer.as_ref().map(|a| {
-            let mut parts = Vec::new();
-            if let Some(c) = &a.choice {
-                parts.push(c.clone());
+    let mut s = String::from("\n# What the discussion decided\n\n");
+    for n in &d.nodes {
+        match (n.status, &n.decision, &n.pruned_why) {
+            (crate::task::NodeStatus::Resolved, Some(dec), _) => {
+                let _ = writeln!(s, "- {} {}: **{dec}**", n.id, n.question);
             }
-            if let Some(n) = a.note.as_ref().filter(|n| !n.trim().is_empty()) {
-                parts.push(format!("(note: {})", n.trim()));
+            (crate::task::NodeStatus::Pruned, _, why) => {
+                let _ = writeln!(
+                    s,
+                    "- {} {}: no longer matters ({})",
+                    n.id,
+                    n.question,
+                    why.as_deref().unwrap_or("")
+                );
             }
-            if parts.is_empty() {
-                "No answer".to_string()
-            } else {
-                parts.join(" ")
+            _ => {
+                let rec = if n.recommendation.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (the recommendation was: {})", n.recommendation)
+                };
+                let _ = writeln!(
+                    s,
+                    "- {} {}: not decided{rec}; choose and say so",
+                    n.id, n.question
+                );
             }
-        });
-        let _ = writeln!(s, "- Q: {}\n  A: {}", q.text, a.unwrap_or_default());
+        }
+    }
+    if d.skipped {
+        s.push_str("\nThe user skipped the rest of the discussion.\n");
     }
     s
+}
+
+/// May the plan step send missed decisions back to the discussion? Once, and only after a
+/// discussion the user did not skip.
+pub fn may_send_back(task: &Task) -> bool {
+    let d = &task.planning.discussion;
+    task.require_plan_approval && !d.missed_used && !d.skipped && d.turns > 0
 }
 
 pub fn plan(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String {
@@ -295,10 +394,26 @@ pub fn plan(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String
         .filter(|t| !t.trim().is_empty())
         .unwrap_or(DEFAULT_PLAN_TEMPLATE);
     let header = task_header(task, ctx);
-    let answers = answers_block(task);
+    let decisions = decisions_block(task);
+    let missed = if may_send_back(task) {
+        "\n\nBefore you write it, check the code again for decisions the discussion never \
+         reached. If the plan cannot be written well without some of them, leave `plan` empty and \
+         list them in `missed` (each with your recommendation): they go back to the discussion, \
+         once. Otherwise write the plan and list lesser open points under `## Open questions`."
+    } else {
+        "\n\nList anything you could not decide under `## Open questions` in the plan; `missed` \
+         stays empty."
+    };
     format!(
-        "{}\n\n{READ_ONLY_NOTE}{}",
-        render(template, &[("task", &header), ("answers", &answers)]),
+        "{}{missed}\n\n{READ_ONLY_NOTE}{}",
+        render(
+            template,
+            &[
+                ("task", &header),
+                ("decisions", &decisions),
+                ("answers", &decisions)
+            ]
+        ),
         output_instructions::<PlanOut>()
     )
 }

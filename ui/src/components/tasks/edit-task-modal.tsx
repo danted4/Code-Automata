@@ -146,7 +146,8 @@ function EditTaskForm({
               Review the plan before development
             </Label>
             <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-              Planning asks clarifying questions and waits for you to approve the plan.
+              Planning discusses the decisions with you, one question at a time, and waits for you
+              to approve the plan.
             </p>
           </div>
         </div>

@@ -383,13 +383,35 @@ export function rules(devs, extra = []) {
       whenPrompt: 'You were interrupted before finishing',
       steps: [{ text: 'resuming' }, structured({ summary: 'resumed', handoff: 'resumed' })],
     },
+    // The planning discussion: a question, then a reopen of it, then done.
     {
-      whenPrompt: '# Planning: clarifying questions',
+      whenPrompt: '# Planning: discussion turn 1',
+      steps: [structured(turn('question', 'Which greeting should the files use?', 'open'))],
+    },
+    {
+      whenPrompt: '# Planning: discussion turn 2',
+      steps: [
+        structured(
+          turn('reopen', 'That conflicts with the file names: which greeting?', 'reopened')
+        ),
+      ],
+    },
+    {
+      whenPrompt: '# Planning: discussion turn 3',
       steps: [
         structured({
-          questions: [
-            { id: 'q1', text: 'Which greeting?', options: ['hello', 'hi'], required: true },
-            { id: 'q2', text: 'Anything else?', required: false },
+          kind: 'done',
+          message: 'Decided:\n1. Greeting: hello',
+          question: null,
+          nodes: [
+            {
+              id: 'D-1',
+              question: 'Which greeting?',
+              recommendation: 'hello',
+              dependsOn: [],
+              status: 'resolved',
+              decision: 'hello',
+            },
           ],
         }),
       ],
@@ -422,6 +444,24 @@ export function rules(devs, extra = []) {
     });
   }
   return out;
+}
+
+/** A discussion turn asking about the greeting (decision D-1 in `status`). */
+function turn(kind, message, status) {
+  return {
+    kind,
+    message,
+    question: {
+      text: 'Which greeting?',
+      options: ['hello', 'hi'],
+      recommendation: 'hello',
+      why: 'It matches the README',
+      node: 'D-1',
+    },
+    nodes: [
+      { id: 'D-1', question: 'Which greeting?', recommendation: 'hello', dependsOn: [], status },
+    ],
+  };
 }
 
 /**

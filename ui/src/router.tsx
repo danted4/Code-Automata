@@ -7,6 +7,7 @@ import { useProjectSync } from '@/store/project-sync';
 import { Toaster } from '@/components/ui/sonner';
 import { UpdateProgress } from '@/components/update-progress';
 import BoardPage from '@/routes/board';
+import DiscussionPage from '@/routes/discussion';
 import SettingsPage from '@/routes/settings';
 import WorktreesPage from '@/routes/worktrees';
 
@@ -47,6 +48,7 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <BoardPage /> },
       { path: 'settings', element: <SettingsPage /> },
+      { path: 'tasks/:id/discussion', element: <DiscussionPage /> },
       { path: 'worktrees', element: <WorktreesPage /> },
       { path: '*', element: <NotFound /> },
     ],

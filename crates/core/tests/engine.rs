@@ -16,7 +16,7 @@ use std::sync::Arc;
 use ca_core::engine::limits::{RateLimits, WakeTiming};
 use ca_core::engine::settings::{CheckCommand, Settings};
 use ca_core::engine::{Engine, EngineOptions};
-use ca_core::task::{Answer, DecisionReason, FindingStatus, Task};
+use ca_core::task::{DecisionReason, FindingStatus, Task};
 use ca_core::util::ROOT_REPO;
 use ca_core::{
     AgentConfig, CoreError, Phase, PlanningStage, ProjectDir, Provider, RunKind, RunState,
@@ -156,6 +156,26 @@ fn qa_pass() -> Value {
     json!({ "summary": "works", "findings": [], "rulings": rulings })
 }
 
+/// A discussion turn asking `text` as decision `id`.
+fn turn_question(id: &str, text: &str) -> Value {
+    json!({ "kind": "question", "message": format!("Before the plan: {text}"),
+        "question": { "text": text, "options": ["cursor", "offset"], "recommendation": "cursor",
+                      "why": "stable", "node": id },
+        "nodes": [{ "id": id, "question": text, "recommendation": "cursor", "dependsOn": [], "status": "open" }] })
+}
+
+/// A discussion turn that ends it, with these (id, question, decision).
+fn turn_done(decided: &[(&str, &str, &str)]) -> Value {
+    let nodes: Vec<Value> = decided
+        .iter()
+        .map(|(id, q, d)| {
+            json!({ "id": id, "question": q, "recommendation": "", "dependsOn": [],
+                                   "status": "resolved", "decision": d })
+        })
+        .collect();
+    json!({ "kind": "done", "message": "Decided:\n1. cursor", "nodes": nodes })
+}
+
 fn standard_rules(devs: usize, _once_dir: &Path) -> Vec<Value> {
     let mut subtasks: Vec<Value> = (1..=devs)
         .map(|i| json!({ "id": format!("dev-{i}"), "kind": "dev", "title": format!("Step {i}"), "detail": format!("Do step {i}") }))
@@ -167,10 +187,11 @@ fn standard_rules(devs: usize, _once_dir: &Path) -> Vec<Value> {
             { "write": { "path": "resumed.txt", "content": "resumed" } },
             dev_answer("resumed")
         ]}),
-        json!({ "whenPrompt": "# Planning: clarifying questions", "steps": [
-            structured(json!({ "questions": [
-                { "id": "q1", "text": "Cursor or offset?", "options": ["cursor", "offset"], "required": true }
-            ]}))
+        json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+            structured(turn_question("D-1", "Cursor or offset?"))
+        ]}),
+        json!({ "whenPrompt": "# Planning: discussion turn 2", "steps": [
+            structured(turn_done(&[("D-1", "Cursor or offset?", "cursor")]))
         ]}),
         json!({ "whenPrompt": "Revise the implementation plan", "steps": [
             structured(json!({ "plan": format!("{PLAN}\n\nREVISED") }))
@@ -882,17 +903,17 @@ async fn a_hanging_agent_fails_with_a_timeout() {
 // 7 ------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn planning_with_approval_asks_waits_revises_and_leaves_no_files() {
+async fn planning_with_approval_discusses_waits_revises_and_leaves_no_files() {
     let env = Env::new().await;
     let agent = env.agent(
         1,
-        vec![json!({ "whenPrompt": "# Planning: clarifying questions", "steps": [
-            { "spawnChild": { "command": "echo leak > leak.txt" } },
-            { "sleepMs": 200 },
-            structured(json!({ "questions": [
-                { "id": "q1", "text": "Cursor or offset?", "options": ["cursor", "offset"], "required": true }
-            ]}))
-        ]})],
+        vec![
+            json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+                { "spawnChild": { "command": "echo leak > leak.txt" } },
+                { "sleepMs": 200 },
+                structured(turn_question("D-1", "Cursor or offset?"))
+            ]}),
+        ],
     );
     let engine = env.engine().await;
     let task = engine
@@ -901,41 +922,47 @@ async fn planning_with_approval_asks_waits_revises_and_leaves_no_files() {
         .unwrap();
 
     let t = run_to_end(&engine, &task.id).await;
-    assert_eq!(t.planning.stage, PlanningStage::Questions);
-    assert_eq!(t.planning.questions.len(), 1);
+    assert_eq!(t.planning.stage, PlanningStage::Discussing);
+    let d = &t.planning.discussion;
+    assert_eq!(d.nodes.len(), 1);
+    assert_eq!(d.question.as_ref().unwrap().text, "Cursor or offset?");
+    assert!(d.pending.is_none() && d.session.is_some() && d.turns == 1);
     assert!(
         !env.worktree(&task.id).join("leak.txt").exists(),
         "a planning agent's file survived"
     );
+    assert!(
+        engine.reply(&task.id, "  ").await.is_err(),
+        "a reply needs words"
+    );
 
-    let unanswered = engine.answer_questions(&task.id, vec![]).await;
-    assert!(unanswered.is_err(), "a required question needs an answer");
-    engine
-        .answer_questions(
-            &task.id,
-            vec![(
-                "q1".into(),
-                Answer {
-                    choice: Some("cursor".into()),
-                    note: None,
-                },
-            )],
-        )
-        .await
-        .unwrap();
+    engine.reply(&task.id, "cursor, please").await.unwrap();
     engine.wait_idle(&task.id).await;
     let t = engine.get_task(&task.id).await.unwrap().unwrap();
     assert_eq!(
         t.planning.stage,
         PlanningStage::PlanReady,
-        "waits for approval"
+        "the discussion ended, and the plan waits for approval"
     );
+    // The second turn resumed the first turn's session and carried the reply.
+    let second = &env.prompts_with("# Planning: discussion turn 2")[0];
+    assert_eq!(second["resume"], true);
+    assert!(
+        second["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("cursor, please")
+    );
+    let words = engine.discussion(&task.id).await.unwrap();
+    let said: Vec<_> = words.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[1] == "cursor, please" && said[2].starts_with("Decided"));
     assert!(
         env.prompts_with("# Planning: implementation plan")[0]["prompt"]
             .as_str()
             .unwrap()
-            .contains("cursor"),
-        "the answer must reach the plan prompt"
+            .contains("**cursor**"),
+        "the decision must reach the plan prompt"
     );
 
     engine.revise_plan(&task.id, "more detail").await.unwrap();
@@ -948,6 +975,122 @@ async fn planning_with_approval_asks_waits_revises_and_leaves_no_files() {
     engine.wait_idle(&task.id).await;
     let t = engine.get_task(&task.id).await.unwrap().unwrap();
     assert_eq!(t.phase, Phase::HumanReview);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plan_step_sends_missed_decisions_back_once_and_skip_goes_straight_to_the_plan() {
+    let env = Env::new().await;
+    let missed = json!({ "whenPrompt": "# Planning: implementation plan", "onceFile": env.once("missed"),
+        "steps": [structured(json!({ "plan": "", "missed": [
+            { "question": "What page size?", "recommendation": "50", "why": "the plan needs it" }
+        ] }))] });
+    let third = json!({ "whenPrompt": "# Planning: discussion turn 3", "steps": [
+        structured(json!({ "kind": "done", "message": "Done", "nodes": [
+            { "id": "D-1", "question": "Cursor or offset?", "recommendation": "", "dependsOn": [],
+              "status": "resolved", "decision": "cursor" },
+            { "id": "D-2", "question": "What page size?", "recommendation": "50", "dependsOn": [],
+              "status": "resolved", "decision": "50" }
+        ] }))
+    ]});
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Missed", "", env.agent(1, vec![missed, third]), true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    engine.reply(&task.id, "cursor").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    // The plan step found D-2 missing: the discussion took it up on its own and settled it.
+    let d = &t.planning.discussion;
+    assert!(d.missed_used, "{t:?}");
+    assert_eq!(d.nodes.len(), 2);
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady, "{t:?}");
+    let turn3 = &env.prompts_with("# Planning: discussion turn 3")[0];
+    assert!(
+        turn3["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("What page size?")
+    );
+    // The second plan prompt may not send anything back again.
+    let plans = env.prompts_with("# Planning: implementation plan");
+    assert_eq!(plans.len(), 2);
+    assert!(
+        plans[1]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("`missed` stays empty")
+    );
+
+    // Skip: no turns at all, straight to the plan.
+    let skip = engine
+        .create_task("Skip", "", env.agent(1, vec![]), true)
+        .await
+        .unwrap();
+    engine.skip_discussion(&skip.id).await.unwrap();
+    engine.wait_idle(&skip.id).await;
+    let t = engine.get_task(&skip.id).await.unwrap().unwrap();
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady);
+    assert!(t.planning.discussion.skipped && t.planning.discussion.turns == 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_drops_a_decision_gets_a_repair_and_a_lost_session_starts_fresh() {
+    let env = Env::new().await;
+    // Turn 2 first answers without D-1 (refused: repair), then properly.
+    let dropped = json!({ "whenPrompt": "# Planning: discussion turn 2", "onceFile": env.once("drop"),
+        "steps": [structured(json!({ "kind": "question", "message": "Next",
+            "question": { "text": "Size?", "options": [], "recommendation": "50", "why": "", "node": "D-2" },
+            "nodes": [{ "id": "D-2", "question": "Size?", "recommendation": "50", "dependsOn": [], "status": "open" }] }))] });
+    let repaired = json!({ "whenPrompt": "the tree lost D-1", "steps": [
+        structured(json!({ "kind": "question", "message": "Next",
+            "question": { "text": "Size?", "options": [], "recommendation": "50", "why": "", "node": "D-2" },
+            "nodes": [
+                { "id": "D-1", "question": "Cursor or offset?", "recommendation": "", "dependsOn": [],
+                  "status": "resolved", "decision": "cursor" },
+                { "id": "D-2", "question": "Size?", "recommendation": "50", "dependsOn": ["D-1"], "status": "open" }
+            ] }))
+    ]});
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Tree", "", env.agent(1, vec![dropped, repaired]), true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    engine.reply(&task.id, "cursor").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    let ids: Vec<_> = t
+        .planning
+        .discussion
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .collect();
+    assert_eq!(ids, ["D-1", "D-2"], "{t:?}");
+    assert_eq!(t.planning.stage, PlanningStage::Discussing);
+
+    // The planning CLI changed: the next turn starts a fresh session with the transcript.
+    TaskStore::new(&env.project)
+        .update(&task.id, |t| {
+            t.planning.discussion.session = Some(ca_core::task::DiscussionSession {
+                id: "other".into(),
+                provider: ca_core::Provider::Claude,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    engine.reply(&task.id, "50").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let turn3 = env.prompts_with("# Planning: discussion turn 3");
+    assert_eq!(
+        turn3[0]["resume"], false,
+        "a session from another CLI is not resumed"
+    );
+    let prompt = turn3[0]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("# The discussion so far") && prompt.contains("**The user:** cursor"));
 }
 
 // 8 ------------------------------------------------------------------------------------------
@@ -1487,7 +1630,7 @@ async fn skipping_a_halted_subtask_drops_its_partial_work() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn answering_right_as_the_driver_stops_is_not_lost() {
+async fn replying_right_as_the_driver_stops_is_not_lost() {
     for _ in 0..5 {
         let env = Env::new().await;
         let engine = env.engine().await;
@@ -1497,33 +1640,21 @@ async fn answering_right_as_the_driver_stops_is_not_lost() {
             .unwrap();
         let mut events = engine.subscribe();
         engine.start(&task.id).await.unwrap();
-        // Answer the moment the questions are written, while the driver is still leaving.
+        // Reply the moment the first turn is written, while the driver is still leaving.
         loop {
             let _ = events.recv().await;
             let t = engine.get_task(&task.id).await.unwrap().unwrap();
-            if t.planning.stage == PlanningStage::Questions {
+            if t.planning.stage == PlanningStage::Discussing {
                 break;
             }
         }
-        engine
-            .answer_questions(
-                &task.id,
-                vec![(
-                    "q1".into(),
-                    Answer {
-                        choice: Some("cursor".into()),
-                        note: None,
-                    },
-                )],
-            )
-            .await
-            .unwrap();
+        engine.reply(&task.id, "cursor").await.unwrap();
         engine.wait_idle(&task.id).await;
         let t = engine.get_task(&task.id).await.unwrap().unwrap();
         assert_eq!(
             t.planning.stage,
             PlanningStage::PlanReady,
-            "the answer was dropped"
+            "the reply was dropped"
         );
     }
 }

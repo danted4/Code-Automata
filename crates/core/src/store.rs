@@ -306,6 +306,7 @@ fn upgrade_v3(task: &mut Value) {
         return;
     };
     obj.insert("schema".into(), Value::from(SCHEMA));
+    upgrade_questions(obj);
     let round = obj
         .get("subtasks")
         .and_then(Value::as_array)
@@ -376,6 +377,65 @@ fn upgrade_v3(task: &mut Value) {
         if let Some(review) = review.as_object_mut() {
             review.insert("findings".into(), Value::Array(ledger));
         }
+    }
+}
+
+/// 3.2's planning asked its questions in one batch. Each becomes a decision in the planning
+/// discussion: an answered one resolved (its choice and note as the decision), an unanswered one
+/// open. Questions waiting for answers leave the task discussing (the user's next reply starts a
+/// turn); answered ones leave it decided, with the plan next.
+fn upgrade_questions(task: &mut Map<String, Value>) {
+    let Some(Value::Object(planning)) = task.get_mut("planning") else {
+        return;
+    };
+    let questions = match planning.remove("questions") {
+        Some(Value::Array(q)) => q,
+        _ => Vec::new(),
+    };
+    let nodes: Vec<Value> = questions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, q)| {
+            let text = q.get("text")?.as_str()?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let answer = q.get("answer");
+            let pick = |k: &str| {
+                answer
+                    .and_then(|a| a.get(k))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+            };
+            let decision = match (pick("choice"), pick("note")) {
+                (Some(c), Some(n)) => Some(format!("{c} ({n})")),
+                (Some(c), None) => Some(c.to_string()),
+                (None, Some(n)) => Some(n.to_string()),
+                (None, None) => None,
+            };
+            let mut node = serde_json::json!({
+                "id": format!("D-{}", i + 1),
+                "question": text,
+                "status": if decision.is_some() { "resolved" } else { "open" },
+            });
+            if let Some(d) = decision {
+                node["decision"] = Value::from(d);
+            }
+            Some(node)
+        })
+        .collect();
+    if !nodes.is_empty() {
+        planning.insert("discussion".into(), serde_json::json!({ "nodes": nodes }));
+    }
+    let stage = planning.get("stage").and_then(Value::as_str);
+    let renamed = match stage {
+        Some("questions") => Some("discussing"),
+        Some("answered") => Some("decided"),
+        _ => None,
+    };
+    if let Some(r) = renamed {
+        planning.insert("stage".into(), Value::from(r));
     }
 }
 

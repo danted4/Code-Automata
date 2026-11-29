@@ -7,7 +7,7 @@ use ca_core::CoreError;
 use ca_core::agent::{Outcome, OutcomeKind};
 use ca_core::engine::lock::ProjectLock;
 use ca_core::engine::output::{
-    DevOut, PlanOut, QaOut, QuestionsOut, SubtasksOut, TriageOut, TriageVerdict, read_output,
+    DevOut, PlanOut, QaOut, SubtasksOut, TriageOut, TriageVerdict, TurnOut, read_output,
 };
 use ca_core::engine::settings::Settings;
 use common::TempRepo;
@@ -252,15 +252,37 @@ fn validators_enforce_the_rules() {
     );
     assert_eq!(read_output::<QaOut>(&in_text).unwrap().findings.len(), 1);
 
-    let q = outcome(
+    let turn = outcome(
         "",
         Some(
-            json!({ "questions": [ { "id": "q1", "text": "Which?", "options": ["a", "b"], "required": true } ] }),
+            json!({ "kind": "question", "message": "First:", "question": {
+            "text": "Which?", "options": ["a", "b"], "recommendation": "a", "why": "w", "node": "D-1" },
+            "nodes": [{ "id": "D-1", "question": "Which?", "recommendation": "a", "dependsOn": [], "status": "open" }] }),
         ),
     );
-    assert_eq!(read_output::<QuestionsOut>(&q).unwrap().questions.len(), 1);
-    let empty_q = outcome("", Some(json!({ "questions": [] })));
-    assert!(read_output::<QuestionsOut>(&empty_q).is_err());
+    assert_eq!(read_output::<TurnOut>(&turn).unwrap().nodes.len(), 1);
+    let no_question = outcome(
+        "",
+        Some(json!({ "kind": "question", "message": "m", "nodes": [] })),
+    );
+    assert!(read_output::<TurnOut>(&no_question).is_err());
+    // Codex sends optional fields as null.
+    let nulls = outcome(
+        "",
+        Some(
+            json!({ "kind": "done", "message": "Done", "question": null, "nodes": [
+            { "id": "D-1", "question": "Which?", "recommendation": "", "dependsOn": [],
+              "status": "resolved", "decision": "a", "prunedWhy": null }] }),
+        ),
+    );
+    assert!(read_output::<TurnOut>(&nulls).is_ok());
+    let missed = outcome(
+        "",
+        Some(
+            json!({ "plan": "", "missed": [{ "question": "Size?", "recommendation": "50", "why": "" }] }),
+        ),
+    );
+    assert_eq!(read_output::<PlanOut>(&missed).unwrap().missed.len(), 1);
 
     let dev = outcome("Done.\n{\"summary\": \"added x\", \"handoff\": \"\"}", None);
     assert_eq!(read_output::<DevOut>(&dev).unwrap().summary, "added x");

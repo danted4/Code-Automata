@@ -14,8 +14,8 @@ use serde_json::Value;
 
 use super::limits::{self, Limit, LimitScope, now_secs};
 use super::output::{
-    AgentOutput, DevOut, PlanOut, QaOut, QuestionsOut, SubtaskKindOut, SubtasksOut, TriageOut,
-    TriageVerdict, read_output,
+    AgentOutput, DevOut, PlanOut, QaOut, SubtaskKindOut, SubtasksOut, TriageOut, TriageVerdict,
+    TurnOut, read_output,
 };
 use super::reconcile::process_started;
 use super::runlog::{RunLogLine, RunLogWriter};
@@ -29,7 +29,7 @@ use crate::agent::{self, Access, AgentEvent, Outcome, OutcomeKind, RunRequest};
 use crate::error::{CoreError, Result};
 use crate::git::{self, Worktrees};
 use crate::task::{
-    ENGINE_REVIEW_ID, Phase, PlanningStage, Question, Run, RunKind, RunState, Subtask, SubtaskKind,
+    ENGINE_REVIEW_ID, Phase, PlanningStage, Run, RunKind, RunState, Subtask, SubtaskKind,
     SubtaskStatus, Task,
 };
 use crate::transitions::{Mover, apply_move};
@@ -376,7 +376,7 @@ async fn run_agent(
     control: &Control,
 ) -> Result<bool> {
     let (kind, subtask_id, access) = match &step {
-        AgentStep::Questions | AgentStep::Plan => (RunKind::Plan, None, Access::ReadOnly),
+        AgentStep::Turn | AgentStep::Plan => (RunKind::Plan, None, Access::ReadOnly),
         AgentStep::Subtasks => (RunKind::SubtaskGen, None, Access::ReadOnly),
         AgentStep::Dev(s) => (RunKind::Dev, Some(s.clone()), Access::Full),
         AgentStep::Qa(s) => (RunKind::Qa, Some(s.clone()), Access::Review),
@@ -466,38 +466,112 @@ async fn run_agent(
     let layout = &pctx;
 
     match step {
-        AgentStep::Questions => {
-            let Attempt::Answer(q) =
-                attempt::<QuestionsOut>(&ctx, &task, prompts::questions(&task, layout), None)
-                    .await?
+        AgentStep::Turn => {
+            // The session that holds the conversation, if this phase's CLI made it and resumes.
+            let caps = agent::capabilities(provider);
+            let session = task
+                .planning
+                .discussion
+                .session
+                .as_ref()
+                .filter(|s| s.provider == provider && caps.resume)
+                .map(|s| s.id.clone());
+            let recent = if session.is_some() {
+                String::new()
+            } else {
+                // A fresh session gets the last turns from the transcript.
+                let dir = inner.store.task_dir(id)?;
+                let entries = super::discussion::read(&dir).await.unwrap_or_default();
+                super::discussion::recent_text(&entries, 12)
+            };
+            let prompt = prompts::turn(&task, session.is_some(), &recent, layout);
+            let check = |v: &TurnOut| super::step::check_turn(&task, v);
+            let resumed = session.is_some();
+            let Attempt::Answer(out) =
+                attempt_checked::<TurnOut>(&ctx, &task, prompt, session, &check).await?
             else {
+                if resumed {
+                    forget_failed_session(inner, id).await;
+                }
                 return Ok(false);
             };
+            let dir = inner.store.task_dir(id)?;
+            let entry = super::discussion::DiscussionEntry {
+                at: now_ms(),
+                by: super::discussion::Speaker::Agent,
+                kind: Some(out.kind),
+                text: out.message.trim().to_string(),
+                question: out.question.as_ref().map(|q| crate::task::TurnQuestion {
+                    text: q.text.trim().to_string(),
+                    options: q.options.clone(),
+                    recommendation: q.recommendation.trim().to_string(),
+                    why: q.why.trim().to_string(),
+                    node: q.node.clone(),
+                }),
+            };
+            if let Err(e) = super::discussion::append(&dir, &entry).await {
+                log::warn!("task {id}: could not write the discussion: {e}");
+            }
             finish(&ctx, |t| {
-                t.planning.questions = q
-                    .questions
-                    .into_iter()
-                    .map(|q| Question {
-                        id: q.id,
-                        text: q.text,
-                        options: q.options,
-                        required: q.required,
-                        answer: None,
-                    })
-                    .collect();
-                t.planning.stage = PlanningStage::Questions;
-                Ok(())
+                // The run's session (recorded as the agent started) is the one to resume.
+                let session = t
+                    .run
+                    .as_ref()
+                    .and_then(|r| r.session_id.clone())
+                    .map(|id| crate::task::DiscussionSession { id, provider });
+                super::step::apply_turn(t, out, session)
             })
             .await
         }
         AgentStep::Plan => {
+            let revising = task.planning.revision.is_some();
             let prompt = match &task.planning.revision {
                 Some(feedback) => prompts::plan_revision(&task, feedback, layout),
                 None => prompts::plan(&task, settings, layout),
             };
-            let Attempt::Answer(p) = attempt::<PlanOut>(&ctx, &task, prompt, None).await? else {
+            // Missed decisions go back to the discussion once, and never from a revision.
+            let send_back = !revising && prompts::may_send_back(&task);
+            let check =
+                |p: &PlanOut| {
+                    if !p.missed.is_empty() && !send_back {
+                        Err("write the plan now; list what is still open under `## Open questions` \
+                         and leave `missed` empty"
+                        .to_string())
+                    } else {
+                        Ok(())
+                    }
+                };
+            let Attempt::Answer(p) =
+                attempt_checked::<PlanOut>(&ctx, &task, prompt, None, &check).await?
+            else {
                 return Ok(false);
             };
+            if send_back && !p.missed.is_empty() {
+                let dir = inner.store.task_dir(id)?;
+                let missed = p.missed.clone();
+                let mut note = String::new();
+                let done = finish(&ctx, |t| {
+                    note = super::step::apply_missed(t, &missed)?;
+                    Ok(())
+                })
+                .await?;
+                let entry = super::discussion::DiscussionEntry {
+                    at: now_ms(),
+                    by: super::discussion::Speaker::Engine,
+                    kind: None,
+                    text: note,
+                    question: None,
+                };
+                if let Err(e) = super::discussion::append(&dir, &entry).await {
+                    log::warn!("task {id}: could not write the discussion: {e}");
+                }
+                return Ok(done);
+            }
+            // A repaired answer that still sent decisions back without a plan cannot be used.
+            if let Err(e) = super::output::check_plan_text(&p.plan) {
+                fail_run(&ctx, &format!("the agent's answer could not be used: {e}")).await?;
+                return Ok(false);
+            }
             finish(&ctx, |t| {
                 t.planning.plan = Some(p.plan);
                 t.planning.revision = None;
@@ -638,6 +712,19 @@ async fn run_agent(
             Ok(done)
         }
     }
+}
+
+/// A resumed discussion turn failed: its session may be expired or unknown, so the next turn
+/// starts a fresh one (with the transcript) instead of failing the same way again.
+async fn forget_failed_session(inner: &Inner, id: &str) {
+    let _ = inner
+        .update(id, |t| {
+            if t.run.as_ref().is_some_and(|r| r.state == RunState::Failed) {
+                t.planning.discussion.session = None;
+            }
+            Ok(())
+        })
+        .await;
 }
 
 /// Hold a finished step's learnings on the task (written to the project memory when it is done).
