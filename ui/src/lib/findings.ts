@@ -114,11 +114,16 @@ export type DecisionView = {
   cost: { dev: string | null; qa: string | null };
 };
 
-export function decisionView(task: Task): DecisionView | null {
+/**
+ * `counted` is the repositories whose checks count (`reposToCheck`, as the engine decides): an old
+ * failed entry of a workspace repository the task no longer changes does not make a round.
+ */
+export function decisionView(task: Task, counted: string[]): DecisionView | null {
   const decision = task.review?.decision;
   if (!decision) return null;
   const review = (task.subtasks ?? []).find((s) => s.id === ENGINE_REVIEW_ID);
-  const checks = Object.values(task.review?.checks ?? {});
+  const all = task.review?.checks ?? {};
+  const checks = counted.map((r) => all[r]).filter((c) => !!c);
   return {
     reason: REASONS[decision.reason],
     round: reviewRound(task),
@@ -144,14 +149,17 @@ export function roundRequest(
   return { accept, sendsBack };
 }
 
+/** What a QA subtask raised in its latest run: the findings it raised in the current round. */
+export function raisedBy(task: Task, subtaskId: string): Finding[] {
+  const round = reviewRound(task);
+  return findings(task).filter((f) => f.raisedBy === subtaskId && f.round === round);
+}
+
 /** The QA subtask's one-line result: what it raised, or that it found nothing new. */
 export function verdictText(task: Task, subtaskId: string): string | null {
   const sub = (task.subtasks ?? []).find((s) => s.id === subtaskId);
-  const v = sub?.verdict;
-  if (!v) return null;
-  const raised = (v.raised ?? [])
-    .map((id) => findings(task).find((f) => f.id === id))
-    .filter((f): f is Finding => !!f);
+  if (!sub?.verdict) return null;
+  const raised = raisedBy(task, subtaskId);
   const toFix = raised.filter((f) => f.kind === 'fix').length;
   if (raised.length === 0) return 'Nothing new';
   if (toFix === 0) return `${raised.length} noted`;

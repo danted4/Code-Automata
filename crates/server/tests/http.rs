@@ -1826,8 +1826,20 @@ async fn a_review_that_closes_nothing_waits_for_the_users_decision() {
             { "id": "F-1", "said": "fixed", "why": "" }
         ] }))
     ]});
+    // The engine's review, which rules on every open finding, agrees they are not fixed.
+    let judge = json!({ "whenPrompt": "(qa-review)", "steps": [
+        structured(json!({ "summary": "agree", "findings": [], "rulings": [
+            { "id": "F-1", "status": "open", "why": "agree" },
+            { "id": "F-2", "status": "open", "why": "agree" }
+        ] }))
+    ]});
     let id = h
-        .create(p, "Stuck", h.agent(1, vec![first, stuck, rework]), false)
+        .create(
+            p,
+            "Stuck",
+            h.agent(1, vec![first, stuck, judge, rework]),
+            false,
+        )
         .await;
     let start = h
         .call("POST", &format!("/api/tasks/{id}/start"), p, None)

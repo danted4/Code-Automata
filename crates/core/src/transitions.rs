@@ -118,10 +118,7 @@ fn replan(task: &mut Task) {
     task.subtasks.clear();
     // The findings are about work the new plan replaces: the planner sees them, the ledger starts
     // empty.
-    let review = std::mem::take(&mut task.review);
-    if !review.findings.is_empty() {
-        task.planning.previous_findings = review.findings;
-    }
+    task.planning.previous_findings = std::mem::take(&mut task.review).findings;
     task.run = None;
     task.planning.stage = crate::task::PlanningStage::PlanReady;
     task.planning.hold = true;

@@ -583,7 +583,8 @@ test('16. review that keeps finding the same problem waits for a decision', asyn
       structured({
         summary: 'reviewed',
         findings: [],
-        rulings: [],
+        // It rules on every open finding (in the first round there are none yet).
+        rulings: [{ id: 'F-1', status: 'open', why: 'still helo' }],
         recommendation: 'Accept it: a typo in a fixture.',
       }),
     ],

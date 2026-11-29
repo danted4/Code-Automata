@@ -534,14 +534,9 @@ async fn run_agent(
                     .collect();
                 // Review always ends with the engine's own: a cold read of the whole diff against
                 // the task description, which does not depend on what the plan thought to check.
-                let mut review = Subtask::new(
-                    ENGINE_REVIEW_ID,
-                    SubtaskKind::Qa,
-                    "Engine code review",
-                    "Review the task's whole diff against the task description.",
-                );
-                review.progress_label = Some("Reviewing the whole diff".into());
-                t.subtasks.push(review);
+                t.subtasks.push(super::step::engine_review());
+                // The earlier attempt's findings have served the new plan.
+                t.planning.previous_findings.clear();
                 Ok(())
             })
             .await
@@ -553,7 +548,12 @@ async fn run_agent(
             } else {
                 prompts::qa(&task, &sub, layout)
             };
-            let Attempt::Answer(v) = attempt::<QaOut>(&ctx, &task, prompt, None).await? else {
+            // Every finding it must rule on gets a ruling: a missing one costs a repair turn (and
+            // after it counts as unruled, never as "not fixed").
+            let check = |v: &QaOut| super::step::check_rulings(&task, &sub_id, v);
+            let Attempt::Answer(v) =
+                attempt_checked::<QaOut>(&ctx, &task, prompt, None, &check).await?
+            else {
                 return Ok(false);
             };
             let learnings = v.learnings.clone();
@@ -791,6 +791,19 @@ async fn attempt<T: AgentOutput>(
     prompt: String,
     session: Option<String>,
 ) -> Result<Attempt<T>> {
+    attempt_checked(ctx, task, prompt, session, &|_: &T| Ok(())).await
+}
+
+/// [`attempt`], with `check` for what the answer's own validation cannot know (it needs the task):
+/// an answer that fails it gets the repair turn, and the repaired answer is used even if it still
+/// fails it.
+async fn attempt_checked<T: AgentOutput>(
+    ctx: &Ctx<'_>,
+    task: &Task,
+    prompt: String,
+    session: Option<String>,
+    check: &(dyn Fn(&T) -> std::result::Result<(), String> + Sync),
+) -> Result<Attempt<T>> {
     let caps = agent::capabilities(run_agent_config(task).provider);
     let schema = caps.structured_output.then(|| {
         if ctx.settings.use_project_memory {
@@ -816,7 +829,10 @@ async fn attempt<T: AgentOutput>(
         return Ok(Attempt::Stopped);
     }
     let error = match read_output::<T>(&outcome) {
-        Ok(answer) => return Ok(Attempt::Answer(answer)),
+        Ok(answer) => match check(&answer) {
+            Ok(()) => return Ok(Attempt::Answer(answer)),
+            Err(e) => e,
+        },
         Err(e) => e,
     };
     // One repair turn, in the same session when the provider resumes.
@@ -1126,10 +1142,11 @@ async fn execute(
     // What the run cost, by phase (only some CLIs report it).
     let kind = task.run.as_ref().map_or(RunKind::Dev, |r| r.kind);
     let cost = outcome.cost_usd;
+    let finished = matches!(outcome.kind, OutcomeKind::Completed);
     // Bookkeeping only: a task deleted meanwhile, say, must not turn the run into a failure.
     if let Err(e) = inner
         .update(ctx.id, |t| {
-            t.usage.for_kind(kind).add(cost);
+            t.usage.for_kind(kind).add(cost, finished);
             Ok(())
         })
         .await

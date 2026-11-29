@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
 import { decisionView, roundRequest } from '@/lib/findings';
+import { reposToCheck } from '@/lib/review-summary';
 import { act, useTask } from '@/store/task-store';
 import { useTaskViewStore } from '@/store/task-view-store';
 import { FindingItem } from './findings-list';
@@ -38,7 +39,7 @@ export function ReviewDecisionModal({ taskId, open, onOpenChange }: TaskModalPro
   const [note, setNote] = useState('');
   const [confirmReplan, setConfirmReplan] = useState(false);
   if (!task) return null;
-  const view = decisionView(task);
+  const view = decisionView(task, reposToCheck(task));
 
   if (!view) {
     return (

@@ -619,17 +619,19 @@ fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
         }
         s.push('\n');
     }
+    // The judge (the engine's review, or without one the last QA subtask) rules on all.
+    let raised_by = raised_by.filter(|me| super::step::judge(task) != Some(me));
     match raised_by {
         Some(me) => {
             let mine: Vec<&str> = open
                 .iter()
-                .filter(|f| f.raised_by == me)
+                .filter(|f| f.raised_by == me && f.kind == crate::task::FindingKind::Fix)
                 .map(|f| f.id.as_str())
                 .collect();
             if !mine.is_empty() {
                 let _ = writeln!(
                     s,
-                    "Rule on each finding you raised ({}): `closed` when it is fixed (check it, \
+                    "Rule on each finding to fix that you raised ({}): `closed` when it is fixed (check it, \
                      do not take dev's word), `open` when it is not, `dispute_accepted` when dev's \
                      reason holds. You may rule on the others too.",
                     mine.join(", ")
@@ -638,7 +640,8 @@ fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
         }
         None => {
             s.push_str(
-                "Rule on every finding above: `closed` when it is fixed (check it, do not take \
+                "Rule on every finding to fix above (notes and findings for the person need no \
+                 ruling): `closed` when it is fixed (check it, do not take \
                  dev's word), `open` when it is not, `dispute_accepted` when dev's reason holds, \
                  `duplicate` (with `of`) when it repeats another.\n",
             );
@@ -699,14 +702,29 @@ pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
 /// checklist, no other reviewer's verdict), and from the second round a ruling on every open
 /// finding.
 pub fn qa_review(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String {
-    let round = task.review_round();
-    let limit = settings.rework_limit();
+    // What is left before the user decides: the count restarts with a user's rework, and a round
+    // the user allowed runs past the limit.
+    let budget = if task.review.granted {
+        "This is the one extra round the user allowed; after it the user decides what happens \
+         to findings still open."
+            .to_string()
+    } else {
+        let left = settings
+            .rework_limit()
+            .saturating_sub(task.review.rework_count);
+        match left {
+            0 => "No automatic rework round is left: findings to fix still open after your review \
+                  go to the user."
+                .to_string(),
+            1 => "One automatic rework round is left before the user decides.".to_string(),
+            n => format!("{n} automatic rework rounds are left before the user decides."),
+        }
+    };
     format!(
         "You are a code reviewer. Review the task's whole change, cold: you get the task, not \
          the plan, so read the change as someone who has to live with it.\n\n{}\n{}{}{}\n\
          # Your check: Engine code review ({ENGINE_REVIEW_ID})\n\n\
-         This is review round {round}, of up to {} (the first plus {limit} automatic rework \
-         rounds).\n\n\
+         {}\n\n\
          Read the whole diff and the code around it. Look for what the task asks for and does \
          not do, bugs and failure paths (what the user sees when each call fails), \
          regressions in code the change touched, and the same mistake repeated elsewhere. \
@@ -718,7 +736,7 @@ pub fn qa_review(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> S
         base_block(task),
         checks_block(task),
         ledger_block(task, None),
-        limit + 1,
+        budget,
         learnings_note(ctx),
         output_instructions::<QaOut>()
     )
@@ -869,24 +887,31 @@ mod tests {
             .find(|s| s.status == SubtaskStatus::Done)
             .unwrap();
         done.unverified = vec!["Escape with a dialog open".into()];
+        // The only QA subtask judges: it rules on everything.
+        let judge = qa(&t, &t.subtasks[2], &PromptContext::default());
+        assert!(judge.contains("Rule on every finding to fix above"));
+        t.subtasks.push(crate::engine::step::engine_review());
         let p = qa(&t, &t.subtasks[2], &PromptContext::default());
         assert!(p.contains("git diff abc123..HEAD"));
         assert!(p.contains("everything you change is discarded"));
         assert!(p.contains("against the task description"));
         assert!(p.contains("F-1: the cursor is ignored (src/api.rs:4)"));
-        assert!(p.contains("Rule on each finding you raised (F-1)"));
+        assert!(p.contains("Rule on each finding to fix that you raised (F-1)"));
         assert!(p.contains("Escape with a dialog open"));
         assert!(p.contains("\"rulings\""));
         assert!(p.contains("dev-1: Cursor query"));
 
         let review = qa_review(&t, &Settings::default(), &PromptContext::default());
         assert!(review.contains("(qa-review)"));
-        assert!(review.contains("Rule on every finding above"));
+        assert!(review.contains("Rule on every finding to fix above"));
         assert!(
             !review.contains("# Approved plan"),
             "the engine's review is cold"
         );
-        assert!(review.contains("of up to 6"));
+        assert!(review.contains("5 automatic rework rounds are left"));
+        t.review.granted = true;
+        let granted = qa_review(&t, &Settings::default(), &PromptContext::default());
+        assert!(granted.contains("the one extra round the user allowed"));
     }
 
     #[test]

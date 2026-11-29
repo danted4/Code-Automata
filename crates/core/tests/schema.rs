@@ -434,9 +434,11 @@ async fn a_schema_3_file_gets_its_findings_as_a_ledger() {
     json["subtasks"][1]["finishedAt"] = json!(1764000650000_i64);
     json["subtasks"][2]["status"] = json!("done");
     json["subtasks"][2]["finishedAt"] = json!(1764000700000_i64);
-    json["subtasks"][2]["verdict"] = json!({ "passed": false, "summary": "two problems", "findings": ["page 2 repeats page 1", "next is missing"] });
+    json["subtasks"][2]["verdict"] = json!({ "passed": false, "summary": "two problems",
+        "findings": ["page 2 repeats page 1", "  ", "next is missing", ""] });
+    // A 3.2 planner subtask that happened to be called what the engine's review is now.
     json["subtasks"].as_array_mut().unwrap().push(json!({
-        "id": "qa-2", "kind": "qa", "title": "Read it", "detail": "d", "status": "done",
+        "id": "qa-review", "kind": "qa", "title": "Read it", "detail": "d", "status": "done",
         "finishedAt": 1764000710000_i64,
         "verdict": { "passed": true, "summary": "fine", "findings": ["names could be clearer"] }
     }));
@@ -461,15 +463,13 @@ async fn a_schema_3_file_gets_its_findings_as_a_ledger() {
         ]
     );
     assert_eq!(task.review.findings[0].scenario, "page 2 repeats page 1");
-    assert_eq!(
-        task.subtask("qa-1")
-            .unwrap()
-            .verdict
-            .as_ref()
-            .unwrap()
-            .raised,
-        ["F-1", "F-2"]
+    assert!(
+        task.review.findings[..2]
+            .iter()
+            .all(|f| f.raised_by == "qa-1")
     );
+    assert_eq!(task.subtask("qa-review-planned").unwrap().title, "Read it");
+    assert_eq!(task.review.findings[2].raised_by, "qa-review-planned");
 
     store.update(&id, |_| Ok(())).await.unwrap();
     let after = read_task_json(&project, &id);

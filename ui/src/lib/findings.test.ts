@@ -86,13 +86,19 @@ describe('findings', () => {
   it('describes a QA verdict from the findings it raised', () => {
     const t = task({
       subtasks: [
-        sub({ id: 'qa-1', kind: 'qa', verdict: { summary: 's', raised: ['F-1', 'F-2'] } }),
+        sub({ id: 'qa-1', kind: 'qa', verdict: { summary: 's' } }),
         sub({ id: 'qa-2', kind: 'qa', verdict: { summary: 's' } }),
-        sub({ id: 'qa-3', kind: 'qa', verdict: { summary: 's', raised: ['F-2'] } }),
+        sub({ id: 'qa-3', kind: 'qa', verdict: { summary: 's' } }),
       ],
       review: {
         reworkCount: 0,
-        findings: [finding({ id: 'F-1' }), finding({ id: 'F-2', kind: 'note' })],
+        findings: [
+          finding({ id: 'F-1' }),
+          finding({ id: 'F-2', kind: 'note' }),
+          finding({ id: 'F-3', kind: 'note', raisedBy: 'qa-3' }),
+          // Raised in an earlier round: not this run's.
+          finding({ id: 'F-4', raisedBy: 'qa-3', round: 0 }),
+        ],
       },
     });
     expect(verdictText(t, 'qa-1')).toBe('1 to fix, 1 noted');
@@ -130,11 +136,11 @@ describe('decisionView', () => {
   });
 
   it('is null unless the task waits for a decision', () => {
-    expect(decisionView(task())).toBeNull();
+    expect(decisionView(task(), ['.'])).toBeNull();
   });
 
   it('shows why, the open findings to fix, the advice and the cost', () => {
-    const v = decisionView(waiting)!;
+    const v = decisionView(waiting, ['.'])!;
     expect(v.reason).toMatch(/fixed none/);
     expect(v.open.map((f) => f.id)).toEqual(['F-1', 'F-2']);
     expect(v.recommendation).toMatch(/Replan/);
@@ -143,7 +149,7 @@ describe('decisionView', () => {
   });
 
   it('sends back what is not ticked to accept', () => {
-    const v = decisionView(waiting)!;
+    const v = decisionView(waiting, ['.'])!;
     expect(roundRequest(v, {})).toEqual({ accept: [], sendsBack: 2 });
     expect(roundRequest(v, { 'F-2': '  known  ', 'F-9': 'x' })).toEqual({
       accept: [{ id: 'F-2', note: 'known' }],
@@ -151,13 +157,22 @@ describe('decisionView', () => {
     });
     expect(roundRequest(v, { 'F-1': '', 'F-2': '' }).sendsBack).toBe(0);
     // Failing checks always go back too.
-    const failing = decisionView({
-      ...waiting,
-      review: {
-        ...waiting.review!,
-        checks: { '.': { passed: false, summary: 'x', at: 0, commit: 'c' } },
-      },
-    })!;
-    expect(roundRequest(failing, { 'F-1': '', 'F-2': '' }).sendsBack).toBe(1);
+    const failingIn = (counted: string[]) =>
+      decisionView(
+        {
+          ...waiting,
+          review: {
+            ...waiting.review!,
+            checks: {
+              api: { passed: false, summary: 'x', at: 0, commit: 'c' },
+              web: { passed: true, summary: 'ok', at: 0, commit: 'c' },
+            },
+          },
+        },
+        counted
+      )!;
+    expect(roundRequest(failingIn(['api', 'web']), { 'F-1': '', 'F-2': '' }).sendsBack).toBe(1);
+    // A repository whose checks no longer count (its old failure stays in the file).
+    expect(roundRequest(failingIn(['web']), { 'F-1': '', 'F-2': '' }).sendsBack).toBe(0);
   });
 });

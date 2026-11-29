@@ -9,8 +9,8 @@
 
 use crate::error::Result;
 use crate::task::{
-    Decision, DecisionReason, Finding, FindingKind, FindingNote, FindingStatus, Phase,
-    PlanningStage, QaVerdict, Said, Subtask, SubtaskKind, SubtaskStatus, Task, USER,
+    Decision, DecisionReason, ENGINE_REVIEW_ID, Finding, FindingKind, FindingNote, FindingStatus,
+    Phase, PlanningStage, QaVerdict, Said, Subtask, SubtaskKind, SubtaskStatus, Task, USER,
 };
 use crate::transitions::{Mover, apply_move};
 
@@ -168,6 +168,8 @@ fn stop_reason(task: &Task, settings: &Settings) -> Option<DecisionReason> {
 }
 
 /// The last rework round closed none of the findings it was sent back with.
+/// Only a finding a reviewer explicitly ruled still open this round counts as not fixed: one no
+/// reviewer ruled on is no evidence either way.
 fn stuck(task: &Task) -> bool {
     let Some(last) = task
         .subtasks_of(SubtaskKind::Dev)
@@ -176,11 +178,58 @@ fn stuck(task: &Task) -> bool {
     else {
         return false;
     };
+    let round = task.review_round();
     !last.fixes.is_empty()
         && last.fixes.iter().all(|id| {
-            task.finding(id)
-                .is_some_and(|f| f.status == FindingStatus::Open)
+            task.finding(id).is_some_and(|f| {
+                f.status == FindingStatus::Open
+                    && f.history
+                        .iter()
+                        .any(|n| n.round == round && n.by != USER && n.said == Said::Open)
+            })
         })
+}
+
+/// The QA subtask that rules on every open finding this round: the engine's review, else (a task
+/// from 3.2 has none, and the user may skip it) the last QA subtask that is not skipped. The
+/// others rule on what they raised.
+pub fn judge(task: &Task) -> Option<&str> {
+    let live = |s: &&Subtask| s.status != SubtaskStatus::Skipped;
+    task.subtask(ENGINE_REVIEW_ID)
+        .filter(live)
+        .or_else(|| task.subtasks_of(SubtaskKind::Qa).filter(live).last())
+        .map(|s| s.id.as_str())
+}
+
+/// The earlier rounds' open findings to fix that QA subtask `sub_id` must rule on: all of them for
+/// the [`judge`], else the ones it raised. Notes and findings for the person need no ruling.
+pub fn to_rule_on<'a>(task: &'a Task, sub_id: &str) -> Vec<&'a Finding> {
+    let round = task.review_round();
+    let all = judge(task) == Some(sub_id);
+    task.review
+        .findings
+        .iter()
+        .filter(|f| f.status == FindingStatus::Open && f.kind == FindingKind::Fix)
+        .filter(|f| f.round < round && (all || f.raised_by == sub_id))
+        .collect()
+}
+
+/// The findings `out` leaves without a ruling that `sub_id` must give, as an error for a repair
+/// turn.
+pub fn check_rulings(task: &Task, sub_id: &str, out: &QaOut) -> std::result::Result<(), String> {
+    let missing: Vec<&str> = to_rule_on(task, sub_id)
+        .into_iter()
+        .map(|f| f.id.as_str())
+        .filter(|id| !out.rulings.iter().any(|r| r.id == *id))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "rule on {} too, in `rulings` (closed, open, dispute_accepted, or duplicate with `of`)",
+            missing.join(", ")
+        ))
+    }
 }
 
 /// A finding as a rework subtask and the QA prompts show it.
@@ -344,6 +393,10 @@ fn add_rework(
         .rposition(|s| s.kind == SubtaskKind::Dev)
         .map_or(0, |i| i + 1);
     task.subtasks.insert(at, sub);
+    // A task from before 3.3 gets the engine's review from its next round on.
+    if task.subtask(ENGINE_REVIEW_ID).is_none() {
+        task.subtasks.push(engine_review());
+    }
     for qa in task.subtasks.iter_mut().filter(|s| {
         s.kind == SubtaskKind::Qa && (s.status == SubtaskStatus::Done || s.skipped_reason.is_some())
     }) {
@@ -358,6 +411,18 @@ fn add_rework(
     task.run = None;
     apply_move(task, Phase::InProgress, Mover::Engine)?;
     Ok(id)
+}
+
+/// The engine's own QA subtask (see [`ENGINE_REVIEW_ID`]).
+pub fn engine_review() -> Subtask {
+    let mut review = Subtask::new(
+        ENGINE_REVIEW_ID,
+        SubtaskKind::Qa,
+        "Engine code review",
+        "Review the task's whole diff against the task description.",
+    );
+    review.progress_label = Some("Reviewing the whole diff".into());
+    review
 }
 
 /// Stop for the user: the open findings wait for a decision in AI review.
@@ -458,7 +523,16 @@ pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> 
             RulingStatus::DisputeAccepted => Said::DisputeAccepted,
             RulingStatus::Duplicate => Said::Duplicate,
         };
-        let of = r.of.filter(|of| *of != r.id && task.finding(of).is_some());
+        // A duplicate only of another open finding that is not itself one (to fix, or of the same
+        // kind): a finding cannot vanish into a closed, accepted or circular one.
+        let kind = task.finding(&r.id).map(|f| f.kind);
+        let of = r.of.filter(|of| {
+            *of != r.id
+                && task.finding(of).is_some_and(|t| {
+                    t.status == FindingStatus::Open
+                        && (t.kind == FindingKind::Fix || Some(t.kind) == kind)
+                })
+        });
         let Some(f) = task.finding_mut(&r.id) else {
             continue;
         };
@@ -484,7 +558,6 @@ pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> 
             f.duplicate_of = None;
         }
     }
-    let mut raised = Vec::new();
     for n in out.findings {
         let id = task.next_finding_id();
         task.review.findings.push(Finding {
@@ -500,7 +573,6 @@ pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> 
             duplicate_of: None,
             history: Vec::new(),
         });
-        raised.push(id);
     }
     let sub = task
         .subtask_mut(sub_id)
@@ -509,7 +581,6 @@ pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> 
     sub.finished_at = Some(crate::util::now_ms());
     sub.verdict = Some(QaVerdict {
         summary: out.summary,
-        raised,
         recommendation: out.recommendation.filter(|r| !r.trim().is_empty()),
     });
     Ok(())
@@ -810,10 +881,14 @@ mod tests {
             ],
             &[],
         );
-        assert_eq!(
-            t.subtask("qa-1").unwrap().verdict.as_ref().unwrap().raised,
-            ["F-1", "F-2"]
-        );
+        let raised: Vec<&str> = t
+            .review
+            .findings
+            .iter()
+            .filter(|f| f.raised_by == "qa-1")
+            .map(|f| f.id.as_str())
+            .collect();
+        assert_eq!(raised, ["F-1", "F-2"]);
 
         let id = apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
         assert_eq!(id, "rework-1");
@@ -886,11 +961,9 @@ mod tests {
         assert_eq!(status(&t, "F-1"), FindingStatus::Open);
         assert_eq!(status(&t, "F-2"), FindingStatus::Closed);
         assert_eq!(status(&t, "F-3"), FindingStatus::Closed);
-        assert_eq!(status(&t, "F-4"), FindingStatus::Duplicate);
-        assert_eq!(
-            t.finding("F-4").unwrap().duplicate_of.as_deref(),
-            Some("F-2")
-        );
+        // Not merged into F-2, which this round closed: a duplicate may only join an open one.
+        assert_eq!(status(&t, "F-4"), FindingStatus::Open);
+        assert!(t.finding("F-4").unwrap().duplicate_of.is_none());
         assert_eq!(
             next_step(&t, &s),
             Step::Rework(ReworkCause::Qa),
@@ -907,6 +980,7 @@ mod tests {
         apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
         finish_rework(&mut t, "c2");
         answer(&mut t, "qa-1", &[], &[("F-1", RulingStatus::Open, None)]);
+        answer(&mut t, ENGINE_REVIEW_ID, &[], &[]);
         assert_eq!(next_step(&t, &s), Step::Decide(DecisionReason::Stuck));
     }
 
@@ -952,6 +1026,7 @@ mod tests {
                 ("F-2", RulingStatus::Open, None),
             ],
         );
+        answer(&mut t, ENGINE_REVIEW_ID, &[], &[]);
         assert_eq!(
             t.finding("F-2").unwrap().status,
             FindingStatus::Accepted,
@@ -1101,6 +1176,12 @@ mod tests {
         apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
         finish_rework(&mut t, "c2");
         answer(&mut t, "qa-1", &[], &[("F-1", RulingStatus::Closed, None)]);
+        assert_eq!(
+            next_step(&t, &s),
+            Step::Agent(AgentStep::Qa(ENGINE_REVIEW_ID.into())),
+            "a 3.2-style task gets the engine's review from its first rework"
+        );
+        answer(&mut t, ENGINE_REVIEW_ID, &[], &[]);
         assert_eq!(next_step(&t, &s), Step::FinishReview);
     }
 
@@ -1113,5 +1194,139 @@ mod tests {
         assert!(t.review.findings.is_empty());
         assert_eq!(t.planning.previous_findings.len(), 1);
         t.validate().unwrap();
+    }
+
+    #[test]
+    fn without_the_engine_review_the_last_qa_rules_on_everything() {
+        let s = settings();
+        // A 3.2 task: no qa-review. The user's request is ruled on by the last QA subtask.
+        let mut t = in_review(&["qa-1", "qa-2"]);
+        answer(&mut t, "qa-1", &[], &[]);
+        answer(&mut t, "qa-2", &[], &[]);
+        t.phase = Phase::HumanReview;
+        apply_user_rework(&mut t, "Rename the endpoint", &s).unwrap();
+        assert!(
+            t.subtask(ENGINE_REVIEW_ID).is_some(),
+            "added at the next round"
+        );
+        assert_eq!(judge(&t), Some(ENGINE_REVIEW_ID));
+        // Skipped by the user: the last QA subtask that runs judges instead.
+        let review = t.subtask_mut(ENGINE_REVIEW_ID).unwrap();
+        review.status = SubtaskStatus::Skipped;
+        review.finished_at = Some(9);
+        assert_eq!(judge(&t), Some("qa-2"));
+        finish_rework(&mut t, "c2");
+        assert_eq!(
+            to_rule_on(&t, "qa-2")
+                .iter()
+                .map(|f| f.id.as_str())
+                .collect::<Vec<_>>(),
+            ["F-1"]
+        );
+        assert!(to_rule_on(&t, "qa-1").is_empty(), "qa-1 raised nothing");
+        let empty = QaOut {
+            summary: "s".into(),
+            findings: vec![],
+            rulings: vec![],
+            recommendation: None,
+            learnings: vec![],
+        };
+        assert!(
+            check_rulings(&t, "qa-2", &empty)
+                .unwrap_err()
+                .contains("F-1")
+        );
+        // A note or a finding for the person needs no ruling round after round.
+        let f = t.finding_mut("F-1").unwrap();
+        f.kind = FindingKind::Note;
+        assert!(check_rulings(&t, "qa-2", &empty).is_ok());
+        assert!(check_rulings(&t, "qa-1", &empty).is_ok());
+    }
+
+    #[test]
+    fn a_finding_nobody_ruled_on_is_not_counted_as_unfixed() {
+        let s = settings();
+        let mut t = in_review(&["qa-1"]);
+        answer(&mut t, "qa-1", &[(FindingKind::Fix, "a")], &[]);
+        apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut t, "c2");
+        // The rework ran its QA, which forgot to rule: not stuck, another round.
+        answer(&mut t, "qa-1", &[], &[]);
+        answer(&mut t, ENGINE_REVIEW_ID, &[], &[]);
+        assert_eq!(next_step(&t, &s), Step::Rework(ReworkCause::Qa));
+    }
+
+    #[test]
+    fn a_duplicate_only_merges_into_an_open_finding_and_open_wins() {
+        let mut t = in_review(&["qa-1", "qa-review"]);
+        answer(
+            &mut t,
+            "qa-1",
+            &[
+                (FindingKind::Fix, "a"),
+                (FindingKind::Fix, "b"),
+                (FindingKind::Fix, "c"),
+            ],
+            &[],
+        );
+        answer(&mut t, "qa-review", &[], &[]);
+        apply_rework(&mut t, ReworkCause::Qa, &settings()).unwrap();
+        finish_rework(&mut t, "c2");
+        answer(
+            &mut t,
+            "qa-1",
+            &[],
+            &[
+                ("F-3", RulingStatus::Closed, None),
+                ("F-1", RulingStatus::Duplicate, Some("F-2")),
+            ],
+        );
+        // Circular, into a closed one, and against another reviewer's "open": all refused.
+        answer(
+            &mut t,
+            "qa-review",
+            &[],
+            &[
+                ("F-2", RulingStatus::Duplicate, Some("F-1")),
+                ("F-2", RulingStatus::Duplicate, Some("F-3")),
+                ("F-1", RulingStatus::Open, None),
+            ],
+        );
+        let status = |t: &Task, id: &str| t.finding(id).unwrap().status;
+        assert_eq!(
+            status(&t, "F-1"),
+            FindingStatus::Open,
+            "open wins over a duplicate"
+        );
+        assert!(t.finding("F-1").unwrap().duplicate_of.is_none());
+        assert_eq!(status(&t, "F-2"), FindingStatus::Open);
+        assert_eq!(status(&t, "F-3"), FindingStatus::Closed);
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn a_replan_without_findings_clears_the_old_ones() {
+        let mut t = in_review(&["qa-1"]);
+        t.planning.previous_findings = vec![];
+        answer(&mut t, "qa-1", &[(FindingKind::Fix, "a")], &[]);
+        t.planning.plan = Some("# P".into());
+        apply_move(&mut t, Phase::Planning, Mover::User).unwrap();
+        assert_eq!(t.planning.previous_findings.len(), 1);
+        // Planned again, reviewed clean, replanned for another reason: nothing old is carried.
+        t.phase = Phase::AiReview;
+        t.review = Default::default();
+        apply_move(&mut t, Phase::Planning, Mover::User).unwrap();
+        assert!(t.planning.previous_findings.is_empty());
+    }
+
+    #[test]
+    fn a_run_stopped_before_its_result_is_not_a_run_without_a_cost() {
+        let mut u = crate::task::Usage::default();
+        u.add(Some(0.5), true);
+        u.add(None, true);
+        u.add(None, false);
+        u.add(Some(0.25), false);
+        assert_eq!((u.runs, u.runs_without_cost), (3, 1));
+        assert!((u.cost_usd - 0.75).abs() < 1e-9);
     }
 }

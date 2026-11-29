@@ -289,16 +289,13 @@ pub struct Subtask {
     pub skipped_reason: Option<String>,
 }
 
-/// What a QA reviewer concluded. Its findings are in the task's ledger (`review.findings`); the
-/// verdict names the ones it raised. Whether the work goes back to dev follows from the ledger.
+/// What a QA reviewer concluded. Its findings are in the task's ledger (`review.findings`, raised
+/// by it in the current round). Whether the work goes back to dev follows from the ledger.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QaVerdict {
     pub summary: String,
-    /// The findings this run raised.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub raised: Vec<String>,
     /// The engine review's advice when findings to fix remain: another round, or a replan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommendation: Option<String>,
@@ -396,8 +393,8 @@ pub struct Finding {
 }
 
 impl Finding {
-    /// Work out the status from `round`'s rulings: one "still open" keeps it open, a duplicate
-    /// merges it, and otherwise a closing ruling (or an accepted dispute) closes it. A finding the
+    /// Work out the status from `round`'s rulings: one "still open" keeps it open (over another
+    /// reviewer's duplicate too), a duplicate merges it, and otherwise a closing ruling (or an accepted dispute) closes it. A finding the
     /// user accepted keeps that.
     pub fn settle(&mut self, round: u32) {
         if self.status == FindingStatus::Accepted {
@@ -409,10 +406,10 @@ impl Finding {
             .filter(|n| n.round == round && n.by != USER)
             .map(|n| n.said)
             .collect();
-        if rulings.contains(&Said::Duplicate) && self.duplicate_of.is_some() {
-            self.status = FindingStatus::Duplicate;
-        } else if rulings.contains(&Said::Open) {
+        if rulings.contains(&Said::Open) {
             self.status = FindingStatus::Open;
+        } else if rulings.contains(&Said::Duplicate) && self.duplicate_of.is_some() {
+            self.status = FindingStatus::Duplicate;
         } else if rulings
             .iter()
             .any(|s| matches!(s, Said::Closed | Said::DisputeAccepted))
@@ -711,11 +708,20 @@ pub struct Usage {
 }
 
 impl Usage {
-    pub fn add(&mut self, cost_usd: Option<f64>) {
-        self.runs += 1;
+    /// Count a run: its cost when the CLI reported one, else (a finished run only) as a run
+    /// without a cost. A run stopped before its result (paused, timed out, crashed) that reported
+    /// nothing is not counted at all.
+    pub fn add(&mut self, cost_usd: Option<f64>, finished: bool) {
         match cost_usd {
-            Some(c) if c.is_finite() && c >= 0.0 => self.cost_usd += c,
-            _ => self.runs_without_cost += 1,
+            Some(c) if c.is_finite() && c >= 0.0 => {
+                self.runs += 1;
+                self.cost_usd += c;
+            }
+            _ if finished => {
+                self.runs += 1;
+                self.runs_without_cost += 1;
+            }
+            _ => {}
         }
     }
 }
@@ -1081,14 +1087,6 @@ impl Task {
             if !s.fixes.is_empty() && s.rework_round.is_none() {
                 return Err(Invalid(format!(
                     "only a rework subtask fixes findings ({:?})",
-                    s.id
-                )));
-            }
-            if let Some(v) = &s.verdict
-                && let Some(id) = v.raised.iter().find(|id| !seen.contains(id.as_str()))
-            {
-                return Err(Invalid(format!(
-                    "subtask {:?} raised {id}, which is not a finding",
                     s.id
                 )));
             }
