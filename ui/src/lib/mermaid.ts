@@ -41,32 +41,42 @@ export function mermaidBlockLines(markdown: string): number[] {
   return out;
 }
 
-/** The theme's colours as Mermaid's theme variables, read from the page's CSS variables. */
-export function themeVariables(read: (name: string) => string): Record<string, string> {
-  const v = (name: string, fallback: string) => read(name).trim() || fallback;
-  const text = v('--color-text-primary', '#e5e7eb');
-  const surface = v('--color-surface', '#1f2937');
-  const border = v('--color-border', '#374151');
+/** The colours a theme gives Mermaid (a subset of the theme's own). */
+export type DiagramColors = {
+  background: string;
+  surface: string;
+  surfaceHover: string;
+  border: string;
+  textPrimary: string;
+  textSecondary: string;
+  primary: string;
+};
+
+/**
+ * The theme's colours as Mermaid's theme variables, taken from the theme itself (not the CSS
+ * variables, which the theme provider sets only after the diagrams have drawn).
+ */
+export function themeVariables(c: DiagramColors): Record<string, string> {
   return {
-    background: v('--color-background', '#111827'),
-    primaryColor: surface,
-    primaryTextColor: text,
-    primaryBorderColor: v('--color-primary', '#6366f1'),
-    secondaryColor: v('--color-surface-hover', surface),
-    tertiaryColor: surface,
-    lineColor: v('--color-text-secondary', '#9ca3af'),
-    textColor: text,
-    mainBkg: surface,
-    nodeBorder: border,
-    clusterBkg: surface,
-    clusterBorder: border,
-    actorBkg: surface,
-    actorBorder: border,
-    actorTextColor: text,
-    signalColor: text,
-    signalTextColor: text,
-    noteBkgColor: v('--color-surface-hover', surface),
-    noteTextColor: text,
+    background: c.background,
+    primaryColor: c.surface,
+    primaryTextColor: c.textPrimary,
+    primaryBorderColor: c.primary,
+    secondaryColor: c.surfaceHover,
+    tertiaryColor: c.surface,
+    lineColor: c.textSecondary,
+    textColor: c.textPrimary,
+    mainBkg: c.surface,
+    nodeBorder: c.border,
+    clusterBkg: c.surface,
+    clusterBorder: c.border,
+    actorBkg: c.surface,
+    actorBorder: c.border,
+    actorTextColor: c.textPrimary,
+    signalColor: c.textPrimary,
+    signalTextColor: c.textPrimary,
+    noteBkgColor: c.surfaceHover,
+    noteTextColor: c.textPrimary,
     fontFamily: 'inherit',
   };
 }

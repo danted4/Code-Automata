@@ -16,19 +16,17 @@ export const ATTENTION_TEXT: Record<Attention, string> = {
 };
 
 export function attention(task: Task): Attention | null {
-  if (task.run) return null;
   const p = task.planning;
+  // A diagram fix runs while the plan stays reviewable: it still waits for approval.
+  const fixing =
+    task.phase === 'planning' && p.stage === 'plan_ready' && (p.diagramFix ?? []).length > 0;
+  if (task.run && !fixing) return null;
   switch (task.phase) {
     case 'planning':
       if (p.stage === 'discussing' && task.requirePlanApproval && !p.discussion?.pending) {
         return 'reply';
       }
-      if (
-        p.stage === 'plan_ready' &&
-        (task.requirePlanApproval || p.hold) &&
-        !p.revision &&
-        (p.diagramFix ?? []).length === 0
-      ) {
+      if (p.stage === 'plan_ready' && (task.requirePlanApproval || p.hold) && !p.revision) {
         return 'plan_approval';
       }
       return null;

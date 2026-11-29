@@ -1,11 +1,12 @@
 /**
  * One Mermaid diagram, drawn when shown (Mermaid loads on first use) in the theme's colours, and
- * drawn again when the theme changes. A wide diagram scrolls sideways; a click shows it larger.
- * One that does not parse falls back to its code with a note, and is reported (`onError`) so the
- * plan view can ask for a fix; while that runs it says so.
+ * drawn again when the theme changes. A wide diagram scrolls sideways; a click shows it larger
+ * (drawn again there, so the page never holds two copies with the same ids). One that does not
+ * parse falls back to its code with a note, and is reported (`onError`) so the plan view can ask
+ * for a fix; while that runs it says so.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { errorText, renderMermaid, themeVariables } from '@/lib/mermaid';
@@ -22,18 +23,17 @@ export function MermaidDiagram({
   onError?: (error: string) => void;
   fixing?: boolean;
 }) {
-  const theme = useThemeStore((s) => s.theme);
+  const colors = useThemeStore((s) => s.theme.colors);
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [zoomed, setZoomed] = useState(false);
+  const [zoomed, setZoomed] = useState<string | null>(null);
+  // The latest callback, without drawing again when only it changes.
+  const report = useRef(onError);
+  report.current = onError;
 
   useEffect(() => {
     let live = true;
-    const style = getComputedStyle(document.documentElement);
-    renderMermaid(
-      code,
-      themeVariables((name) => style.getPropertyValue(name))
-    )
+    renderMermaid(code, themeVariables(colors))
       .then((out) => {
         if (!live) return;
         setSvg(out);
@@ -44,14 +44,18 @@ export function MermaidDiagram({
         const text = errorText(e);
         setSvg(null);
         setError(text);
-        onError?.(text);
+        report.current?.(text);
       });
     return () => {
       live = false;
     };
-    // onError is the caller's; a new function each render must not draw again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [code, theme]);
+  }, [code, colors]);
+
+  const enlarge = () => {
+    renderMermaid(code, themeVariables(colors))
+      .then(setZoomed)
+      .catch(() => undefined);
+  };
 
   if (error || !svg) {
     return (
@@ -83,15 +87,15 @@ export function MermaidDiagram({
         className="mb-3 block w-full overflow-x-auto rounded-md border p-3 text-left"
         style={{ borderColor: 'var(--color-border)', background: 'var(--color-background)' }}
         title="Show larger"
-        onClick={() => setZoomed(true)}
+        onClick={enlarge}
         data-testid="mermaid-diagram"
         // Mermaid's own output, drawn in strict mode and cleaned by its sanitizer.
         dangerouslySetInnerHTML={{ __html: svg }}
       />
-      <Dialog open={zoomed} onOpenChange={setZoomed}>
+      <Dialog open={zoomed !== null} onOpenChange={(open) => !open && setZoomed(null)}>
         <DialogContent className="sm:max-w-[95vw] max-h-[90vh] overflow-auto">
           <DialogTitle className="sr-only">Diagram</DialogTitle>
-          <div className="min-w-fit" dangerouslySetInnerHTML={{ __html: svg }} />
+          <div className="min-w-fit" dangerouslySetInnerHTML={{ __html: zoomed ?? '' }} />
         </DialogContent>
       </Dialog>
     </>

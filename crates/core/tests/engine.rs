@@ -1083,6 +1083,65 @@ async fn a_diagram_the_page_could_not_draw_is_fixed_once_in_place() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn approving_while_a_diagram_fix_is_halted_drops_the_fix_and_goes_on() {
+    let env = Env::new().await;
+    let plan = "# Plan\n\n## Overview\nPage it.\n\n```mermaid\nflowchart LR\n  A(x (y)) --> B\n```\n\n## Steps\n1. one\n";
+    let planned = json!({ "whenPrompt": "# Planning: implementation plan", "steps": [
+        structured(json!({ "plan": plan }))
+    ]});
+    let hang = json!({ "whenPrompt": "# Planning: fix diagrams", "steps": [{ "hang": true }] });
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Halted fix", "", env.agent(1, vec![planned, hang]), true)
+        .await
+        .unwrap();
+    engine.skip_discussion(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let broken = vec![ca_core::task::DiagramError {
+        index: 0,
+        error: "Parse error".into(),
+    }];
+    engine.fix_diagrams(&task.id, &broken).await.unwrap();
+    for _ in 0..200 {
+        if engine
+            .get_task(&task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .has_active_run()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The user edits the plan while the fix runs: that drops the fix; the page reports the new
+    // text's broken diagram, which waits for the run to end instead of being lost.
+    let edited = plan.replace("Page it.", "Page it, edited.");
+    engine.edit_plan(&task.id, &edited).await.unwrap();
+    let t = engine.fix_diagrams(&task.id, &broken).await.unwrap();
+    assert_eq!(
+        t.planning.diagram_fix.len(),
+        1,
+        "queued behind the running fix"
+    );
+    assert!(t.has_active_run());
+    engine.pause(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.run.as_ref().map(|r| r.state), Some(RunState::Paused));
+    // Approving does not leave the task behind the paused fix.
+    engine.approve_plan(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.phase, Phase::HumanReview, "{t:?}");
+    assert_eq!(
+        t.planning.plan.as_deref(),
+        Some(edited.as_str()),
+        "the fix's result is not applied"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_drops_a_decision_gets_a_repair_and_a_lost_session_starts_fresh() {
     let env = Env::new().await;
     // Turn 2 first answers without D-1 (refused: repair), then properly.

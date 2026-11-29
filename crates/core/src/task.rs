@@ -1148,7 +1148,11 @@ impl Task {
     /// What the task waits for the user to do now; `None` while an agent works, a run is halted,
     /// or nothing is asked.
     pub fn attention(&self) -> Option<Attention> {
-        if self.run.is_some() {
+        // A diagram fix runs while the plan stays reviewable: it still waits for approval.
+        let fixing = self.phase == Phase::Planning
+            && self.planning.stage == PlanningStage::PlanReady
+            && !self.planning.diagram_fix.is_empty();
+        if self.run.is_some() && !fixing {
             return None;
         }
         match self.phase {
@@ -1160,8 +1164,7 @@ impl Task {
                 }
                 PlanningStage::PlanReady
                     if (self.require_plan_approval || self.planning.hold)
-                        && self.planning.revision.is_none()
-                        && self.planning.diagram_fix.is_empty() =>
+                        && self.planning.revision.is_none() =>
                 {
                     Some(Attention::PlanApproval)
                 }

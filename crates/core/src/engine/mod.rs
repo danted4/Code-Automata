@@ -1100,10 +1100,10 @@ impl Engine {
                 if t.phase != Phase::Planning
                     || t.planning.stage != PlanningStage::PlanReady
                     || t.planning.revision.is_some()
-                    || t.run.is_some()
                 {
-                    // Nothing to fix now (the plan moved on, or an agent is at it): not an error
-                    // for the page, which only reports what it could not draw.
+                    // Nothing to fix now (the plan moved on): not an error for the page, which
+                    // only reports what it could not draw. While a fix runs, these queue up and
+                    // run after it.
                     return Ok(());
                 }
                 let count =
@@ -1536,6 +1536,11 @@ fn require_plan_ready(t: &mut Task) -> Result<()> {
     let fixing = !t.planning.diagram_fix.is_empty();
     if t.has_active_run() && !fixing {
         return Err(CoreError::Invalid("an agent is working on the plan".into()));
+    }
+    // A fix that stopped (paused, interrupted, waiting out a usage limit) goes with it, so the
+    // user's command is not left behind a halted run. An active one finishes and is dropped.
+    if fixing && t.run.as_ref().is_some_and(|r| !r.state.is_active()) {
+        t.run = None;
     }
     t.planning.diagram_fix.clear();
     Ok(())

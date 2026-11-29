@@ -72,7 +72,7 @@ CI: `.github/workflows/rust.yml` (macOS, Ubuntu, Windows) and `ui.yml` fail on a
 
 **On-disk layout.** Everything lives under `<project root>/.code-automata/`, which in a repository the app adds to `.git/info/exclude`. `tasks/<id>/task.json` holds the task (schema in `crates/core/src/task.rs`, example in `crates/core/tests/fixtures/task-example.json`) with its logs beside it. `worktrees/<id>/` is the worktree on branch `code-automata/<id>`; in a workspace it is a plain folder holding `worktrees/<id>/<repo>/`, one worktree per repository, each on `code-automata/<id>` in its repository. There is no aggregate file.
 
-**Workflow.** The phases are fixed: `planning → in_progress → ai_review → human_review → done`. Allowed moves, including rework, replan and reopen, are the table in `crates/core/src/transitions.rs`. Do not add phases. Dragging a card only moves it; agents are started, paused and resumed by buttons.
+**Workflow.** The phases are fixed: `planning → in_progress → ai_review → human_review → done`. Allowed moves, including rework, replan and reopen, are the table in `crates/core/src/transitions.rs`. Do not add phases. Dragging a card only moves it; agents are started, paused and resumed by buttons. One exception: a plan diagram the page cannot draw starts a short fix turn on its own, at most once per diagram per plan text.
 
 **Providers.** Claude Code, Codex, Gemini CLI, Cursor, Amp, plus `mock` for tests (never offered to users in a packaged build). Provider code lives in `crates/core/src/agent/`.
 

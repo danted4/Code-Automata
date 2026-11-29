@@ -1715,6 +1715,16 @@ mod tests {
         assert_eq!(t.attention(), Some(Attention::PlanApproval));
         t.run = Some(Run::new(RunKind::Plan, RunState::Running, None));
         assert_eq!(t.attention(), None, "an agent works");
+        t.planning.diagram_fix = vec![crate::task::DiagramError {
+            index: 0,
+            error: "e".into(),
+        }];
+        assert_eq!(
+            t.attention(),
+            Some(Attention::PlanApproval),
+            "a diagram fix leaves the plan waiting for approval"
+        );
+        t.planning.diagram_fix.clear();
         t.run = None;
         let mut r = in_review(&["qa-1"]);
         apply_decide(&mut r, DecisionReason::Limit).unwrap();

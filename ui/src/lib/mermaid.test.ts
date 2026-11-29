@@ -25,10 +25,19 @@ describe('mermaidBlockLines', () => {
 });
 
 describe('themeVariables', () => {
-  it('takes the theme colours and falls back when one is missing', () => {
-    const vars = themeVariables((name) => (name === '--color-text-primary' ? ' #fff ' : ''));
+  it('takes the theme colours', () => {
+    const vars = themeVariables({
+      background: '#000',
+      surface: '#111',
+      surfaceHover: '#222',
+      border: '#333',
+      textPrimary: '#fff',
+      textSecondary: '#aaa',
+      primary: '#00f',
+    });
     expect(vars.primaryTextColor).toBe('#fff');
-    expect(vars.background).toBe('#111827');
+    expect(vars.lineColor).toBe('#aaa');
+    expect(vars.primaryBorderColor).toBe('#00f');
   });
 });
 

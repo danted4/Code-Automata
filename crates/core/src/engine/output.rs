@@ -209,8 +209,12 @@ impl AgentOutput for DiagramsOut {
         if self.diagrams.iter().any(|d| d.code.trim().is_empty()) {
             return Err("a diagram has no code".into());
         }
-        if self.diagrams.iter().any(|d| d.code.contains("```")) {
-            return Err("give the diagram code without its ``` fence".into());
+        if self
+            .diagrams
+            .iter()
+            .any(|d| d.code.lines().any(super::diagrams::closes_a_fence))
+        {
+            return Err("give the diagram code without its ``` or ~~~ fence".into());
         }
         Ok(())
     }

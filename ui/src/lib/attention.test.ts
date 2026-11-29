@@ -28,13 +28,15 @@ describe('attention', () => {
       attention(task({ planning: { stage: 'discussing', discussion: { turns: 1, pending: 'x' } } }))
     ).toBeNull();
     expect(attention(task({ planning: { stage: 'plan_ready', plan: 'p' } }))).toBe('plan_approval');
+    // A diagram fix running: the plan still waits for approval (no second notification after).
     expect(
       attention(
         task({
           planning: { stage: 'plan_ready', plan: 'p', diagramFix: [{ index: 0, error: 'e' }] },
+          run: { id: 'r', kind: 'plan', state: 'running', attempt: 1, startedAt: 0, updatedAt: 0 },
         })
       )
-    ).toBeNull();
+    ).toBe('plan_approval');
     expect(
       attention(
         task({ phase: 'ai_review', review: { reworkCount: 5, decision: { reason: 'limit' } } })

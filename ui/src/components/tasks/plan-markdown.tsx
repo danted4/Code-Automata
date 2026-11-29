@@ -3,8 +3,8 @@
  * the theme's colour variables.
  */
 
-import { useMemo, type ComponentProps } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import { createContext, useContext, useMemo, type ComponentProps } from 'react';
+import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { cn } from '@/lib/utils';
 import { mermaidBlockLines } from '@/lib/mermaid';
@@ -104,6 +104,40 @@ function textOf(node: unknown): string {
   return (n?.children ?? []).map(textOf).join('');
 }
 
+/** What the diagrams of one markdown need: where the Mermaid blocks start, and the plan view's
+ * fix state. Read through a context so the renderers stay the same functions across renders (a
+ * new one would be a new component type, and React would draw every diagram again). */
+type DiagramState = {
+  lines: number[];
+  fixing: number[];
+  onDiagramError?: (index: number, error: string) => void;
+};
+
+const NO_DIAGRAMS: DiagramState = { lines: [], fixing: [] };
+const DiagramContext = createContext<DiagramState>(NO_DIAGRAMS);
+const NOT_FIXING: number[] = [];
+
+function Pre({ node, ...props }: ComponentProps<'pre'> & ExtraProps) {
+  const { lines, fixing, onDiagramError } = useContext(DiagramContext);
+  const code = node?.children?.[0] as
+    | { tagName?: string; properties?: { className?: unknown } }
+    | undefined;
+  const classes = code?.properties?.className;
+  const isMermaid =
+    code?.tagName === 'code' && Array.isArray(classes) && classes.includes('language-mermaid');
+  if (!isMermaid) return <CodeBlock {...props} />;
+  const index = lines.indexOf(node?.position?.start.line ?? -1);
+  return (
+    <MermaidDiagram
+      code={textOf(code)}
+      fixing={index >= 0 && fixing.includes(index)}
+      onError={index >= 0 && onDiagramError ? (e) => onDiagramError(index, e) : undefined}
+    />
+  );
+}
+
+const withDiagrams: Components = { ...components, pre: Pre };
+
 /**
  * Markdown as the plan views show it. Fenced `mermaid` blocks are drawn as diagrams; one that
  * cannot be drawn shows its code and is reported to `onDiagramError` with its index among the
@@ -113,7 +147,7 @@ export function PlanMarkdown({
   markdown,
   className,
   onDiagramError,
-  fixing = [],
+  fixing = NOT_FIXING,
 }: {
   markdown: string;
   className?: string;
@@ -121,36 +155,14 @@ export function PlanMarkdown({
   fixing?: number[];
 }) {
   const lines = useMemo(() => mermaidBlockLines(markdown), [markdown]);
-  const withDiagrams = useMemo<Components>(
-    () => ({
-      ...components,
-      pre: ({ node, ...props }) => {
-        const code = node?.children?.[0] as
-          | { tagName?: string; properties?: { className?: unknown } }
-          | undefined;
-        const classes = code?.properties?.className;
-        const isMermaid =
-          code?.tagName === 'code' &&
-          Array.isArray(classes) &&
-          classes.includes('language-mermaid');
-        if (!isMermaid) return <CodeBlock {...props} />;
-        const index = lines.indexOf(node?.position?.start.line ?? -1);
-        return (
-          <MermaidDiagram
-            code={textOf(code)}
-            fixing={index >= 0 && fixing.includes(index)}
-            onError={index >= 0 && onDiagramError ? (e) => onDiagramError(index, e) : undefined}
-          />
-        );
-      },
-    }),
-    [lines, fixing, onDiagramError]
-  );
+  const state = useMemo(() => ({ lines, fixing, onDiagramError }), [lines, fixing, onDiagramError]);
   return (
     <div className={cn('text-sm break-words', className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={withDiagrams}>
-        {markdown}
-      </ReactMarkdown>
+      <DiagramContext.Provider value={state}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={withDiagrams}>
+          {markdown}
+        </ReactMarkdown>
+      </DiagramContext.Provider>
     </div>
   );
 }

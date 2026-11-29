@@ -4,12 +4,19 @@
 //! them; one it cannot parse is sent back for a fix, and the fixed code is put back in place here,
 //! by its place among the plan's Mermaid blocks, so nothing else in the plan changes.
 
-/// One Mermaid block: where its code lies in the plan (byte offsets) and the code.
+/// One Mermaid block: where its code lies in the plan (byte offsets), the code, and how far its
+/// opening fence is indented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub start: usize,
     pub end: usize,
     pub code: String,
+    pub indent: usize,
+}
+
+/// Would this line close a fenced block (three or more backticks or tildes, nothing after)?
+pub fn closes_a_fence(line: &str) -> bool {
+    fence(line).is_some_and(|(_, _, info)| info.is_empty())
 }
 
 /// The fence a line opens or closes: its character and length, or `None`.
@@ -28,8 +35,8 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
 pub fn blocks(plan: &str) -> Vec<Block> {
     let mut out = Vec::new();
     let mut offset = 0;
-    // (fence char, fence length, is mermaid, where the code starts)
-    let mut open: Option<(char, usize, bool, usize)> = None;
+    // (fence char, fence length, is mermaid, where the code starts, indent)
+    let mut open: Option<(char, usize, bool, usize, usize)> = None;
     for line in plan.split_inclusive('\n') {
         let text = line.trim_end_matches(['\n', '\r']);
         match open {
@@ -41,10 +48,11 @@ pub fn blocks(plan: &str) -> Vec<Block> {
                         n,
                         lang.eq_ignore_ascii_case("mermaid"),
                         offset + line.len(),
+                        text.len() - text.trim_start_matches(' ').len(),
                     ));
                 }
             }
-            Some((c, n, mermaid, start)) => {
+            Some((c, n, mermaid, start, indent)) => {
                 if let Some((c2, n2, info)) = fence(text)
                     && c2 == c
                     && n2 >= n
@@ -55,6 +63,7 @@ pub fn blocks(plan: &str) -> Vec<Block> {
                             start,
                             end: offset,
                             code: plan[start..offset].to_string(),
+                            indent,
                         });
                     }
                     open = None;
@@ -77,9 +86,15 @@ pub fn splice(plan: &str, fixes: &[(u32, String)]) -> String {
             continue;
         };
         out.push_str(&plan[at..b.start]);
-        let code = code.trim_end_matches('\n');
-        out.push_str(code);
-        out.push('\n');
+        // Indented as far as the opening fence, so the block reads the same.
+        let pad = " ".repeat(b.indent);
+        for line in code.trim_end_matches('\n').lines() {
+            if !line.is_empty() {
+                out.push_str(&pad);
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
         at = b.end;
     }
     out.push_str(&plan[at..]);
@@ -111,5 +126,18 @@ mod tests {
         // A fence inside a longer fence is code, not a block.
         let nested = "````md\n```mermaid\nx\n```\n````\n";
         assert!(blocks(nested).is_empty());
+    }
+
+    #[test]
+    fn an_indented_block_stays_indented() {
+        let plan = "- step\n\n  ```mermaid\n  flowchart LR\n    A --> B\n  ```\n";
+        let b = blocks(plan);
+        assert_eq!(b[0].indent, 2);
+        let fixed = splice(plan, &[(0, "flowchart LR\n  A --> C".into())]);
+        assert_eq!(
+            fixed,
+            "- step\n\n  ```mermaid\n  flowchart LR\n    A --> C\n  ```\n"
+        );
+        assert!(closes_a_fence("~~~") && closes_a_fence("  ````") && !closes_a_fence("```js"));
     }
 }

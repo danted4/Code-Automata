@@ -599,6 +599,9 @@ async fn run_agent(
         }
         AgentStep::FixDiagrams => {
             let prompt = prompts::fix_diagrams(&task, layout);
+            // What this run fixes: these blocks of this plan text.
+            let original = task.planning.plan.clone();
+            let asked: Vec<u32> = task.planning.diagram_fix.iter().map(|d| d.index).collect();
             let Attempt::Answer(out) =
                 attempt::<super::output::DiagramsOut>(&ctx, &task, prompt, None).await?
             else {
@@ -615,12 +618,15 @@ async fn run_agent(
                 return Ok(false);
             };
             finish(&ctx, |t| {
-                // Dropped when the user acted meanwhile (approved, asked for changes, edited).
-                if t.planning.diagram_fix.is_empty() || t.planning.stage != PlanningStage::PlanReady
+                // Dropped when the user acted meanwhile (approved, asked for changes, edited the
+                // plan): its blocks are of a plan that is no longer there. Fixes reported since
+                // (for an edited plan) stay queued for the next run.
+                if t.planning.stage != PlanningStage::PlanReady
+                    || t.planning.plan != original
+                    || t.planning.diagram_fix.is_empty()
                 {
                     return Ok(());
                 }
-                let asked: Vec<u32> = t.planning.diagram_fix.iter().map(|d| d.index).collect();
                 let fixes: Vec<(u32, String)> = out
                     .diagrams
                     .into_iter()
@@ -630,7 +636,7 @@ async fn run_agent(
                 if let Some(plan) = &t.planning.plan {
                     t.planning.plan = Some(super::diagrams::splice(plan, &fixes));
                 }
-                t.planning.diagram_fix.clear();
+                t.planning.diagram_fix.retain(|d| !asked.contains(&d.index));
                 Ok(())
             })
             .await
