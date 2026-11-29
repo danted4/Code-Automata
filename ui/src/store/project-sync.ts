@@ -48,7 +48,8 @@ function handle(project: string, event: ServerEvent) {
         // its window is not focused).
         const shown = attentionToast(
           tasks.tasks.find((t) => t.id === event.taskId),
-          event.task
+          event.task,
+          useTaskViewStore.getState().open
         );
         if (shown) toast.info(shown.title, { description: shown.description });
         tasks.upsert(event.task);

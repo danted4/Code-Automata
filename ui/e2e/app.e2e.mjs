@@ -105,9 +105,18 @@ test('2. plan approval: a planning discussion with a reopen, then revise and app
     js(
       `Math.round(document.querySelector('[data-testid="discussion-reply"]').getBoundingClientRect().top)`
     );
-  // Read once the dialog's opening animation (a zoom) is over.
-  await new Promise((r) => setTimeout(r, 500));
-  const topBefore = replyTop();
+  // Read once the dialog's opening animation (a zoom) is over: two readings in a row agree.
+  let previousTop = null;
+  const topBefore = await until(
+    'the dialog to settle',
+    () => {
+      const top = replyTop();
+      const settled = top === previousTop;
+      previousTop = top;
+      return settled ? top : null;
+    },
+    (t) => t !== null
+  );
   // A quick reply only fills the box; Send sends it.
   click('discussion-option-0');
   const filled = js(`document.querySelector('[data-testid="discussion-reply"]').value`);

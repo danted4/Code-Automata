@@ -62,14 +62,21 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const [sending, setSending] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  // Whether the log is scrolled to its end (then it stays there as its content grows).
+  const atEnd = useRef(true);
+  // Only the newest transcript request may set it: an older, slower answer would drop newer lines.
+  const latest = useRef(0);
 
   // The transcript follows the task: reload it on every change (the engine writes an entry
   // before the update that announces it; reading the local file is cheap).
   const updatedAt = task?.updatedAt ?? 0;
   const reload = useCallback(() => {
+    const request = ++latest.current;
     api.tasks
       .discussion(taskId)
-      .then(setEntries)
+      .then((list) => {
+        if (request === latest.current) setEntries(list);
+      })
       .catch(() => undefined);
   }, [taskId]);
   useEffect(() => {
@@ -78,11 +85,27 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
 
   const state = task ? discussionState(task) : null;
   const thinking = state?.kind === 'thinking';
-  // The newest message sits just above the reply box: keep the log scrolled to its end.
+  // The newest message sits just above the reply box: a new one scrolls the log to its end.
   useLayoutEffect(() => {
     const el = log.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    atEnd.current = true;
   }, [entries.length, thinking]);
+  // A message can grow after it is drawn (a Mermaid diagram loads on first use): stay at the end
+  // if the user was there, so the newest line is not left below the fold. A callback ref, since
+  // the dialog's content mounts after the first render (in a portal).
+  const observer = useRef<ResizeObserver | null>(null);
+  const watchContent = useCallback((node: HTMLDivElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    observer.current = new ResizeObserver(() => {
+      const el = log.current;
+      if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.current.observe(node);
+  }, []);
 
   if (!task || !state) return null;
 
@@ -94,6 +117,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const status = taskStatus(task);
   const question = state.kind === 'your_turn' ? state.question : null;
   const options = replyOptions(question);
+  const lastAgent = entries.map((e) => e.by).lastIndexOf('agent');
   const groups = treeGroups(task);
   const cost = costText(task.usage?.planning);
   const action = primaryAction(status);
@@ -125,7 +149,16 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
 
   return (
     <Dialog open={open} onOpenChange={sending ? undefined : onOpenChange}>
-      <DialogContent className="h-[90vh] sm:max-w-[1100px]" data-testid="discussion-modal">
+      <DialogContent
+        className="h-[90vh] sm:max-w-[1100px]"
+        data-testid="discussion-modal"
+        onOpenAutoFocus={(e) => {
+          // Focus the reply box, never "Skip to plan" (the first button), which has no undo.
+          if (!box.current) return;
+          e.preventDefault();
+          box.current.focus();
+        }}
+      >
         <DialogHeader className="pr-8">
           <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1 space-y-1.5">
@@ -158,15 +191,24 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
               ref={log}
               className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-1"
               data-testid="discussion-log"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+              }}
             >
-              <div className="mt-auto space-y-4 pb-3">
+              <div ref={watchContent} className="mt-auto space-y-4 pb-3">
                 {entries.length === 0 && (
                   <p className="text-sm" style={muted}>
                     The planner reads the code and asks its first question.
                   </p>
                 )}
                 {entries.map((e, i) => (
-                  <EntryView key={i} entry={e} />
+                  <EntryView
+                    key={i}
+                    entry={e}
+                    // The open question is in the footer; answered ones stay in the log.
+                    showQuestion={!(question && i === lastAgent)}
+                  />
                 ))}
                 {thinking && (
                   <p
@@ -270,7 +312,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
           </section>
 
           <aside
-            className="w-72 shrink-0 space-y-4 overflow-y-auto border-l pl-4"
+            className="hidden w-72 shrink-0 space-y-4 overflow-y-auto border-l pl-4 sm:block"
             style={{ borderColor: 'var(--color-border)' }}
             data-testid="discussion-tree"
           >
@@ -305,8 +347,9 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
   );
 }
 
-function EntryView({ entry }: { entry: DiscussionEntry }) {
+function EntryView({ entry, showQuestion }: { entry: DiscussionEntry; showQuestion: boolean }) {
   const mine = entry.by === 'user';
+  const asked = showQuestion ? entry.question : null;
   const who = { agent: 'Planner', user: 'You', engine: 'Code-Automata' }[entry.by];
   return (
     <div className={mine ? 'flex justify-end' : ''} data-testid={`discussion-entry-${entry.by}`}>
@@ -327,6 +370,23 @@ function EntryView({ entry }: { entry: DiscussionEntry }) {
           </p>
         ) : (
           <PlanMarkdown markdown={entry.text} />
+        )}
+        {asked && (
+          <div
+            className="mt-2 border-t pt-2"
+            style={{ borderColor: 'var(--color-border)' }}
+            data-testid="discussion-entry-question"
+          >
+            <p className="font-medium" style={primary}>
+              {asked.text}
+            </p>
+            {asked.recommendation && (
+              <p className="text-xs" style={secondary}>
+                Recommended: <strong>{asked.recommendation}</strong>
+                {asked.why ? ` — ${asked.why}` : ''}
+              </p>
+            )}
+          </div>
         )}
       </div>
     </div>

@@ -39,16 +39,27 @@ export function attention(task: Task): Attention | null {
   }
 }
 
+/** The task dialog where each kind of waiting is answered (`store/task-view-store.ts`). */
+export const ATTENTION_VIEW: Record<Attention, string> = {
+  reply: 'discussion',
+  plan_approval: 'plan',
+  decision: 'decision',
+  human_review: 'review',
+};
+
 /**
  * The toast for a task update, or null: only when the task starts waiting for something it was
- * not waiting for before (`previous` is the task as it was, if the page had it).
+ * not waiting for before (`previous` is the task as it was, if the page had it), and not while
+ * the dialog where the user answers it is open for that task (`onScreen`).
  */
 export function attentionToast(
   previous: Task | undefined,
-  next: Task
+  next: Task,
+  onScreen: { taskId: string; view: string } | null = null
 ): { title: string; description: string } | null {
   if (!previous) return null;
   const now = attention(next);
   if (!now || attention(previous) === now) return null;
+  if (onScreen?.taskId === next.id && onScreen.view === ATTENTION_VIEW[now]) return null;
   return { title: ATTENTION_TEXT[now], description: next.title };
 }

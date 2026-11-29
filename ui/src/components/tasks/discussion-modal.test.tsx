@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act as run, render, screen, waitFor } from '@testing-library/react';
+import { act as run, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiscussionEntry } from '@/lib/api/types/DiscussionEntry';
@@ -133,6 +133,86 @@ describe('DiscussionModal', () => {
     expect((screen.getByTestId('discussion-reply') as HTMLTextAreaElement).value).toBe(
       'Revisiting D-2 (decided: 50): '
     );
+  });
+
+  it('focuses the reply box on open, never Skip to plan', async () => {
+    open();
+    const box = await screen.findByTestId('discussion-reply');
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(document.activeElement).not.toBe(screen.getByTestId('discussion-skip'));
+  });
+
+  it('stays at the end when a message grows after it is drawn, unless the user scrolled up', async () => {
+    let grew: () => void = () => undefined;
+    class FakeObserver {
+      constructor(callback: () => void) {
+        grew = callback;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeObserver);
+    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(500);
+    open();
+    await screen.findByTestId('discussion-entry-agent');
+    const log = screen.getByTestId('discussion-log');
+    expect(log.scrollTop).toBe(500);
+    // A diagram draws: the content grows, and the log follows it.
+    height.mockReturnValue(800);
+    grew();
+    expect(log.scrollTop).toBe(800);
+    // The user scrolls up to read: growth no longer moves the log.
+    log.scrollTop = 100;
+    fireEvent.scroll(log);
+    height.mockReturnValue(1200);
+    grew();
+    expect(log.scrollTop).toBe(100);
+    height.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it('ignores an older transcript answer that arrives after a newer one', async () => {
+    const user = userEvent.setup();
+    let first: (list: DiscussionEntry[]) => void = () => undefined;
+    mocks.discussion.mockReturnValueOnce(new Promise((resolve) => (first = resolve)));
+    const newer: DiscussionEntry[] = [...entries, { at: 2, by: 'user', text: 'Cursor, please.' }];
+    mocks.discussion.mockResolvedValue(newer);
+    mocks.reply.mockResolvedValue(task({ updatedAt: 1 }));
+    open();
+    await user.type(await screen.findByTestId('discussion-reply'), 'Cursor, please.');
+    await user.click(screen.getByTestId('discussion-send'));
+    await screen.findByTestId('discussion-entry-user');
+    await run(async () => first(entries));
+    expect(screen.getByTestId('discussion-entry-user').textContent).toContain('Cursor, please.');
+  });
+
+  it('keeps an answered question in the log, and shows the open one only in the footer', async () => {
+    const asked: DiscussionEntry[] = [
+      {
+        at: 1,
+        by: 'agent',
+        kind: 'question',
+        text: 'First, paging.',
+        question: { text: 'Page size?', recommendation: '50' },
+      },
+      { at: 2, by: 'user', text: '50' },
+      { at: 3, by: 'agent', kind: 'question', text: 'Next.', question },
+    ];
+    mocks.discussion.mockResolvedValue(asked);
+    open();
+    await screen.findAllByTestId('discussion-entry-agent');
+    const shown = await screen.findAllByTestId('discussion-entry-question');
+    expect(shown).toHaveLength(1);
+    expect(shown[0].textContent).toContain('Page size?');
+    expect(shown[0].textContent).toContain('Recommended: 50');
+    expect(screen.getByTestId('discussion-question').textContent).toContain('Cursor or offset?');
+  });
+
+  it('hides the decision list on narrow windows', async () => {
+    open();
+    const tree = await screen.findByTestId('discussion-tree');
+    expect(tree.className).toContain('hidden');
+    expect(tree.className).toContain('sm:block');
   });
 
   it('closes after Skip to plan', async () => {

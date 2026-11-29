@@ -57,4 +57,15 @@ describe('attention', () => {
     expect(attentionToast(task(), task({ updatedAt: 5 }))).toBeNull();
     expect(attentionToast(undefined, task())).toBeNull();
   });
+
+  it('is not shown while the dialog that answers it is open for that task', () => {
+    const thinking = task({
+      planning: { stage: 'discussing', discussion: { turns: 1, pending: 'x' } },
+    });
+    const asked = task();
+    expect(attentionToast(thinking, asked, { taskId: asked.id, view: 'discussion' })).toBeNull();
+    // Another task's dialog, or another dialog of this task, does not hide it.
+    expect(attentionToast(thinking, asked, { taskId: 'other', view: 'discussion' })).not.toBeNull();
+    expect(attentionToast(thinking, asked, { taskId: asked.id, view: 'details' })).not.toBeNull();
+  });
 });
