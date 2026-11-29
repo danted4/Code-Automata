@@ -98,8 +98,25 @@ test('2. plan approval: a planning discussion with a reopen, then revise and app
   await untilCard('Planned', 'its first question', (c) => c.status === 'needs_reply');
   assert.equal(card('Planned').badge, 'Your turn');
   cardAction('Planned', 'discuss');
-  await until('the discussion page', () => exists('discussion-question'));
-  assert.ok(exists('discussion-node-D-1'));
+  await until('the discussion dialog', () => exists('discussion-question'));
+  assert.ok(exists('discussion-modal') && exists('discussion-node-D-1'));
+  // The reply box stays where it is while messages pile up above it.
+  const replyTop = () =>
+    js(
+      `Math.round(document.querySelector('[data-testid="discussion-reply"]').getBoundingClientRect().top)`
+    );
+  // Read once the dialog's opening animation (a zoom) is over: two readings in a row agree.
+  let previousTop = null;
+  const topBefore = await until(
+    'the dialog to settle',
+    () => {
+      const top = replyTop();
+      const settled = top === previousTop;
+      previousTop = top;
+      return settled ? top : null;
+    },
+    (t) => t !== null
+  );
   // A quick reply only fills the box; Send sends it.
   click('discussion-option-0');
   const filled = js(`document.querySelector('[data-testid="discussion-reply"]').value`);
@@ -110,14 +127,15 @@ test('2. plan approval: a planning discussion with a reopen, then revise and app
     () => js(`document.querySelector('[data-testid="discussion-node-D-1"]')?.dataset.status`),
     (s) => s === 'reopened'
   );
+  assert.equal(replyTop(), topBefore, 'the reply box moved as the conversation grew');
   // A free-text reply, as a discussion.
   fill('discussion-reply', 'hello, but say why the file names matter');
   click('discussion-send');
   await until('the end of the discussion', () => exists('discussion-over'));
   const log = js(`document.querySelector('[data-testid="discussion-log"]').innerText`);
   assert.ok(log.includes('say why the file names matter') && log.includes('Decided'), log);
-  ab('open', `${BASE}/`);
-  await until('the board', () => exists('kanban-column-planning'));
+  closeDialog();
+  await until('the board', () => !exists('discussion-modal'));
 
   await untilCard('Planned', 'plan ready', (c) => c.status === 'needs_plan_review');
   cardAction('Planned', 'review_plan');
@@ -675,9 +693,9 @@ test('17. a plan diagram that does not draw is fixed in place', async () => {
   await createTask('Drawn', { approval: true });
   await untilCard('Drawn', 'its first question', (c) => c.status === 'needs_reply');
   cardAction('Drawn', 'discuss');
-  await until('the discussion page', () => exists('discussion-skip'));
+  await until('the discussion dialog', () => exists('discussion-skip'));
   click('discussion-skip');
-  await until('the board', () => exists('kanban-column-planning'));
+  await until('the dialog to close', () => !exists('discussion-modal'));
   await untilCard('Drawn', 'plan ready', (c) => c.status === 'needs_plan_review');
   cardAction('Drawn', 'review_plan');
   await until('the plan', () => exists('plan-content'));

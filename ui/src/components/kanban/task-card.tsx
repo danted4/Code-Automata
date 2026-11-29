@@ -9,7 +9,6 @@
 
 import { useDraggable } from '@dnd-kit/core';
 import { useState, type MouseEvent } from 'react';
-import { useNavigate } from 'react-router';
 import { GitBranch, Info, Loader2, Trash2 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -17,7 +16,6 @@ import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
 import type { Task } from '@/lib/api/types/Task';
 import { hasWorktrees } from '@/lib/review-summary';
-import { discussionPath } from '@/lib/discussion';
 import {
   ACTION_LABELS,
   primaryAction,
@@ -34,11 +32,11 @@ import { act } from '@/store/task-store';
 import { useSyncStore } from '@/store/project-sync';
 import { useTaskViewStore, type TaskView } from '@/store/task-view-store';
 
-/** The dialog a click opens (`null`: the discussion page instead). */
-function viewFor(status: TaskStatus): TaskView | null {
+/** The dialog a click opens. */
+function viewFor(status: TaskStatus): TaskView {
   switch (status.kind) {
     case 'needs_reply':
-      return null;
+      return 'discussion';
     case 'needs_plan_review':
       return 'plan';
     case 'needs_decision':
@@ -77,7 +75,6 @@ function ProgressRow({ label, done, total }: { label: string; done: number; tota
 export function TaskCard({ task }: { task: Task }) {
   const show = useTaskViewStore((s) => s.show);
   const setView = (view: TaskView) => show(task.id, view);
-  const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const reworkLimit = useSyncStore((s) => s.settings?.reworkLimit ?? null);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: task.id });
@@ -94,7 +91,7 @@ export function TaskCard({ task }: { task: Task }) {
     e.stopPropagation();
     switch (action) {
       case 'discuss':
-        return navigate(discussionPath(task.id));
+        return setView('discussion');
       case 'review_plan':
         return setView('plan');
       case 'decide':
@@ -130,11 +127,7 @@ export function TaskCard({ task }: { task: Task }) {
           background: 'var(--color-surface)',
           borderColor: 'var(--color-border)',
         }}
-        onClick={() => {
-          const view = viewFor(status);
-          if (view) setView(view);
-          else navigate(discussionPath(task.id));
-        }}
+        onClick={() => setView(viewFor(status))}
       >
         <CardHeader className="pb-3">
           <div className="flex items-start justify-between gap-2">
