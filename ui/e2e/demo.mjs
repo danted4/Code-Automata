@@ -282,6 +282,19 @@ function story(title, { exploring, questions, reopen, plan, subtasks, runs }) {
   for (const [id, steps] of Object.entries(runs)) {
     rules.push({ whenPrompt: [task, `(${id})`], steps });
   }
+  // The engine's own review of the whole change, after the planner's QA (since 3.3).
+  rules.push({
+    whenPrompt: [task, '(qa-review)'],
+    steps: [
+      { text: "Reading the task's whole diff against its description." },
+      { sleepMs: 2500 },
+      structured({
+        summary: 'The change does what the task asks, with tests for each path; nothing to fix.',
+        findings: [],
+        rulings: [],
+      }),
+    ],
+  });
   return rules;
 }
 
@@ -796,8 +809,8 @@ async function main() {
       return;
     }
     await pause(3500);
-    ab('open', `${BASE}/`);
-    await until('the board', () => exists('kanban-column-planning'));
+    closeDialog();
+    await until('the board', () => !exists('discussion-modal'));
 
     // The plan, read to the end, then approved.
     await untilCard(LIMITS, 'plan ready', (c) => c.status === 'needs_plan_review', 60_000);

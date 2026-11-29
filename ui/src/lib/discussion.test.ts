@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { Run } from '@/lib/api/types/Run';
 import type { Task } from '@/lib/api/types/Task';
 import {
-  discussionPath,
   discussionState,
   draftKey,
   loadDraft,
@@ -114,6 +113,5 @@ describe('drafts', () => {
     saveDraft(storage, key, '');
     expect(store.size).toBe(0);
     expect(loadDraft(null, key)).toBe('');
-    expect(discussionPath('task 1')).toBe('/tasks/task%201/discussion');
   });
 });

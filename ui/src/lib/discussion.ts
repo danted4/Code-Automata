@@ -1,5 +1,5 @@
 /**
- * The planning discussion as the page shows it: whose turn it is, the decision tree grouped for
+ * The planning discussion as its dialog shows it: whose turn it is, the decision tree grouped for
  * the side list, the quick replies that pre-fill the reply box, and the kept draft. Pure functions
  * of the task (and of storage for the draft).
  */
@@ -96,9 +96,4 @@ export function saveDraft(storage: Storage | null, key: string, text: string): v
   } catch {
     // Private mode or a full storage: the draft is simply not kept.
   }
-}
-
-/** The page's path for a task. */
-export function discussionPath(taskId: string): string {
-  return `/tasks/${encodeURIComponent(taskId)}/discussion`;
 }
