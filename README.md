@@ -136,9 +136,9 @@ Code-Automata runs AI coding agents (Claude Code, Codex, Cursor, Amp, and Gemini
 └──────────┘    └─────────────┘    └───────────┘    └──────────────┘    └──────┘
 ```
 
-- **Planning:** an agent asks questions, writes a plan, and splits it into subtasks. You can review the plan or let it run straight through.
+- **Planning:** with plan approval, the planner settles the decisions with you in a discussion, one question at a time with its recommendation, then writes a plan (with diagrams where they help) and splits it into subtasks. Or let it run straight through.
 - **In Progress:** one agent run per subtask. Each finished subtask is committed as a checkpoint, with a handoff note for the next one.
-- **AI Review:** your check commands (typecheck, build, lint) run first, then read-only QA agents. A failure sends the task back for up to two rework rounds.
+- **AI Review:** your check commands (typecheck, build, lint, tests) run first, then read-only QA agents and the engine's own review of the whole change. Findings to fix go back to development, round after round; after 5 rounds, or a round that fixed nothing, the task waits for you to decide.
 - **Human Review:** open the worktree in your editor, then create a pull request; the checkpoints are squashed into one commit.
 
 3.0 keeps every run's position on disk. Closing the app, a crash or Pause leaves the task where it was. Resume continues the same subtask, using the agent's own session and the partial work.
@@ -149,7 +149,7 @@ Code-Automata runs AI coding agents (Claude Code, Codex, Cursor, Amp, and Gemini
 - Pull requests: on GitHub they are opened with the [GitHub CLI](https://cli.github.com/) (`gh`, logged in); on GitLab, including self-hosted 11.10 or later, git opens the merge request itself with push options, no CLI needed. Any other host gets the branch pushed and keeps the link the host prints for opening a pull request. The host is detected from `origin`; set it under Settings → Pull requests when the address does not say (a self-hosted GitLab, say).
 - A project is a git repository's root, or a **workspace**: a folder whose every (non-hidden) folder is a git repository. In a workspace one task can change several repositories, each in its own worktree, and gets one pull request per repository it changed. A folder inside a repository is not opened as that repository; open its root.
 - Usage limits: a task whose CLI hit its subscription's limit waits ("Rate-limited, resumes at …") and starts again on its own; other tasks on that CLI wait with it.
-- Agents get no MCP servers unless you list them under Settings → MCP servers for agents (development and QA runs only). What agents learn about a project is kept in `.code-automata/memory.md` and given to later tasks; edit or turn it off in Settings.
+- Agents get no MCP servers unless you list them under Settings → MCP servers for agents (development and QA runs only). What agents learn about a project waits for you in Human Review; the ones you keep go into `.code-automata/memory.md` when the task is done and are given to later tasks. Edit it or turn it off in Settings.
 - Gemini (experimental): Google ended Gemini CLI's free sign-in for individuals; from the app it works with Vertex AI or a company Code Assist plan. Codex needs a ChatGPT plan and has not yet been run live here; its support is built from its documentation and source. Runs leave out every CLI's API-key variable, so your subscriptions are used.
 - The installers are not code-signed (see Install).
 

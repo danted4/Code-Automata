@@ -725,7 +725,9 @@ async function main() {
   try {
     ab('set', 'viewport', '1920', '1080');
     await openProject(PROJECT);
-    ab('record', 'start', path.join(OUT, 'demo.mp4'));
+    // CA_DEMO_NO_VIDEO=1 walks the same path without recording (to check the script).
+    const record = process.env.CA_DEMO_NO_VIDEO !== '1';
+    if (record) ab('record', 'start', path.join(OUT, 'demo.mp4'));
     await pause(2000);
 
     // A new task, with an agent per phase and plan review.
@@ -784,6 +786,10 @@ async function main() {
     click('discussion-send');
     await answer('How long should a task wait');
     await until('the end of the discussion', () => exists('discussion-over'), Boolean, 60_000);
+    if (process.env.CA_DEMO_UNTIL === 'discussion') {
+      console.log('demo: the discussion went through');
+      return;
+    }
     await pause(3500);
     ab('open', `${BASE}/`);
     await until('the board', () => exists('kanban-column-planning'));
@@ -880,7 +886,7 @@ async function main() {
     ab('open', `${BASE}/`);
     await until('the board', () => exists('kanban-column-planning'));
     await pause(3000);
-    ab('record', 'stop');
+    if (record) ab('record', 'stop');
     // The README's hero: the board at the shape of the app window in the original artwork.
     ab('set', 'viewport', '1920', '899');
     ab('open', `${BASE}/`);
