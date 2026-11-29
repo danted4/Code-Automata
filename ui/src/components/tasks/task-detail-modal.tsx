@@ -251,7 +251,7 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
           </div>
         </div>
 
-        <DialogBody className="pr-1">
+        <DialogBody>
           {tab === 'plan' && <PlanTab task={task} />}
           {tab === 'subtasks' && <SubtasksTab task={task} />}
           {tab === 'changes' && <ChangesTab task={task} />}

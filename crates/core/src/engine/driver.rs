@@ -24,7 +24,7 @@ use super::step::{
     AgentStep, Step, apply_decide, apply_dev_answers, apply_finish_review, apply_qa_answer,
     apply_rework, next_step,
 };
-use super::{Control, EngineEvent, Halt, Inner, RepoWorktree, checks, prompts};
+use super::{Control, EngineEvent, Halt, Inner, RepoWorktree, checks, prompts, skills};
 use crate::agent::{self, Access, AgentEvent, Outcome, OutcomeKind, RunRequest};
 use crate::error::{CoreError, Result};
 use crate::git::{self, Worktrees};
@@ -1398,8 +1398,8 @@ async fn remove_strays(dir: &std::path::Path, worktrees: &[RepoWorktree]) -> Res
 }
 
 /// What a workspace task's agents are told about their folder (see [`prompts::Layout`]): each
-/// repository with the instruction files at its root, and the workspace folder's own. `None` for a
-/// one-repository project.
+/// repository with the instruction files and skills at its root, and the workspace folder's own.
+/// `None` for a one-repository project.
 async fn layout_for(inner: &Inner, worktrees: &[RepoWorktree]) -> Option<prompts::Layout> {
     if !inner.project.is_workspace() {
         return None;
@@ -1420,9 +1420,19 @@ async fn layout_for(inner: &Inner, worktrees: &[RepoWorktree]) -> Option<prompts
             .into_iter()
             .map(|f| format!("{}/{f}", w.repo))
             .collect();
+        let (dir, repo) = (w.path.clone(), w.repo.clone());
+        let skills = tokio::task::spawn_blocking(move || {
+            skills::find(&dir, |file| {
+                let rel = file.strip_prefix(&dir).unwrap_or(file);
+                format!("{repo}/{}", rel.to_string_lossy().replace('\\', "/"))
+            })
+        })
+        .await
+        .unwrap_or_default();
         repos.push(prompts::RepoLayout {
             name: w.repo.clone(),
             instructions,
+            skills,
         });
     }
     let root = inner.project.root().to_path_buf();
@@ -1431,9 +1441,16 @@ async fn layout_for(inner: &Inner, worktrees: &[RepoWorktree]) -> Option<prompts
         .into_iter()
         .map(|f| root.join(f).to_string_lossy().into_owned())
         .collect();
+    let dir = root.clone();
+    let root_skills = tokio::task::spawn_blocking(move || {
+        skills::find(&dir, |file| file.to_string_lossy().into_owned())
+    })
+    .await
+    .unwrap_or_default();
     Some(prompts::Layout {
         repos,
         root_instructions,
+        root_skills,
     })
 }
 

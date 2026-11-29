@@ -250,7 +250,7 @@ esac"#,
 }
 
 #[test]
-fn a_cli_under_another_nvm_version_is_found_and_runs_with_that_node() {
+fn a_cli_under_another_nvm_version_is_named_but_not_used() {
     // `npm i -g` under v22 while v24 (without the CLI) is the active version on PATH.
     let home = tempfile::tempdir().unwrap();
     let versions = home.path().join(".nvm/versions/node");
@@ -262,14 +262,18 @@ fn a_cli_under_another_nvm_version_is_found_and_runs_with_that_node() {
     }
     let bins = Binaries::from_search_path(active.clone().into()).with_home(home.path());
     let newest = versions.join("v22.22.0/bin/gemini");
-    // The newest version holding it (v22 over v9: by number, not by name), after the PATH.
+    // The newest version holding it (v22 over v9: by number, not by name) is named, not used.
     script(&versions.join("v9.11.2/bin/amp"), "echo amp9");
     script(&versions.join("v22.22.0/bin/amp"), "echo amp22");
-    assert_eq!(
-        bins.find(Provider::Amp).unwrap(),
-        (versions.join("v22.22.0/bin/amp"), BinarySource::NodeVersion)
+    let other = bins.in_other_node(Provider::Amp).unwrap();
+    assert_eq!(other.path, versions.join("v22.22.0/bin/amp"));
+    assert_eq!(other.version, "v22.22.0");
+    let err = bins.find(Provider::Amp).unwrap_err().to_string();
+    assert!(
+        err.starts_with("`amp` was found under Node v22.22.0 ("),
+        "{err}"
     );
-    // A node script there runs on its own version's node; the PATH is not changed.
+    // A node script there, once chosen, runs on its own version's node; the PATH is not changed.
     let script_cli = versions.join("v22.22.0/bin/codex");
     common::write_script(&script_cli, "#!/usr/bin/env node\nconsole.log(1)\n");
     let (program, args) = bins.launch(&script_cli);
@@ -291,7 +295,7 @@ fn a_cli_under_another_nvm_version_is_found_and_runs_with_that_node() {
         bins.launch(&active.join("node")),
         (active.join("node"), vec![])
     );
-    // A copy on the PATH wins.
+    // A copy on the PATH is used.
     script(&active.join("amp"), "echo amp24");
     assert_eq!(
         bins.find(Provider::Amp).unwrap(),
@@ -299,5 +303,87 @@ fn a_cli_under_another_nvm_version_is_found_and_runs_with_that_node() {
     );
     // Without a home (tests, `from_env`), version folders are not searched.
     let path_only = Binaries::from_search_path(tempfile::tempdir().unwrap().path().into());
-    assert!(path_only.find(Provider::Amp).is_err());
+    assert!(path_only.in_other_node(Provider::Amp).is_none());
+}
+
+#[tokio::test]
+async fn preflight_never_runs_a_cli_from_another_node_version_until_it_is_chosen() {
+    // The office laptop: an abandoned npm Codex under an older nvm version; running it set off a
+    // security tool. Preflight names it and runs nothing; choosing it is the user's "Use it".
+    let home = tempfile::tempdir().unwrap();
+    let versions = home.path().join(".nvm/versions/node");
+    let active = versions.join("v22.22.1/bin");
+    script(&active.join("node"), "echo v22.22.1");
+    let ran = home.path().join("ran");
+    let codex = script(
+        &versions.join("v22.19.0/bin/codex"),
+        &format!(
+            r#"echo "$@" >> '{}'
+case "$1" in
+  --version) echo 'codex-cli 0.40.0' ;;
+  login) echo 'Logged in using ChatGPT' >&2 ;;
+esac"#,
+            ran.display()
+        ),
+    );
+    let chosen = ChosenPaths::load(home.path().join("cli-paths.json")).await;
+    let bins = Binaries::from_search_path(active.clone().into())
+        .with_home(home.path())
+        .with_chosen_paths(chosen);
+    let report = check(Provider::Codex, &bins).await;
+    assert_eq!(report.binary, None);
+    let other = report.other_node.unwrap();
+    assert_eq!(
+        (other.path.as_path(), other.version.as_str()),
+        (codex.as_path(), "v22.19.0")
+    );
+    let problem = report.problem.unwrap();
+    assert!(
+        problem.contains("found under Node v22.19.0") && problem.contains("not on your PATH"),
+        "{problem}"
+    );
+    assert!(!problem.starts_with("invalid task"), "{problem}");
+    assert!(!ran.exists(), "preflight ran the other node version's CLI");
+
+    bins.choose(Provider::Codex, Some(codex.clone()))
+        .await
+        .unwrap();
+    let report = check(Provider::Codex, &bins).await;
+    assert_eq!(report.binary.as_deref(), Some(codex.as_path()));
+    assert_eq!(report.source, Some(BinarySource::Chosen));
+    assert_eq!(report.other_node, None);
+    assert_eq!(report.logged_in, Some(true));
+}
+
+#[tokio::test]
+async fn a_cli_that_does_not_start_may_have_been_blocked() {
+    // An npm wrapper whose native program a security tool removed: nothing answers.
+    let home = tempfile::tempdir().unwrap();
+    let broken = script(
+        &home.path().join(".local/bin/codex"),
+        "echo 'Error: spawn ENOENT' >&2; exit 1",
+    );
+    let empty = tempfile::tempdir().unwrap();
+    let bins = Binaries::from_search_path(empty.path().into()).with_home(home.path());
+    let report = check(Provider::Codex, &bins).await;
+    assert_eq!(report.binary.as_deref(), Some(broken.as_path()));
+    assert_eq!((report.version, report.logged_in), (None, None));
+    let problem = report.problem.unwrap();
+    assert!(problem.contains("security tool"), "{problem}");
+    assert!(problem.contains(&broken.display().to_string()), "{problem}");
+}
+
+#[tokio::test]
+async fn a_missing_cli_is_reported_in_plain_words() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let bins = Binaries::from_search_path(empty.path().into()).with_home(home.path());
+    let report = check(Provider::Codex, &bins).await;
+    assert_eq!(
+        report.problem.as_deref(),
+        Some(
+            "`codex` was not found in its install folder or on PATH; install it, or choose its file"
+        )
+    );
+    assert_eq!(report.other_node, None);
 }

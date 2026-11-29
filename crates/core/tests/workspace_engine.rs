@@ -364,6 +364,21 @@ async fn agents_are_told_the_layout_and_the_planner_names_each_subtasks_reposito
     git(&env.ws.repo("api"), &["add", "-A"]);
     git(&env.ws.repo("api"), &["commit", "-q", "-m", "rules"]);
     std::fs::write(env.ws.path.join("AGENTS.md"), "workspace rules\n").unwrap();
+    // Skills at the workspace's root and in a repository, which no CLI finds from the task folder.
+    let skill = |dir: &std::path::Path, text: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), text).unwrap();
+    };
+    skill(
+        &env.ws.path.join(".claude/skills/release"),
+        "---\nname: release\ndescription: Release every repository\n---\n",
+    );
+    skill(
+        &env.ws.repo("web").join(".agents/skills/lint"),
+        "---\nname: lint\n---\n",
+    );
+    git(&env.ws.repo("web"), &["add", "-A"]);
+    git(&env.ws.repo("web"), &["commit", "-q", "-m", "skill"]);
     let agent = env.agent(&[&["api/a.txt"], &["web/w.txt"]], &[]);
     let engine = env.engine().await;
     let task = engine
@@ -387,6 +402,23 @@ async fn agents_are_told_the_layout_and_the_planner_names_each_subtasks_reposito
         plan[0].contains("AGENTS.md`"),
         "the workspace's own instructions"
     );
+    assert!(plan[0].contains("Read the workspace instructions first"));
+    let root_skill = env
+        .ws
+        .path
+        .join(".claude")
+        .join("skills")
+        .join("release")
+        .join("SKILL.md");
+    assert!(
+        plan[0].contains(&format!(
+            "- release (`{}`): Release every repository",
+            root_skill.display()
+        )),
+        "{}",
+        plan[0]
+    );
+    assert!(plan[0].contains("- lint (`web/.agents/skills/lint/SKILL.md`)\n"));
     let dev1 = env.prompts_with("(dev-1)");
     assert!(
         dev1[0].contains("this subtask changes: `api/`"),

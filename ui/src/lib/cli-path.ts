@@ -5,6 +5,7 @@
  */
 
 import type { BinarySource } from '@/lib/api/types/BinarySource';
+import type { OtherNode } from '@/lib/api/types/OtherNode';
 import type { Preflight } from '@/lib/api/types/Preflight';
 import type { Provider } from '@/lib/api/types/Provider';
 
@@ -21,6 +22,14 @@ export function canChooseCli(provider: Provider): boolean {
 export function offerCliChoice(p: Preflight | null): boolean {
   if (!p || !canChooseCli(p.provider)) return false;
   return p.binary === null || p.loggedIn === null;
+}
+
+/**
+ * The offer for a CLI found only in another node version's folder, which is never run until chosen.
+ * It does not say that version is not the active one: the login shell's PATH may simply lack it.
+ */
+export function otherNodeText(other: OtherNode): string {
+  return `Found under Node ${other.version}, not on your PATH`;
 }
 
 /** Why a typed path cannot be sent yet, or null. */
@@ -41,8 +50,6 @@ export function sourceText(source: BinarySource | null): string | null {
       return 'install folder';
     case 'path':
       return 'from PATH';
-    case 'nodeVersion':
-      return 'from another node version';
     case 'configured':
     case null:
       return null;

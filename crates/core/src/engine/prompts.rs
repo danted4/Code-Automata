@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 
 use super::output::{AgentOutput, DevOut, PlanOut, QaOut, SubtasksOut, TriageOut, TurnOut};
 use super::settings::Settings;
+use super::skills::Skill;
 use crate::git::WorkingDiff;
 use crate::task::{ENGINE_REVIEW_ID, Subtask, SubtaskKind, SubtaskStatus, Task};
 use crate::util::ROOT_REPO;
@@ -61,13 +62,15 @@ pub fn output_instructions<T: AgentOutput>() -> String {
 }
 
 /// A workspace task's folder as its agents see it: one worktree per repository, and the agent
-/// instruction files each has. Built by the driver (it looks at the files); `None` for a
+/// instruction files and skills each has. Built by the driver (it looks at the files); `None` for a
 /// one-repository project, whose worktree is the agent's folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layout {
     pub repos: Vec<RepoLayout>,
     /// Instruction files in the workspace folder itself, outside the task folder (absolute).
     pub root_instructions: Vec<String>,
+    /// Skills in the workspace folder itself (`skills::find`, absolute paths).
+    pub root_skills: Vec<Skill>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +78,8 @@ pub struct RepoLayout {
     pub name: String,
     /// Instruction files at the repository's root, relative to the task folder (`api/CLAUDE.md`).
     pub instructions: Vec<String>,
+    /// Skills at the repository's root, relative to the task folder.
+    pub skills: Vec<Skill>,
 }
 
 /// The files (or folder, for Cursor's rules) an agent should read before working in a folder.
@@ -186,10 +191,15 @@ fn layout_block(layout: Option<&Layout>) -> String {
             );
         }
     }
-    if !layout.root_instructions.is_empty() {
-        let _ = writeln!(
+    if layout.root_instructions.is_empty() {
+        s.push_str("\nBefore changing a repository, read its instructions and follow them.");
+    } else {
+        let _ = write!(
             s,
-            "\nInstructions for the whole workspace (outside your folder): {}",
+            "\nInstructions for the whole workspace (outside your folder): {}\n\nRead the \
+             workspace instructions first, then, before changing a repository, its own \
+             instructions, and follow both; where they disagree, a repository's own win for its \
+             files.",
             layout
                 .root_instructions
                 .iter()
@@ -199,11 +209,29 @@ fn layout_block(layout: Option<&Layout>) -> String {
         );
     }
     s.push_str(
-        "\nBefore changing a repository, read its instructions and follow them. Only files \
-         inside a repository's folder are kept: anything written directly in your working folder \
-         is removed after the run. Run git commands inside a repository's folder. Never commit: \
-         the system commits each repository's changes.\n",
+        " Only files inside a repository's folder are kept: anything written directly in your \
+         working folder is removed after the run. Run git commands inside a repository's folder. \
+         Never commit: the system commits each repository's changes.\n",
     );
+    let skills: Vec<&Skill> = layout
+        .root_skills
+        .iter()
+        .chain(layout.repos.iter().flat_map(|r| &r.skills))
+        .collect();
+    if !skills.is_empty() {
+        s.push_str(
+            "\nSkills kept in this workspace (instructions for particular jobs, whichever agent \
+             they were written for; your own tools may not list them). When a job matches one, \
+             read its file first and follow it; a repository's skill is for work in that \
+             repository:\n\n",
+        );
+        for skill in skills {
+            let _ = match &skill.description {
+                Some(d) => writeln!(s, "- {} (`{}`): {d}", skill.name, skill.path),
+                None => writeln!(s, "- {} (`{}`)", skill.name, skill.path),
+            };
+        }
+    }
     s
 }
 
@@ -1171,13 +1199,24 @@ mod tests {
                 RepoLayout {
                     name: "api".into(),
                     instructions: vec!["api/CLAUDE.md".into(), "api/AGENTS.md".into()],
+                    skills: vec![Skill {
+                        name: "migrate".into(),
+                        description: None,
+                        path: "api/.agents/skills/migrate/SKILL.md".into(),
+                    }],
                 },
                 RepoLayout {
                     name: "web".into(),
                     instructions: vec![],
+                    skills: vec![],
                 },
             ],
             root_instructions: vec!["/ws/CLAUDE.md".into()],
+            root_skills: vec![Skill {
+                name: "release".into(),
+                description: Some("Cut a release of every repository".into()),
+                path: "/ws/.claude/skills/release/SKILL.md".into(),
+            }],
         };
         let p = dev(
             &t,
@@ -1192,6 +1231,14 @@ mod tests {
         assert!(p.contains("- `api/`: its instructions are `api/CLAUDE.md`, `api/AGENTS.md`"));
         assert!(p.contains("- `web/`\n"));
         assert!(p.contains("`/ws/CLAUDE.md`"));
+        assert!(
+            p.contains("Read the workspace instructions first, then"),
+            "{p}"
+        );
+        assert!(p.contains(
+            "- release (`/ws/.claude/skills/release/SKILL.md`): Cut a release of every repository\n"
+        ));
+        assert!(p.contains("- migrate (`api/.agents/skills/migrate/SKILL.md`)\n"));
         assert!(p.contains("removed after the run"));
         assert!(p.contains("this subtask changes: `api/`"));
         let s = subtasks(

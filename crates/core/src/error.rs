@@ -62,6 +62,12 @@ pub enum CoreError {
 
     #[error("invalid task: {0}")]
     Invalid(String),
+
+    /// A program the app runs that cannot be used: an agent CLI (not found, or a chosen file that
+    /// went away) or a helper tool such as `gh`. Its text is shown as it is, in Settings, as a
+    /// run's error or in an API answer.
+    #[error("{0}")]
+    Cli(String),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

@@ -27,7 +27,7 @@ import {
 import type { ModelList } from '@/lib/api/types/ModelList';
 import { Checkbox } from '@/components/ui/checkbox';
 import { offerCliChoice, sourceText } from '@/lib/cli-path';
-import { CliPathChooser } from './cli-path-chooser';
+import { CliPathChooser, OtherNodeOffer } from './cli-path-chooser';
 
 export type ProvidersState = {
   /** Null while loading. */
@@ -256,6 +256,7 @@ export function AgentPicker({ state, value, onChange, lockedReason }: AgentPicke
             provider={selected.provider}
             label={selected.label}
             chosen={selected.preflight?.chosen ?? null}
+            otherNode={selected.preflight?.otherNode ?? null}
             onChosen={replace}
           />
         </div>
@@ -501,6 +502,21 @@ export function PhaseAgentPicker({
               </div>
             );
           })}
+          {!locked &&
+            AGENT_PHASES.map((phase) => value[phase].provider)
+              .filter((provider, i, all) => provider && all.indexOf(provider) === i)
+              .map((provider) => providers.find((p) => p.provider === provider))
+              .map(
+                (info) =>
+                  info?.preflight.otherNode && (
+                    <OtherNodeOffer
+                      key={info.provider}
+                      provider={info.provider}
+                      otherNode={info.preflight.otherNode}
+                      onChosen={state.replace}
+                    />
+                  )
+              )}
         </div>
       )}
     </div>

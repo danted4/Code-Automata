@@ -25,6 +25,7 @@ pub mod prompts;
 pub mod reconcile;
 pub mod runlog;
 pub mod settings;
+pub mod skills;
 pub mod step;
 
 use std::collections::HashMap;
