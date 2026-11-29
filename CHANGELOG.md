@@ -31,7 +31,7 @@ Planning as a discussion, review rounds that stop for you, and diagrams in plans
 
 ### Known limits
 
-- **Only Claude Code has given 3.3's new answers live** (one run through the engine, with Sonnet): a discussion of several turns, a QA round with findings and rulings, and development's answers. Codex, Gemini, Cursor and Amp have not; their answers are checked against the same schemas. The diagram fix has had no live run.
+- **Only Claude Code has given 3.3's new answers live** (one run through the engine, with Sonnet): discussion turns that resumed their session, the plan, the subtasks, a development answer and two QA answers in the new formats. That run raised no finding to fix, so a second round (QA's rulings on earlier findings, development's answers to them) has had no live run. Codex, Gemini, Cursor and Amp have not given the new answers live; they are checked against the same schemas. The diagram fix has had no live run.
 - **Diagrams and the theme switch were tried in a browser, not in the app's own window.**
 - **Notifications are untried in the packaged app**, and macOS may not show them for an app that is not code-signed.
 - The diagram fix runs on its own when the page cannot draw a diagram: it is the one agent run you do not start with a button.
