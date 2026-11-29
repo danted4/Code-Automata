@@ -93,6 +93,112 @@ async fn live_claude_takes_a_task_from_plan_to_human_review() {
     assert!(git(&wt, &["status", "--porcelain"]).is_empty());
 }
 
+/// The planning discussion through Claude: questions answered turn after turn (resumed sessions),
+/// then the plan, development and review with 3.3's answer formats (TurnOut, DevOut's answers and
+/// unverified, QaOut's findings and rulings), whose schemas use type lists such as
+/// `["object", "null"]`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "makes Claude model calls"]
+async fn live_claude_discusses_the_plan_then_builds_and_reviews_it() {
+    use ca_core::PlanningStage;
+    let repo = TempRepo::new();
+    let project = repo.project().await;
+    let mut settings = Settings {
+        checks: Some(vec![]),
+        ..Settings::default()
+    };
+    settings.timeouts.idle_minutes = 5.0;
+    settings.timeouts.total_minutes = 15.0;
+    settings.save(&project).await.unwrap();
+    let engine = Engine::open(project, Binaries::from_env()).await.unwrap();
+    let mut sonnet = AgentConfig::new(Provider::Claude);
+    sonnet.model = Some("sonnet".into());
+    let task = engine
+        .create_task(
+            "Add a greeting file",
+            "Add one small text file with a greeting at the repository root. Which greeting, and \
+             the file's name, are open: ask me before planning. Nothing else.",
+            sonnet,
+            true,
+        )
+        .await
+        .unwrap();
+    engine.start(&task.id).await.unwrap();
+
+    // Answer each question with the planner's recommendation, until the plan is written.
+    let mut sessions = Vec::new();
+    for turn in 0..8 {
+        tokio::time::timeout(Duration::from_secs(10 * 60), engine.wait_idle(&task.id))
+            .await
+            .expect("a turn did not finish in 10 minutes");
+        let t = engine.get_task(&task.id).await.unwrap().unwrap();
+        assert!(t.run.is_none(), "turn {turn} stopped: {:?}", t.run);
+        let d = &t.planning.discussion;
+        sessions.push(d.session.as_ref().map(|s| s.id.clone()));
+        println!(
+            "turn {}: stage {:?}, question {:?}, decisions {:?}",
+            d.turns,
+            t.planning.stage,
+            d.question.as_ref().map(|q| &q.text),
+            d.nodes
+                .iter()
+                .map(|n| (&n.id, n.status, &n.decision))
+                .collect::<Vec<_>>()
+        );
+        if t.planning.stage != PlanningStage::Discussing {
+            break;
+        }
+        engine
+            .reply(&task.id, "Go with your recommendation.")
+            .await
+            .unwrap();
+    }
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady, "{t:#?}");
+    assert!(
+        t.planning.discussion.turns >= 2,
+        "at least a question and its end"
+    );
+    println!("sessions by turn: {sessions:?}");
+    for e in engine.discussion(&task.id).await.unwrap() {
+        println!(
+            "  {:?} {:?}: {}",
+            e.by,
+            e.kind,
+            e.text.lines().next().unwrap_or("")
+        );
+    }
+
+    engine.approve_plan(&task.id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20 * 60), engine.wait_idle(&task.id))
+        .await
+        .expect("the task did not finish in 20 minutes");
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    for s in &t.subtasks {
+        println!(
+            "{} {:?} {:?} unverified {:?} verdict {:?}",
+            s.id,
+            s.kind,
+            s.status,
+            s.unverified,
+            s.verdict.as_ref().map(|v| &v.summary)
+        );
+    }
+    for f in &t.review.findings {
+        println!(
+            "{} {:?} {:?}: {} — {}",
+            f.id, f.kind, f.status, f.title, f.scenario
+        );
+    }
+    assert!(
+        matches!(t.phase, Phase::HumanReview | Phase::AiReview),
+        "{t:#?}"
+    );
+    assert!(t.run.is_none(), "stopped: {:?}", t.run);
+    assert!(t.subtask("qa-review").is_some_and(|s| s.verdict.is_some()));
+    println!("usage {:?}", t.usage);
+}
+
 /// A workspace of two repositories: the change needs both (a constant in `lib/`, used in `app/`).
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "makes Claude model calls"]

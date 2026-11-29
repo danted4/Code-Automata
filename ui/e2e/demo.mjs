@@ -13,6 +13,10 @@
  *
  * Writes `e2e/artifacts/demo/demo.mp4` and the screenshots next to it (`board.png` is the one the
  * README's hero image is made from).
+ *
+ * To check the script without making a new recording: `CA_DEMO_NO_VIDEO=1` walks the same path
+ * with no video, and `CA_DEMO_UNTIL=discussion` stops after the planning discussion (it implies no
+ * video). A check writes to `e2e/artifacts/demo-check/`, so the last recording is never touched.
  */
 
 import { execFileSync, execSync } from 'node:child_process';
@@ -40,7 +44,10 @@ import {
   untilCard,
 } from './harness.mjs';
 
-const OUT = path.join(ARTIFACTS, 'demo');
+// A check never writes where the recording is (it would wipe it).
+const UNTIL = process.env.CA_DEMO_UNTIL ?? '';
+const RECORD = process.env.CA_DEMO_NO_VIDEO !== '1' && UNTIL === '';
+const OUT = path.join(ARTIFACTS, RECORD ? 'demo' : 'demo-check');
 const HOME = '/Users/Shared/code-automata-demo';
 const PROJECT = path.join(HOME, 'code-automata');
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -725,9 +732,7 @@ async function main() {
   try {
     ab('set', 'viewport', '1920', '1080');
     await openProject(PROJECT);
-    // CA_DEMO_NO_VIDEO=1 walks the same path without recording (to check the script).
-    const record = process.env.CA_DEMO_NO_VIDEO !== '1';
-    if (record) ab('record', 'start', path.join(OUT, 'demo.mp4'));
+    if (RECORD) ab('record', 'start', path.join(OUT, 'demo.mp4'));
     await pause(2000);
 
     // A new task, with an agent per phase and plan review.
@@ -786,7 +791,7 @@ async function main() {
     click('discussion-send');
     await answer('How long should a task wait');
     await until('the end of the discussion', () => exists('discussion-over'), Boolean, 60_000);
-    if (process.env.CA_DEMO_UNTIL === 'discussion') {
+    if (UNTIL === 'discussion') {
       console.log('demo: the discussion went through');
       return;
     }
@@ -886,7 +891,7 @@ async function main() {
     ab('open', `${BASE}/`);
     await until('the board', () => exists('kanban-column-planning'));
     await pause(3000);
-    if (record) ab('record', 'stop');
+    if (RECORD) ab('record', 'stop');
     // The README's hero: the board at the shape of the app window in the original artwork.
     ab('set', 'viewport', '1920', '899');
     ab('open', `${BASE}/`);
@@ -898,6 +903,10 @@ async function main() {
     // What went wrong, before the project is deleted: the page, and each task's stuck run.
     try {
       shot('failed');
+    } catch {
+      // The task errors below still say what went wrong.
+    }
+    try {
       const tasks = path.join(HOME, 'code-automata', '.code-automata', 'tasks');
       for (const id of readdirSync(tasks)) {
         const t = JSON.parse(readFileSync(path.join(tasks, id, 'task.json'), 'utf8'));

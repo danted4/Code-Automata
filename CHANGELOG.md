@@ -16,21 +16,23 @@ Planning as a discussion, review rounds that stop for you, and diagrams in plans
 - **The engine reviews every task's whole change itself**, after the planner's QA checks: a cold read of the diff against the task description, which does not depend on what the plan thought to check.
 - **Findings are tracked across rounds.** Each one has a kind (to fix, for you, or a note), the file and line, and the failure the reviewer confirmed. Development answers each finding (fixed, or disputed with a reason), the next round rules on it, and the task details show every finding's history.
 - **Review stops for you instead of looping.** After 5 rework rounds (the setting's new default), or as soon as a round fixes none of the findings it was sent, the task waits in AI Review with "Needs you". You choose: one more round (accepting some findings as they are, with a note), replan, delete, or accept everything as it is. Accepted findings go into the pull request description.
-- **What agents learn waits for you.** Learnings are kept with the task until it is done: Human Review lists them, ticked, and you untick anything wrong or only about your machine. Marking the task done writes the ticked ones to the project memory. At most three per run.
+- **What agents learn waits for you.** Learnings are kept with the task until it is done: Human Review lists them, ticked, and you untick anything wrong or only about your machine. Marking the task done writes the ticked ones to the project memory. At most three per run, and five per task (the newest are kept).
 - **Notifications.** When a task starts waiting for you (a question, a plan, a decision, a review), the app says so, and the desktop app notifies you when its window is not in front.
-- **A task's cost** so far is shown where the CLI reports it (Claude Code).
+- **What a task has cost so far** is shown on the discussion page (planning) and in the review decision (development and review), where the CLI reports it (Claude Code).
 
 ### Changed
 
 - **Development works by stricter rules**: it edits with the CLI's own tools, keeps scratch files in a folder of its own that is removed after the run, proves a bug fix's test fails on the old code, and lists what it could not try for QA to try first. A fix and its tests are one subtask, and there is no subtask that only runs the checks.
 - **QA checks against the task description, not only the plan**, tries things another way before saying they cannot be tried, and may make throwaway edits to prove a point (they are discarded).
 - **Checks are found in subfolders too**: a folder such as `ui/` with its own `package.json` gets its install, typecheck, build, lint and test scripts, and Rust projects run `cargo test`. A check that runs past its time limit stops for you instead of sending development to fix it.
+- **Review costs more by default, to catch more**: one more QA run per round (the engine's review), and up to 5 automatic rework rounds where 3.2 had 2. Settings → Rework rounds sets the limit.
 - **Checkpoint commits have short subjects** (`code-automata: <subtask>`, 72 characters at most) with the summary below.
-- **Task files are version 4.** Older task files are read as before (3.2's questions become decisions, its QA findings become tracked findings) and rewritten on their next change; 3.2 cannot read a task once 3.3 has changed it. Project settings are version 2; a rework limit of 2 saved by 3.2 (its default) becomes the new default of 5.
+- **Task files are version 4.** Older task files are read as before (3.2's questions become decisions, its QA findings become tracked findings) and rewritten on their next change; 3.2 cannot read a task once 3.3 has changed it. Project settings are version 2; a rework limit of 2 saved by 3.2 (its default) becomes the new default of 5. 3.2 cannot read a project's settings once 3.3 has saved them.
 
 ### Known limits
 
-- **No real CLI has taken a discussion turn in testing** other than the scripted agent; the turn format is the same for every CLI, and Claude Code's structured output is the first to watch.
+- **Only Claude Code has given 3.3's new answers live** (one run through the engine, with Sonnet): a discussion of several turns, a QA round with findings and rulings, and development's answers. Codex, Gemini, Cursor and Amp have not; their answers are checked against the same schemas. The diagram fix has had no live run.
+- **Diagrams and the theme switch were tried in a browser, not in the app's own window.**
 - **Notifications are untried in the packaged app**, and macOS may not show them for an app that is not code-signed.
 - The diagram fix runs on its own when the page cannot draw a diagram: it is the one agent run you do not start with a button.
 
