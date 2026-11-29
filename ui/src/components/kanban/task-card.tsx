@@ -37,6 +37,8 @@ function viewFor(status: TaskStatus): TaskView {
       return 'questions';
     case 'needs_plan_review':
       return 'plan';
+    case 'needs_decision':
+      return 'decision';
     case 'in_review':
       return 'review';
     default:
@@ -90,6 +92,8 @@ export function TaskCard({ task }: { task: Task }) {
         return setView('questions');
       case 'review_plan':
         return setView('plan');
+      case 'decide':
+        return setView('decision');
       case 'human_review':
         return setView('review');
       case null:
@@ -133,6 +137,20 @@ export function TaskCard({ task }: { task: Task }) {
               {task.title}
             </CardTitle>
             <div className="flex items-center gap-2 shrink-0">
+              {status.kind === 'needs_decision' && (
+                <span
+                  data-testid="task-needs-you"
+                  title="Review stopped with findings open: decide what happens next"
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold animate-pulse"
+                  style={{
+                    background: 'var(--color-warning)',
+                    color: '#ffffff',
+                    boxShadow: '0 0 8px var(--color-warning)',
+                  }}
+                >
+                  !
+                </span>
+              )}
               <Badge
                 data-testid="task-status"
                 className="whitespace-nowrap"

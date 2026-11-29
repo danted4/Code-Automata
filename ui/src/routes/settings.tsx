@@ -423,12 +423,14 @@ export default function SettingsPage() {
                 inputMode="numeric"
                 value={form.reworkLimit}
                 onChange={(e) => update({ reworkLimit: e.target.value })}
+                placeholder="5"
                 className="w-32"
                 data-testid="settings-rework-limit"
               />
               <p className="text-xs" style={muted}>
-                How many times AI review may send a task back to development before it goes to Human
-                Review with its findings. 0 sends it straight to Human Review.
+                How many times AI review may send a task back to development on its own (blank: 5).
+                After that, or when a round fixes none of its findings, the task waits in AI Review
+                for you to decide: one more round, replan, or accept the findings as they are.
               </p>
               <FieldError message={shown.reworkLimit} />
             </div>

@@ -213,7 +213,7 @@ test('6. failing checks start a rework round, then pass', async () => {
   server = await startServer(rules(1, [slowRework]));
   await openProject(repo.path);
   await createTask('Needs a fix');
-  await untilCard('Needs a fix', 'reworking', (c) => c.rework === 'Reworking (1/2)');
+  await untilCard('Needs a fix', 'reworking', (c) => c.rework === 'Reworking (1/5)');
   await untilCard('Needs a fix', 'in review', inReview);
   openDetails('Needs a fix');
   click('task-detail-tab-review');
@@ -548,4 +548,69 @@ test('15. MCP settings no longer allowed are reported', async () => {
   await until('the settings', () => exists('settings-save'));
   await until('the MCP section', () => js(`document.body.innerText.includes('MCP servers')`));
   assert.ok(!exists('settings-mcp-dropped'));
+});
+
+test('16. review that keeps finding the same problem waits for a decision', async () => {
+  const repo = makeRepo({ reworkLimit: 1 });
+  // QA reports one problem to fix and one note, then keeps ruling it still open.
+  const finding = {
+    kind: 'fix',
+    title: 'The greeting is misspelt',
+    file: 'file-1.txt',
+    line: 1,
+    scenario: 'file-1.txt says "helo"; it should say "hello".',
+  };
+  const raise = once('(qa-1)', [
+    structured({
+      summary: 'one problem',
+      rulings: [],
+      findings: [finding, { kind: 'note', title: 'Could use a newline', scenario: '' }],
+    }),
+  ]);
+  const stillOpen = {
+    whenPrompt: '(qa-1)',
+    steps: [
+      structured({
+        summary: 'still there',
+        findings: [],
+        rulings: [{ id: 'F-1', status: 'open', why: 'still helo' }],
+      }),
+    ],
+  };
+  const advice = {
+    whenPrompt: '(qa-review)',
+    steps: [
+      structured({
+        summary: 'reviewed',
+        findings: [],
+        rulings: [],
+        recommendation: 'Accept it: a typo in a fixture.',
+      }),
+    ],
+  };
+  server = await startServer(rules(1, [raise, stillOpen, advice]));
+  await openProject(repo.path);
+  await createTask('Keeps failing');
+  await untilCard('Keeps failing', 'a decision', (c) => c.status === 'needs_decision', 90_000);
+  const c = card('Keeps failing');
+  assert.equal(c.phase, 'ai_review');
+  assert.equal(c.action, 'decide');
+  assert.ok(exists('task-needs-you'));
+
+  cardAction('Keeps failing', 'decide');
+  await until('the decision dialog', () => exists('decision-modal'));
+  const text = js(`document.querySelector('[data-testid="decision-modal"]').innerText`);
+  assert.ok(/fixed none/.test(text), text);
+  assert.ok(text.includes('The greeting is misspelt'), text);
+  assert.ok(text.includes('Accept it: a typo in a fixture.'), text);
+
+  click('decision-accept-F-1');
+  fill('decision-accept-note-F-1', 'fixture only');
+  click('decision-round');
+  await untilCard('Keeps failing', 'in review', (c) => c.phase === 'human_review');
+  cardAction('Keeps failing', 'human_review');
+  await until('the findings left', () => exists('review-findings-list'));
+  const review = js(`document.querySelector('[data-testid="review-findings"]').innerText`);
+  assert.ok(review.includes('Accepted') && review.includes('fixture only'), review);
+  closeDialog();
 });

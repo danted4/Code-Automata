@@ -1119,6 +1119,37 @@ impl Engine {
         Ok(())
     }
 
+    /// The user's "one more round" at a review decision: the findings in `accept` (id, note) are
+    /// accepted as they are, the other open ones (and failing checks) go back to dev for exactly
+    /// one round, after which the user is asked again. With nothing left to send, the task goes on
+    /// to human review.
+    pub async fn decide_round(
+        &self,
+        id: &str,
+        accept: &[(String, String)],
+        note: &str,
+    ) -> Result<()> {
+        self.settle(id, "deciding").await?;
+        let settings = self.inner.settings();
+        self.inner
+            .update(id, |t| {
+                step::apply_decision_round(t, accept, note, &settings).map(drop)
+            })
+            .await?;
+        self.spawn_driver(id);
+        Ok(())
+    }
+
+    /// The user's "accept as is" at a review decision: every open finding to fix is accepted
+    /// with `note`, and the task moves to human review.
+    pub async fn accept_findings(&self, id: &str, note: &str) -> Result<()> {
+        self.settle(id, "accepting the findings").await?;
+        self.inner
+            .update(id, |t| step::apply_accept_all(t, note))
+            .await?;
+        Ok(())
+    }
+
     /// Stop the task's agent now; its run becomes `paused` and the card stays where it is.
     ///
     /// A pause that arrives just after a step finished finds no run to mark: the task then simply

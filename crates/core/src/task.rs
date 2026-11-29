@@ -1,5 +1,5 @@
-//! The task file, schema 3 (schema 1 files from 3.0 and schema 2 files from 3.1 are converted on
-//! read: see `store`).
+//! The task file, schema 4 (schema 1 files from 3.0, schema 2 from 3.1 and schema 3 from 3.2 are
+//! converted on read: see `store`).
 //!
 //! One file per task at `.code-automata/tasks/<id>/task.json`. Every piece of state lives in exactly
 //! one place:
@@ -28,7 +28,11 @@ use crate::error::{CoreError, Result};
 use crate::util::{ROOT_REPO, now_ms, random_base36, validate_repo_name, validate_task_id};
 
 /// Version of the task file format. Files with any other value are refused.
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
+
+/// The QA subtask the engine adds after the planner's: a cold review of the whole diff against
+/// the task description. A planner may not use this id.
+pub const ENGINE_REVIEW_ID: &str = "qa-review";
 
 /// The Kanban column. Fixed order; see `transitions` for which moves are allowed.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -211,6 +215,9 @@ pub struct Planning {
     /// Wait for the user's approval even when plan approval is off (set by replanning).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold: bool,
+    /// The review findings of the work a replan set aside, for the planner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_findings: Vec<Finding>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -268,6 +275,12 @@ pub struct Subtask {
     /// Set on dev subtasks added by a rework round (1-based), for the "Reworking (n/m)" label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rework_round: Option<u32>,
+    /// A rework subtask's findings to fix (ids in `review.findings`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<String>,
+    /// What a finished dev subtask could not try itself (QA tries these first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified: Vec<String>,
     /// A finished QA subtask's verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<QaVerdict>,
@@ -276,16 +289,146 @@ pub struct Subtask {
     pub skipped_reason: Option<String>,
 }
 
-/// What a QA reviewer concluded.
+/// What a QA reviewer concluded. Its findings are in the task's ledger (`review.findings`); the
+/// verdict names the ones it raised. Whether the work goes back to dev follows from the ledger.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QaVerdict {
-    pub passed: bool,
     pub summary: String,
+    /// The findings this run raised.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub findings: Vec<String>,
+    pub raised: Vec<String>,
+    /// The engine review's advice when findings to fix remain: another round, or a replan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<String>,
 }
+
+/// What a finding asks for; the kind decides what the engine does with it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingKind {
+    /// Goes back to dev.
+    Fix,
+    /// Only a person can settle it; shown in Human Review.
+    Person,
+    /// Recorded only.
+    Note,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingStatus {
+    Open,
+    Closed,
+    /// The user accepted it as it is.
+    Accepted,
+    /// The same as another finding (`duplicateOf`).
+    Duplicate,
+}
+
+impl FindingStatus {
+    pub fn is_resolved(self) -> bool {
+        self != FindingStatus::Open
+    }
+}
+
+/// One answer or ruling in a finding's history.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Said {
+    /// Dev: fixed.
+    Fixed,
+    /// Dev: not a problem, and why.
+    Disputed,
+    /// QA: still open.
+    Open,
+    /// QA: addressed.
+    Closed,
+    /// QA: the dispute holds.
+    DisputeAccepted,
+    /// QA: the same as another finding.
+    Duplicate,
+    /// The user accepted it as it is.
+    Accepted,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FindingNote {
+    /// The review round it was said in.
+    pub round: u32,
+    /// A subtask id, or "you" for the user.
+    pub by: String,
+    pub said: Said,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+/// One problem found in review, kept across rounds under a stable id.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Finding {
+    /// `F-1`, `F-2`, … in the order raised.
+    pub id: String,
+    pub kind: FindingKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// The concrete failure the reviewer confirmed (or, for the user's own, what to change).
+    pub scenario: String,
+    /// The subtask that raised it, or "you".
+    pub raised_by: String,
+    /// The review round it was raised in.
+    pub round: u32,
+    pub status: FindingStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<FindingNote>,
+}
+
+impl Finding {
+    /// Work out the status from `round`'s rulings: one "still open" keeps it open, a duplicate
+    /// merges it, and otherwise a closing ruling (or an accepted dispute) closes it. A finding the
+    /// user accepted keeps that.
+    pub fn settle(&mut self, round: u32) {
+        if self.status == FindingStatus::Accepted {
+            return;
+        }
+        let rulings: Vec<Said> = self
+            .history
+            .iter()
+            .filter(|n| n.round == round && n.by != USER)
+            .map(|n| n.said)
+            .collect();
+        if rulings.contains(&Said::Duplicate) && self.duplicate_of.is_some() {
+            self.status = FindingStatus::Duplicate;
+        } else if rulings.contains(&Said::Open) {
+            self.status = FindingStatus::Open;
+        } else if rulings
+            .iter()
+            .any(|s| matches!(s, Said::Closed | Said::DisputeAccepted))
+        {
+            self.status = FindingStatus::Closed;
+        }
+    }
+
+    /// An open finding that sends the work back to dev.
+    pub fn is_open_fix(&self) -> bool {
+        self.kind == FindingKind::Fix && self.status == FindingStatus::Open
+    }
+}
+
+/// Who `by` is when the user said it.
+pub const USER: &str = "you";
 
 impl Subtask {
     pub fn new(
@@ -306,6 +449,8 @@ impl Subtask {
             checkpoints: BTreeMap::new(),
             handoff: None,
             rework_round: None,
+            fixes: Vec::new(),
+            unverified: Vec::new(),
             verdict: None,
             skipped_reason: None,
         }
@@ -331,15 +476,41 @@ pub struct Checks {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Review {
-    /// Rework rounds so far; capped by the engine.
+    /// Automatic rework rounds so far; capped by the engine (a user's rework starts again at 0).
     #[serde(default)]
     pub rework_count: u32,
     /// The last checks of each repository that has changes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub checks: BTreeMap<String, Checks>,
-    /// What the next rework round has to fix.
+    /// Every finding raised in review, open or not, in the order raised.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
+    /// Set while the task waits in AI review for the user to decide what happens to open findings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub feedback: Option<String>,
+    pub decision: Option<Decision>,
+    /// The round now running was granted by the user at a decision: ask again after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub granted: bool,
+}
+
+/// Why the rounds stopped for the user.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Decision {
+    pub reason: DecisionReason,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionReason {
+    /// The rework limit was reached.
+    Limit,
+    /// A round closed none of the findings sent back.
+    Stuck,
+    /// The round the user allowed has finished.
+    Granted,
 }
 
 impl Review {
@@ -525,6 +696,57 @@ impl Run {
     }
 }
 
+/// What a phase's runs have cost. Only some CLIs report a cost; the others are counted apart.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Usage {
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub runs: u32,
+    /// Runs whose CLI reported no cost.
+    #[serde(default)]
+    pub runs_without_cost: u32,
+}
+
+impl Usage {
+    pub fn add(&mut self, cost_usd: Option<f64>) {
+        self.runs += 1;
+        match cost_usd {
+            Some(c) if c.is_finite() && c >= 0.0 => self.cost_usd += c,
+            _ => self.runs_without_cost += 1,
+        }
+    }
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskUsage {
+    #[serde(default)]
+    pub planning: Usage,
+    #[serde(default)]
+    pub dev: Usage,
+    #[serde(default)]
+    pub qa: Usage,
+}
+
+impl TaskUsage {
+    pub fn is_empty(&self) -> bool {
+        *self == TaskUsage::default()
+    }
+
+    /// The usage of a run of `kind` (subtask generation counts as planning).
+    pub fn for_kind(&mut self, kind: RunKind) -> &mut Usage {
+        match kind {
+            RunKind::Plan | RunKind::SubtaskGen => &mut self.planning,
+            RunKind::Dev => &mut self.dev,
+            RunKind::Qa | RunKind::Checks => &mut self.qa,
+        }
+    }
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -551,6 +773,9 @@ pub struct Task {
     pub subtasks: Vec<Subtask>,
     #[serde(default, skip_serializing_if = "Review::is_empty")]
     pub review: Review,
+    /// What the agents' runs have cost so far, by phase.
+    #[serde(default, skip_serializing_if = "TaskUsage::is_empty")]
+    pub usage: TaskUsage,
 
     /// The commit each repository's task branch started from, set when the worktrees are created.
     /// Its keys are the task's repositories; empty until then. The branch (`code-automata/<id>` in
@@ -588,6 +813,7 @@ impl Task {
             planning: Planning::default(),
             subtasks: Vec::new(),
             review: Review::default(),
+            usage: TaskUsage::default(),
             base_commits: BTreeMap::new(),
             pull_requests: BTreeMap::new(),
             run: None,
@@ -678,6 +904,41 @@ impl Task {
         self.run.as_ref().is_some_and(|r| r.state.is_active())
     }
 
+    /// The review round now running or last run: 1, plus one per rework subtask.
+    pub fn review_round(&self) -> u32 {
+        1 + u32::try_from(
+            self.subtasks_of(SubtaskKind::Dev)
+                .filter(|s| s.rework_round.is_some())
+                .count(),
+        )
+        .unwrap_or(u32::MAX - 1)
+    }
+
+    pub fn finding(&self, id: &str) -> Option<&Finding> {
+        self.review.findings.iter().find(|f| f.id == id)
+    }
+
+    pub fn finding_mut(&mut self, id: &str) -> Option<&mut Finding> {
+        self.review.findings.iter_mut().find(|f| f.id == id)
+    }
+
+    /// The findings that send the work back to dev.
+    pub fn open_fixes(&self) -> impl Iterator<Item = &Finding> {
+        self.review.findings.iter().filter(|f| f.is_open_fix())
+    }
+
+    /// The id the next finding gets.
+    pub fn next_finding_id(&self) -> String {
+        let n = self
+            .review
+            .findings
+            .iter()
+            .filter_map(|f| f.id.strip_prefix("F-")?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        format!("F-{}", n + 1)
+    }
+
     /// Structural checks run before every write.
     pub fn validate(&self) -> Result<()> {
         use CoreError::Invalid;
@@ -751,6 +1012,7 @@ impl Task {
         for repo in self.review.checks.keys() {
             self.known_repo(repo, "the checks")?;
         }
+        self.validate_findings()?;
         for repo in self.pull_requests.keys() {
             self.known_repo(repo, "a pull request")?;
         }
@@ -765,6 +1027,76 @@ impl Task {
             for repo in run.heads.keys() {
                 self.known_repo(repo, "the run")?;
             }
+        }
+        Ok(())
+    }
+
+    fn validate_findings(&self) -> Result<()> {
+        use CoreError::Invalid;
+        let mut seen = std::collections::HashSet::new();
+        for f in self
+            .review
+            .findings
+            .iter()
+            .chain(&self.planning.previous_findings)
+        {
+            if !f.id.starts_with("F-") || f.id[2..].parse::<u32>().is_err() {
+                return Err(Invalid(format!("finding id {:?} is not F-<number>", f.id)));
+            }
+            if f.kind == FindingKind::Fix && f.scenario.trim().is_empty() {
+                return Err(Invalid(format!("finding {} to fix has no scenario", f.id)));
+            }
+            if (f.status == FindingStatus::Duplicate) != f.duplicate_of.is_some() {
+                return Err(Invalid(format!(
+                    "finding {}: a duplicate, and only that, names the finding it repeats",
+                    f.id
+                )));
+            }
+        }
+        for f in &self.review.findings {
+            if !seen.insert(f.id.as_str()) {
+                return Err(Invalid(format!("duplicate finding id {}", f.id)));
+            }
+        }
+        for f in &self.review.findings {
+            if let Some(of) = &f.duplicate_of
+                && (of == &f.id || !seen.contains(of.as_str()))
+            {
+                return Err(Invalid(format!(
+                    "finding {} repeats {of}, which is not another finding",
+                    f.id
+                )));
+            }
+        }
+        for s in &self.subtasks {
+            if s.kind == SubtaskKind::Dev && s.id == ENGINE_REVIEW_ID {
+                return Err(Invalid(format!("{ENGINE_REVIEW_ID} must be a QA subtask")));
+            }
+            if let Some(id) = s.fixes.iter().find(|id| !seen.contains(id.as_str())) {
+                return Err(Invalid(format!(
+                    "subtask {:?} fixes {id}, which is not a finding",
+                    s.id
+                )));
+            }
+            if !s.fixes.is_empty() && s.rework_round.is_none() {
+                return Err(Invalid(format!(
+                    "only a rework subtask fixes findings ({:?})",
+                    s.id
+                )));
+            }
+            if let Some(v) = &s.verdict
+                && let Some(id) = v.raised.iter().find(|id| !seen.contains(id.as_str()))
+            {
+                return Err(Invalid(format!(
+                    "subtask {:?} raised {id}, which is not a finding",
+                    s.id
+                )));
+            }
+        }
+        if self.review.decision.is_some() && (self.phase != Phase::AiReview || self.run.is_some()) {
+            return Err(Invalid(
+                "a review decision waits only in AI review, with no run".into(),
+            ));
         }
         Ok(())
     }

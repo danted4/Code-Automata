@@ -125,6 +125,17 @@ describe('taskStatus and primaryAction', () => {
     expect(primaryAction(taskStatus(task()))).toBe('start');
   });
 
+  it('waits on the user when review stops with findings open', () => {
+    const t = task({
+      phase: 'ai_review',
+      review: { reworkCount: 5, decision: { reason: 'limit' } },
+    });
+    expect(taskStatus(t).kind).toBe('needs_decision');
+    expect(primaryAction(taskStatus(t))).toBe('decide');
+    expect(statusBadge(taskStatus(t)).label).toBe('Needs you');
+    expect(taskStatus(task({ phase: 'ai_review' })).kind).toBe('ready');
+  });
+
   it('ends in review and done', () => {
     expect(primaryAction(taskStatus(task({ phase: 'human_review' })))).toBe('human_review');
     expect(primaryAction(taskStatus(task({ phase: 'done' })))).toBeNull();
@@ -141,7 +152,16 @@ describe('reworkLabel and progress', () => {
     const review = (reworkCount: number) => ({ reworkCount });
     const t = (over: Partial<Task>) => task({ phase: 'in_progress', subtasks, ...over });
     expect(reworkLabel(t({ review: review(2) }), 2)).toBe('Reworking (2/2)');
-    expect(reworkLabel(t({ review: review(2) }), null)).toBe('Reworking (2)');
+    expect(reworkLabel(t({ review: review(2) }), null)).toBe('Reworking (2/5)');
+    expect(reworkLabel(t({ review: { reworkCount: 2, granted: true } }), 2)).toBe(
+      'Reworking (extra round)'
+    );
+    expect(
+      reworkLabel(
+        t({ phase: 'ai_review', review: { reworkCount: 2, decision: { reason: 'limit' } } }),
+        2
+      )
+    ).toBeNull();
     expect(reworkLabel(t({ phase: 'human_review', review: review(2) }), 2)).toBeNull();
     expect(reworkLabel(task({ phase: 'in_progress', subtasks: [sub({})] }), 2)).toBeNull();
     // A user's rework resets the count: after AI rounds 1 and 2, the user's round is round 1.

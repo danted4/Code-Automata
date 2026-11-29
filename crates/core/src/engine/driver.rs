@@ -20,13 +20,16 @@ use super::output::{
 use super::reconcile::process_started;
 use super::runlog::{RunLogLine, RunLogWriter};
 use super::settings::Settings;
-use super::step::{AgentStep, Step, apply_finish_review, apply_rework, next_step};
+use super::step::{
+    AgentStep, Step, apply_decide, apply_dev_answers, apply_finish_review, apply_qa_answer,
+    apply_rework, next_step,
+};
 use super::{Control, EngineEvent, Halt, Inner, RepoWorktree, checks, prompts};
 use crate::agent::{self, Access, AgentEvent, Outcome, OutcomeKind, RunRequest};
 use crate::error::{CoreError, Result};
 use crate::git::{self, Worktrees};
 use crate::task::{
-    Phase, PlanningStage, QaVerdict, Question, Run, RunKind, RunState, Subtask, SubtaskKind,
+    ENGINE_REVIEW_ID, Phase, PlanningStage, Question, Run, RunKind, RunState, Subtask, SubtaskKind,
     SubtaskStatus, Task,
 };
 use crate::transitions::{Mover, apply_move};
@@ -84,6 +87,10 @@ pub(crate) async fn drive(inner: Arc<Inner>, id: &str, control: &Control) {
             },
             Step::Rework(cause) => inner
                 .update(id, |t| apply_rework(t, cause, &settings).map(drop))
+                .await
+                .map(drop),
+            Step::Decide(reason) => inner
+                .update(id, |t| apply_decide(t, reason))
                 .await
                 .map(drop),
             Step::FinishReview => inner.update(id, apply_finish_review).await.map(drop),
@@ -525,30 +532,32 @@ async fn run_agent(
                         sub
                     })
                     .collect();
+                // Review always ends with the engine's own: a cold read of the whole diff against
+                // the task description, which does not depend on what the plan thought to check.
+                let mut review = Subtask::new(
+                    ENGINE_REVIEW_ID,
+                    SubtaskKind::Qa,
+                    "Engine code review",
+                    "Review the task's whole diff against the task description.",
+                );
+                review.progress_label = Some("Reviewing the whole diff".into());
+                t.subtasks.push(review);
                 Ok(())
             })
             .await
         }
         AgentStep::Qa(sub_id) => {
             let sub = sub.ok_or_else(|| CoreError::Invalid(format!("no subtask {sub_id:?}")))?;
-            let prompt = prompts::qa(&task, &sub, layout);
+            let prompt = if sub.id == ENGINE_REVIEW_ID {
+                prompts::qa_review(&task, settings, layout)
+            } else {
+                prompts::qa(&task, &sub, layout)
+            };
             let Attempt::Answer(v) = attempt::<QaOut>(&ctx, &task, prompt, None).await? else {
                 return Ok(false);
             };
             let learnings = v.learnings.clone();
-            let done = finish(&ctx, |t| {
-                if let Some(s) = t.subtask_mut(&sub_id) {
-                    s.status = SubtaskStatus::Done;
-                    s.finished_at = Some(now_ms());
-                    s.verdict = Some(QaVerdict {
-                        passed: v.passed,
-                        summary: v.summary,
-                        findings: v.findings,
-                    });
-                }
-                Ok(())
-            })
-            .await?;
+            let done = finish(&ctx, |t| apply_qa_answer(t, &sub_id, v)).await?;
             remember(&ctx, done, &learnings).await;
             Ok(done)
         }
@@ -577,7 +586,16 @@ async fn run_agent(
                         None => return Ok(false),
                         Some(TriageVerdict::Done) => {
                             let summary = "Judged complete by triage after an interruption.";
-                            return finish_dev(&ctx, &task, &sub, summary, "").await;
+                            return finish_dev(
+                                &ctx,
+                                &task,
+                                &sub,
+                                summary,
+                                "",
+                                Vec::new(),
+                                Vec::new(),
+                            )
+                            .await;
                         }
                         Some(TriageVerdict::Broken) => {
                             for w in &worktrees {
@@ -600,7 +618,16 @@ async fn run_agent(
             else {
                 return Ok(false);
             };
-            let done = finish_dev(&ctx, &task, &sub, &d.summary, &d.handoff).await?;
+            let done = finish_dev(
+                &ctx,
+                &task,
+                &sub,
+                &d.summary,
+                &d.handoff,
+                d.unverified,
+                d.answers,
+            )
+            .await?;
             remember(&ctx, done, &d.learnings).await;
             Ok(done)
         }
@@ -642,6 +669,8 @@ async fn finish_dev(
     sub: &Subtask,
     summary: &str,
     handoff: &str,
+    unverified: Vec<String>,
+    answers: Vec<super::output::DevAnswerOut>,
 ) -> Result<bool> {
     let label = if summary.trim().is_empty() {
         sub.title.clone()
@@ -680,7 +709,13 @@ async fn finish_dev(
             s.finished_at = Some(now_ms());
             s.checkpoints = checkpoints;
             s.handoff = (!handoff.is_empty()).then_some(handoff);
+            s.unverified = unverified
+                .into_iter()
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty())
+                .collect();
         }
+        apply_dev_answers(t, &sub_id, answers);
         Ok(())
     })
     .await
@@ -1087,7 +1122,21 @@ async fn execute(
                 .extend(removed);
         }
     }
-    Ok(outcome.unwrap_or_else(stopped_outcome))
+    let outcome = outcome.unwrap_or_else(stopped_outcome);
+    // What the run cost, by phase (only some CLIs report it).
+    let kind = task.run.as_ref().map_or(RunKind::Dev, |r| r.kind);
+    let cost = outcome.cost_usd;
+    // Bookkeeping only: a task deleted meanwhile, say, must not turn the run into a failure.
+    if let Err(e) = inner
+        .update(ctx.id, |t| {
+            t.usage.for_kind(kind).add(cost);
+            Ok(())
+        })
+        .await
+    {
+        log::warn!("task {}: could not record the run's cost: {e}", ctx.id);
+    }
+    Ok(outcome)
 }
 
 async fn update_run(ctx: &Ctx<'_>, change: impl FnOnce(&mut Run)) -> Result<()> {

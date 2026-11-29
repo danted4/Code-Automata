@@ -150,7 +150,7 @@ export function makeRepo(settings = {}) {
   writeFileSync(
     path.join(dir, '.code-automata', 'settings.json'),
     JSON.stringify({
-      schema: 1,
+      schema: 2,
       checks: [],
       timeouts: { idleMinutes: 1, totalMinutes: 3 },
       ...settings,
@@ -186,7 +186,7 @@ export function makeWorkspace(names) {
   mkdirSync(path.join(dir, '.code-automata'), { recursive: true });
   writeFileSync(
     path.join(dir, '.code-automata', 'settings.json'),
-    JSON.stringify({ schema: 1, timeouts: { idleMinutes: 1, totalMinutes: 3 }, repos })
+    JSON.stringify({ schema: 2, timeouts: { idleMinutes: 1, totalMinutes: 3 }, repos })
   );
   const remoteGit = (name, ...args) =>
     execFileSync('git', args, { cwd: path.join(remotes, `${name}.git`), encoding: 'utf8' }).trim();
@@ -408,10 +408,8 @@ export function rules(devs, extra = []) {
         structured({ summary: 'fixed', handoff: 'fixed' }),
       ],
     },
-    {
-      whenPrompt: '(qa-1)',
-      steps: [structured({ passed: true, summary: 'all good', findings: [] })],
-    },
+    { whenPrompt: '(qa-1)', steps: [structured(qaPass('all good'))] },
+    { whenPrompt: '(qa-review)', steps: [structured(qaPass('the diff reads well'))] },
   ];
   for (let i = 1; i <= devs; i++) {
     out.push({
@@ -424,6 +422,19 @@ export function rules(devs, extra = []) {
     });
   }
   return out;
+}
+
+/**
+ * A QA answer with nothing new that closes whatever earlier rounds left open (rulings on findings
+ * that do not exist are ignored).
+ */
+export function qaPass(summary) {
+  const rulings = Array.from({ length: 6 }, (_, i) => ({
+    id: `F-${i + 1}`,
+    status: 'closed',
+    why: 'fixed',
+  }));
+  return { summary, findings: [], rulings };
 }
 
 /** A rule that plays `steps` the first time `whenPrompt` matches, then falls through. */

@@ -688,6 +688,67 @@ fn one_line(text: &str, max: usize) -> String {
     }
 }
 
+/// What review left for the pull request's reader: failing checks, findings the user accepted as
+/// they are (with their note), and findings still open.
+fn review_sections(task: &Task) -> Vec<(&'static str, Vec<String>)> {
+    use crate::task::{FindingKind, FindingStatus, Said};
+    let mut out = Vec::new();
+    let failing: Vec<String> = task
+        .repos_to_check()
+        .into_iter()
+        .filter_map(|r| task.review.checks.get(r).map(|c| (r, c)))
+        .filter(|(_, c)| !c.passed)
+        .map(|(r, c)| {
+            if r == crate::util::ROOT_REPO {
+                c.summary.clone()
+            } else {
+                format!("{r}/: {}", c.summary)
+            }
+        })
+        .collect();
+    if !failing.is_empty() {
+        out.push(("Checks still failing", failing));
+    }
+    let label = |f: &crate::task::Finding| match (&f.file, f.line) {
+        (Some(file), Some(line)) => format!("{} {} ({file}:{line})", f.id, f.title),
+        (Some(file), None) => format!("{} {} ({file})", f.id, f.title),
+        _ => format!("{} {}", f.id, f.title),
+    };
+    let accepted: Vec<String> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| f.status == FindingStatus::Accepted)
+        .map(|f| {
+            let note = f
+                .history
+                .iter()
+                .rev()
+                .find(|n| n.said == Said::Accepted)
+                .map(|n| n.text.trim())
+                .filter(|t| !t.is_empty());
+            match note {
+                Some(note) => format!("{}: {note}", label(f)),
+                None => label(f),
+            }
+        })
+        .collect();
+    if !accepted.is_empty() {
+        out.push(("Known and accepted", accepted));
+    }
+    let open: Vec<String> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| f.status == FindingStatus::Open && f.kind != FindingKind::Note)
+        .map(label)
+        .collect();
+    if !open.is_empty() {
+        out.push(("Still open", open));
+    }
+    out
+}
+
 /// The merge request description on one line (see `one_line`).
 fn gitlab_description(task: &Task, related: &[(String, String)]) -> String {
     let mut parts = Vec::new();
@@ -702,8 +763,8 @@ fn gitlab_description(task: &Task, related: &[(String, String)]) -> String {
     if !done.is_empty() {
         parts.push(format!("Done: {}.", done.join("; ")));
     }
-    if let Some(feedback) = &task.review.feedback {
-        parts.push(format!("Unresolved review findings: {feedback}"));
+    for (heading, items) in review_sections(task) {
+        parts.push(format!("{heading}: {}.", items.join("; ")));
     }
     if !related.is_empty() {
         let list: Vec<String> = related.iter().map(|(r, u)| format!("{r}: {u}")).collect();
@@ -726,9 +787,11 @@ fn body(task: &Task, related: &[(String, String)]) -> String {
     {
         body.push_str(&format!("- {}\n", s.title));
     }
-    // Set only when review ended with checks or QA still failing.
-    if let Some(feedback) = &task.review.feedback {
-        body.push_str(&format!("\n## Unresolved review findings\n\n{feedback}\n"));
+    for (heading, items) in review_sections(task) {
+        body.push_str(&format!("\n## {heading}\n\n"));
+        for item in items {
+            body.push_str(&format!("- {item}\n"));
+        }
     }
     if !related.is_empty() {
         body.push_str("\n## Part of a change across\n\n");

@@ -96,6 +96,9 @@ describe('numbers', () => {
     expect('settings' in r && r.settings.reworkLimit).toBe(0);
     const form = { ...toForm(settings(), defaults), reworkLimit: '-1' };
     expect(validateForm(form).reworkLimit).toBeDefined();
+    const blank = save(settings(), (f) => (f.reworkLimit = ' '));
+    expect('settings' in blank && blank.settings.reworkLimit).toBeNull();
+    expect(toForm({ ...settings(), reworkLimit: null }, defaults).reworkLimit).toBe('');
   });
 
   it('accepts fractional timeouts within the server bounds', () => {

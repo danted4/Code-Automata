@@ -9,7 +9,10 @@ use ca_core::engine::runlog::{RunLogInfo, RunLogLine};
 use ca_core::{Provider, Task, TaskList};
 use serde_json::{Map, Value};
 
-use super::types::{AnswersRequest, CreateTaskRequest, FeedbackRequest, MoveRequest, PlanRequest};
+use super::types::{
+    AcceptAllRequest, AnswersRequest, CreateTaskRequest, DecisionRoundRequest, FeedbackRequest,
+    MoveRequest, PlanRequest,
+};
 use super::{Body, check_provider};
 use crate::error::ApiError;
 use crate::state::{AppState, Project};
@@ -180,6 +183,25 @@ pub async fn rework(
     Body(req): Body<FeedbackRequest>,
 ) -> ApiResult<Task> {
     engine.request_rework(&id, &req.feedback).await?;
+    current(&engine, &id).await
+}
+
+pub async fn decide_round(
+    Project(engine): Project,
+    Path(id): Path<String>,
+    Body(req): Body<DecisionRoundRequest>,
+) -> ApiResult<Task> {
+    let accept: Vec<(String, String)> = req.accept.into_iter().map(|a| (a.id, a.note)).collect();
+    engine.decide_round(&id, &accept, &req.note).await?;
+    current(&engine, &id).await
+}
+
+pub async fn accept_findings(
+    Project(engine): Project,
+    Path(id): Path<String>,
+    Body(req): Body<AcceptAllRequest>,
+) -> ApiResult<Task> {
+    engine.accept_findings(&id, &req.note).await?;
     current(&engine, &id).await
 }
 

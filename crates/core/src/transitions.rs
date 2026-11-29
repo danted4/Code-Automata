@@ -80,6 +80,9 @@ pub fn check_move(task: &Task, to: Phase, mover: Mover) -> Result<()> {
         (Phase::AiReview, Phase::HumanReview) if !task.all_finished(SubtaskKind::Qa) => {
             return deny("not every QA subtask is done or skipped");
         }
+        (Phase::AiReview, Phase::HumanReview) if task.review.decision.is_some() => {
+            return deny("decide what happens to the open findings first, in the task's details");
+        }
         _ => {}
     }
     Ok(())
@@ -92,7 +95,8 @@ pub fn check_move(task: &Task, to: Phase, mover: Mover) -> Result<()> {
 /// A user's backward move carries its meaning with it, so the engine's next step does not simply
 /// undo it:
 ///
-/// * **Replan** (back to planning): the subtasks and review state are cleared, the plan is kept for
+/// * **Replan** (back to planning): the subtasks and review state are cleared (the review's
+///   findings move to `planning.previous_findings`, for the planner), the plan is kept for
 ///   revision, and the task waits for the user's approval even when plan approval is off. Work
 ///   already committed stays on the branch; the new subtasks build on it.
 /// * **Rework** (back to in_progress) needs to know what to fix, so a bare move is refused; the
@@ -112,7 +116,12 @@ pub fn apply_move(task: &mut Task, to: Phase, mover: Mover) -> Result<()> {
 
 fn replan(task: &mut Task) {
     task.subtasks.clear();
-    task.review = crate::task::Review::default();
+    // The findings are about work the new plan replaces: the planner sees them, the ledger starts
+    // empty.
+    let review = std::mem::take(&mut task.review);
+    if !review.findings.is_empty() {
+        task.planning.previous_findings = review.findings;
+    }
     task.run = None;
     task.planning.stage = crate::task::PlanningStage::PlanReady;
     task.planning.hold = true;

@@ -1,0 +1,159 @@
+/**
+ * The review findings ledger as the UI shows it: what each finding is, where it stands, and
+ * what the user can decide when the automatic rounds stop. Pure functions of the task.
+ */
+
+import type { DecisionReason } from '@/lib/api/types/DecisionReason';
+import type { Finding } from '@/lib/api/types/Finding';
+import type { FindingKind } from '@/lib/api/types/FindingKind';
+import type { FindingStatus } from '@/lib/api/types/FindingStatus';
+import type { Said } from '@/lib/api/types/Said';
+import type { Task } from '@/lib/api/types/Task';
+import type { Usage } from '@/lib/api/types/Usage';
+
+/** The id of the QA subtask the engine adds after the planner's. */
+export const ENGINE_REVIEW_ID = 'qa-review';
+
+/** Rework rounds when the project has not chosen a number (as the engine). */
+export const DEFAULT_REWORK_LIMIT = 5;
+
+export const KIND_LABELS: Record<FindingKind, string> = {
+  fix: 'To fix',
+  person: 'For you',
+  note: 'Note',
+};
+
+export const STATUS_LABELS: Record<FindingStatus, string> = {
+  open: 'Open',
+  closed: 'Fixed',
+  accepted: 'Accepted',
+  duplicate: 'Duplicate',
+};
+
+export const SAID_LABELS: Record<Said, string> = {
+  fixed: 'fixed',
+  disputed: 'disputed',
+  open: 'still open',
+  closed: 'closed',
+  dispute_accepted: 'dispute accepted',
+  duplicate: 'duplicate',
+  accepted: 'accepted',
+};
+
+/** Who said it, as a person reads it. */
+export function byLabel(by: string): string {
+  if (by === 'you') return 'You';
+  if (by === ENGINE_REVIEW_ID) return 'Engine review';
+  return by;
+}
+
+/** "src/api.rs:40", "src/api.rs", or null. */
+export function findingPlace(f: Finding): string | null {
+  if (!f.file) return null;
+  return typeof f.line === 'number' ? `${f.file}:${f.line}` : f.file;
+}
+
+export function findings(task: Task): Finding[] {
+  return task.review?.findings ?? [];
+}
+
+/** Open findings that send the work back to dev. */
+export function openFixes(task: Task): Finding[] {
+  return findings(task).filter((f) => f.kind === 'fix' && f.status === 'open');
+}
+
+/** Open findings only a person can settle. */
+export function openForPerson(task: Task): Finding[] {
+  return findings(task).filter((f) => f.kind === 'person' && f.status === 'open');
+}
+
+export function acceptedFindings(task: Task): Finding[] {
+  return findings(task).filter((f) => f.status === 'accepted');
+}
+
+/** What the dev subtasks said they could not try, with the subtask that said it. */
+export function unverified(task: Task): { subtask: string; text: string }[] {
+  return (task.subtasks ?? [])
+    .filter((s) => s.kind === 'dev' && s.status === 'done')
+    .flatMap((s) => (s.unverified ?? []).map((text) => ({ subtask: s.id, text })));
+}
+
+/** The rework limit in force: the project's, else the default. */
+export function reworkLimit(settingsLimit: number | null | undefined): number {
+  return typeof settingsLimit === 'number' ? settingsLimit : DEFAULT_REWORK_LIMIT;
+}
+
+/** The review round now running or last run: 1, plus one per rework subtask (as the engine). */
+export function reviewRound(task: Task): number {
+  return 1 + (task.subtasks ?? []).filter((s) => typeof s.reworkRound === 'number').length;
+}
+
+const REASONS: Record<DecisionReason, string> = {
+  limit: 'The automatic rework rounds are used up',
+  stuck: 'The last rework round fixed none of the findings it was sent',
+  granted: 'The extra round you allowed has finished',
+};
+
+/** "$4.20" plus a note when some runs reported no cost; null when nothing ran. */
+export function costText(u: Usage | undefined): string | null {
+  if (!u || u.runs === 0) return null;
+  const dollars = `$${u.costUsd.toFixed(2)}`;
+  if (u.runsWithoutCost === 0) return dollars;
+  if (u.runsWithoutCost === u.runs) return `${u.runs} runs (no cost reported)`;
+  return `${dollars} + ${u.runsWithoutCost} runs with no cost reported`;
+}
+
+/** What the decision dialog shows, or null when the task is not waiting for one. */
+export type DecisionView = {
+  reason: string;
+  round: number;
+  open: Finding[];
+  /** The engine review's newest advice, if it gave one. */
+  recommendation: string | null;
+  checksFailed: boolean;
+  cost: { dev: string | null; qa: string | null };
+};
+
+export function decisionView(task: Task): DecisionView | null {
+  const decision = task.review?.decision;
+  if (!decision) return null;
+  const review = (task.subtasks ?? []).find((s) => s.id === ENGINE_REVIEW_ID);
+  const checks = Object.values(task.review?.checks ?? {});
+  return {
+    reason: REASONS[decision.reason],
+    round: reviewRound(task),
+    open: openFixes(task),
+    recommendation: review?.verdict?.recommendation ?? null,
+    checksFailed: checks.some((c) => !c.passed),
+    cost: { dev: costText(task.usage?.dev), qa: costText(task.usage?.qa) },
+  };
+}
+
+/**
+ * The body of "one more round": the findings the user ticked to accept (with one note each).
+ * Null when nothing would go back (everything accepted and checks pass): then it is "accept all".
+ */
+export function roundRequest(
+  view: DecisionView,
+  accepted: Record<string, string | undefined>
+): { accept: { id: string; note: string }[]; sendsBack: number } {
+  const accept = view.open
+    .filter((f) => accepted[f.id] !== undefined)
+    .map((f) => ({ id: f.id, note: (accepted[f.id] ?? '').trim() }));
+  const sendsBack = view.open.length - accept.length + (view.checksFailed ? 1 : 0);
+  return { accept, sendsBack };
+}
+
+/** The QA subtask's one-line result: what it raised, or that it found nothing new. */
+export function verdictText(task: Task, subtaskId: string): string | null {
+  const sub = (task.subtasks ?? []).find((s) => s.id === subtaskId);
+  const v = sub?.verdict;
+  if (!v) return null;
+  const raised = (v.raised ?? [])
+    .map((id) => findings(task).find((f) => f.id === id))
+    .filter((f): f is Finding => !!f);
+  const toFix = raised.filter((f) => f.kind === 'fix').length;
+  if (raised.length === 0) return 'Nothing new';
+  if (toFix === 0) return `${raised.length} noted`;
+  return `${toFix} to fix${raised.length > toFix ? `, ${raised.length - toFix} noted` : ''}`;
+}

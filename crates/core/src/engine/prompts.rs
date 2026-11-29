@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use super::output::{AgentOutput, DevOut, PlanOut, QaOut, QuestionsOut, SubtasksOut, TriageOut};
 use super::settings::Settings;
 use crate::git::WorkingDiff;
-use crate::task::{Subtask, SubtaskKind, SubtaskStatus, Task};
+use crate::task::{ENGINE_REVIEW_ID, Subtask, SubtaskKind, SubtaskStatus, Task};
 use crate::util::ROOT_REPO;
 
 /// Replace `{{name}}` placeholders in one pass over the template. Inserted values are never
@@ -267,12 +267,37 @@ pub fn plan_revision(task: &Task, feedback: &str, ctx: &PromptContext<'_>) -> St
     format!(
         "You are an AI planning assistant. Revise the implementation plan below according to the \
          user's feedback. Keep what the feedback does not touch.\n\n{}\n\
-         # Current plan\n\n{}\n\n# The user's feedback\n\n{}\n\n{READ_ONLY_NOTE}{}",
+         # Current plan\n\n{}\n{}\n# The user's feedback\n\n{}\n\n{READ_ONLY_NOTE}{}",
         task_header(task, ctx),
         task.planning.plan.as_deref().unwrap_or("(no plan yet)"),
+        previous_review_block(task),
         feedback.trim(),
         output_instructions::<PlanOut>()
     )
+}
+
+/// What review found in the work a replan set aside, so the new plan avoids it.
+fn previous_review_block(task: &Task) -> String {
+    let findings = &task.planning.previous_findings;
+    if findings.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from(
+        "\n# What review found in the earlier attempt\n\nThe task was sent back to planning \
+         after these findings; the work is still on the branch. Plan so they cannot happen \
+         again.\n\n",
+    );
+    for f in findings {
+        let status = match f.status {
+            crate::task::FindingStatus::Open => "still open",
+            crate::task::FindingStatus::Closed => "fixed",
+            crate::task::FindingStatus::Accepted => "accepted by the user",
+            crate::task::FindingStatus::Duplicate => "duplicate",
+        };
+        s.push_str(&super::step::finding_text(f));
+        let _ = writeln!(s, "({status})\n");
+    }
+    s
 }
 
 /// The editable part of the subtask prompt; a custom template from settings replaces it.
@@ -288,9 +313,9 @@ approved plan below into subtasks that can be done one after another.
 
 - 3 to 15 `dev` subtasks, in the order they must be done, each small enough to finish in one \
 sitting and specific about files, functions and changes.
-- 1 to 4 `qa` subtasks that only verify the result: run the tests and the build, try the \
-behaviour, compare the code with the plan. QA subtasks never change code; if something must be \
-fixed, it belongs in a dev subtask.
+- 1 to 4 `qa` subtasks that only verify the result: try the behaviour, compare the code with the \
+plan. QA subtasks never change code; if something must be fixed, it belongs in a dev subtask. A \
+code review of the whole diff is always added after them, so do not write one.
 - These counts are a guide, not a limit: use as many subtasks as the work needs, and never split \
 or merge subtasks just to fit the range.
 - For a check that needs a person (UI, visual review), write a `qa` subtask whose detail says \
@@ -307,6 +332,7 @@ pub fn subtasks(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> St
         .unwrap_or(DEFAULT_SUBTASKS_TEMPLATE);
     let header = task_header(task, ctx);
     let plan = task.planning.plan.clone().unwrap_or_default();
+    let previous = previous_review_block(task);
     let repos_note = if ctx.layout.is_some() {
         "\n\nThis is a workspace of several repositories: give each subtask `repos`, the \
          repository folders it changes (or, for a QA subtask, checks)."
@@ -314,7 +340,7 @@ pub fn subtasks(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> St
         ""
     };
     format!(
-        "{}{repos_note}\n\n{READ_ONLY_NOTE}{}",
+        "{}{repos_note}\n{previous}\n{READ_ONLY_NOTE}{}",
         render(template, &[("task", &header), ("plan", &plan)]),
         output_instructions::<SubtasksOut>()
     )
@@ -495,6 +521,147 @@ pub fn resume_same_session(diff: &RepoDiffs) -> String {
     )
 }
 
+/// Where the task's changes start in each repository.
+fn base_block(task: &Task) -> String {
+    let mut s = String::from("# The task's changes\n\n");
+    for (repo, base) in &task.base_commits {
+        if repo == ROOT_REPO {
+            let _ = writeln!(s, "The task's changes are `git diff {base}..HEAD`.");
+        } else {
+            let _ = writeln!(s, "- In `{repo}/`: `git diff {base}..HEAD`.");
+        }
+    }
+    s
+}
+
+/// The checks that passed on the commit QA reviews: no need to run them again.
+fn checks_block(task: &Task) -> String {
+    let passed: Vec<String> = task
+        .repos_to_check()
+        .into_iter()
+        .filter_map(|r| task.review.checks.get(r).map(|c| (r, c)))
+        .filter(|(_, c)| c.passed)
+        .map(|(r, c)| {
+            let short: String = c.commit.chars().take(12).collect();
+            if r == ROOT_REPO {
+                format!("- {} (at {short})", c.summary)
+            } else {
+                format!("- In `{r}/`: {} (at {short})", c.summary)
+            }
+        })
+        .collect();
+    if passed.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n# Checks that already passed\n\nThese ran on the commit you are reviewing; do not run \
+         them again, spend the time trying the change instead:\n\n{}\n",
+        passed.join("\n")
+    )
+}
+
+/// What the dev subtasks said they could not try.
+fn unverified_block(task: &Task) -> String {
+    let items: Vec<String> = task
+        .subtasks_of(SubtaskKind::Dev)
+        .filter(|s| s.status == SubtaskStatus::Done)
+        .flat_map(|s| {
+            s.unverified
+                .iter()
+                .map(move |u| format!("- {} ({})", u, s.id))
+        })
+        .collect();
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n# What dev could not try\n\nTry these first where they touch your check, and report \
+         a `person` finding only for what you could not try either:\n\n{}\n",
+        items.join("\n")
+    )
+}
+
+/// The findings earlier rounds left open, with dev's answers, for QA to rule on: on those this
+/// subtask raised, or with `None` (the engine's review) on every one. Findings raised in this
+/// round are left out, so each reviewer's first look stays its own.
+fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
+    let round = task.review_round();
+    let open: Vec<&crate::task::Finding> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| f.status == crate::task::FindingStatus::Open && f.round < round)
+        .collect();
+    if open.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n# Open findings from earlier rounds\n\n");
+    for f in &open {
+        s.push_str(&super::step::finding_text(f));
+        let _ = writeln!(s, "Raised by {} in round {}.", f.raised_by, f.round);
+        for n in &f.history {
+            let said = match n.said {
+                crate::task::Said::Fixed => "fixed",
+                crate::task::Said::Disputed => "disputed",
+                crate::task::Said::Open => "still open",
+                crate::task::Said::Closed => "closed",
+                crate::task::Said::DisputeAccepted => "dispute accepted",
+                crate::task::Said::Duplicate => "duplicate",
+                crate::task::Said::Accepted => "accepted by the user",
+            };
+            let _ = writeln!(
+                s,
+                "- Round {}, {}: {said}. {}",
+                n.round,
+                n.by,
+                n.text.trim()
+            );
+        }
+        s.push('\n');
+    }
+    match raised_by {
+        Some(me) => {
+            let mine: Vec<&str> = open
+                .iter()
+                .filter(|f| f.raised_by == me)
+                .map(|f| f.id.as_str())
+                .collect();
+            if !mine.is_empty() {
+                let _ = writeln!(
+                    s,
+                    "Rule on each finding you raised ({}): `closed` when it is fixed (check it, \
+                     do not take dev's word), `open` when it is not, `dispute_accepted` when dev's \
+                     reason holds. You may rule on the others too.",
+                    mine.join(", ")
+                );
+            }
+        }
+        None => {
+            s.push_str(
+                "Rule on every finding above: `closed` when it is fixed (check it, do not take \
+                 dev's word), `open` when it is not, `dispute_accepted` when dev's reason holds, \
+                 `duplicate` (with `of`) when it repeats another.\n",
+            );
+        }
+    }
+    s
+}
+
+/// The QA rules every reviewer gets.
+const QA_RULES: &str = "Check the work against the task description, not only the plan: for each \
+thing the task asks for, name one way it could still fail, and try it. Run the app and its tests \
+where you can (command-line tools such as a browser driver may be on the PATH). Before you say \
+something cannot be tried, look for another way in: a module import on a dev server, a \
+throwaway test, a script. You may edit files to prove a point (revert a fix and watch its test \
+fail, add a throwaway test): everything you change is discarded after your review, and fixes \
+are made in a separate dev step. Stop only the processes you started; never kill whatever holds \
+a port.\n\nReport each new problem once, as a finding: `fix` when it must be fixed, with the \
+`file`, `line` and the concrete `scenario` you confirmed (by reading the code or running \
+something; drop what you could not confirm, or make it a `note`); `person` for what only a \
+person can settle (a product choice, something needing real hardware or an account), after you \
+tried what you could; `note` for anything worth recording that needs no action. Do not report \
+again a problem already listed under the open findings: rule on it instead.";
+
 pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
     let done: String = task
         .subtasks
@@ -507,16 +674,8 @@ pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
         .collect();
     format!(
         "You are a QA reviewer. Verify the work below; you do not fix it.\n\n{}\n\
-         # Approved plan\n\n{}\n\n# Dev work done\n\n{}\n\
-         # Your check: {} ({})\n\n{}\n\n\
-         You may read code and run commands (tests, the build, the app), but do not edit, create \
-         or delete files: anything you change is discarded, and fixes are made in a separate dev \
-         step. Check that the code does what the plan says, look for errors and runtime problems, \
-         and report each problem found as one concrete finding (what, where, how to see it). \
-         `passed` is true only if there is nothing that must be fixed. If the check needs a person, \
-         say so in the summary and list what they should look at as findings, with `passed` true. \
-         Run the app and its tests where you can (command-line tools such as a browser driver may \
-         be on the PATH).{}{}",
+         # Approved plan\n\n{}\n\n# Dev work done\n\n{}\n{}{}{}{}\n\
+         # Your check: {} ({})\n\n{}\n\n{QA_RULES}{}{}",
         task_header(task, ctx),
         task.planning.plan.as_deref().unwrap_or("(no plan)"),
         if done.is_empty() {
@@ -524,9 +683,42 @@ pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
         } else {
             done
         },
+        base_block(task),
+        checks_block(task),
+        unverified_block(task),
+        ledger_block(task, Some(&subtask.id)),
         subtask.title,
         subtask.id,
         subtask.detail.trim(),
+        learnings_note(ctx),
+        output_instructions::<QaOut>()
+    )
+}
+
+/// The engine's own review: the whole diff against the task description, cold (no plan, no
+/// checklist, no other reviewer's verdict), and from the second round a ruling on every open
+/// finding.
+pub fn qa_review(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String {
+    let round = task.review_round();
+    let limit = settings.rework_limit();
+    format!(
+        "You are a code reviewer. Review the task's whole change, cold: you get the task, not \
+         the plan, so read the change as someone who has to live with it.\n\n{}\n{}{}{}\n\
+         # Your check: Engine code review ({ENGINE_REVIEW_ID})\n\n\
+         This is review round {round}, of up to {} (the first plus {limit} automatic rework \
+         rounds).\n\n\
+         Read the whole diff and the code around it. Look for what the task asks for and does \
+         not do, bugs and failure paths (what the user sees when each call fails), \
+         regressions in code the change touched, and the same mistake repeated elsewhere. \
+         Read each changed function whole, not only the changed lines.\n\n{QA_RULES}\n\n\
+         If findings to fix remain open after your review, also give a `recommendation`: \
+         another round (few left, and rounds are closing them) or a replan (many left, or the \
+         same ones keep coming back), and why.{}{}",
+        task_header(task, ctx),
+        base_block(task),
+        checks_block(task),
+        ledger_block(task, None),
+        limit + 1,
         learnings_note(ctx),
         output_instructions::<QaOut>()
     )
@@ -654,12 +846,47 @@ mod tests {
     }
 
     #[test]
-    fn qa_prompts_forbid_edits_and_ask_for_a_verdict() {
-        let t = task();
+    fn qa_prompts_give_the_diff_the_ledger_and_the_finding_kinds() {
+        use crate::task::{Finding, FindingKind, FindingStatus};
+        let mut t = task();
+        t.base_commits.insert(ROOT_REPO.into(), "abc123".into());
+        t.review.findings.push(Finding {
+            id: "F-1".into(),
+            kind: FindingKind::Fix,
+            title: "the cursor is ignored".into(),
+            file: Some("src/api.rs".into()),
+            line: Some(4),
+            scenario: "page two repeats page one".into(),
+            raised_by: t.subtasks[2].id.clone(),
+            round: 0,
+            status: FindingStatus::Open,
+            duplicate_of: None,
+            history: vec![],
+        });
+        let done = t
+            .subtasks
+            .iter_mut()
+            .find(|s| s.status == SubtaskStatus::Done)
+            .unwrap();
+        done.unverified = vec!["Escape with a dialog open".into()];
         let p = qa(&t, &t.subtasks[2], &PromptContext::default());
-        assert!(p.contains("do not edit"));
-        assert!(p.contains("\"passed\""));
+        assert!(p.contains("git diff abc123..HEAD"));
+        assert!(p.contains("everything you change is discarded"));
+        assert!(p.contains("against the task description"));
+        assert!(p.contains("F-1: the cursor is ignored (src/api.rs:4)"));
+        assert!(p.contains("Rule on each finding you raised (F-1)"));
+        assert!(p.contains("Escape with a dialog open"));
+        assert!(p.contains("\"rulings\""));
         assert!(p.contains("dev-1: Cursor query"));
+
+        let review = qa_review(&t, &Settings::default(), &PromptContext::default());
+        assert!(review.contains("(qa-review)"));
+        assert!(review.contains("Rule on every finding above"));
+        assert!(
+            !review.contains("# Approved plan"),
+            "the engine's review is cold"
+        );
+        assert!(review.contains("of up to 6"));
     }
 
     #[test]

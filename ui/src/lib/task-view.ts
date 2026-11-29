@@ -7,6 +7,7 @@ import type { Phase } from '@/lib/api/types/Phase';
 import type { Subtask } from '@/lib/api/types/Subtask';
 import type { Task } from '@/lib/api/types/Task';
 import { changedRepos, isWorkspaceTask, taskRepos } from '@/lib/review-summary';
+import { reworkLimit } from '@/lib/findings';
 
 export const PHASES: Phase[] = ['planning', 'in_progress', 'ai_review', 'human_review', 'done'];
 
@@ -33,6 +34,8 @@ export type TaskStatus =
   | { kind: 'rate_limited'; resumesAt: number; estimated: boolean; error: string }
   | { kind: 'needs_answers' }
   | { kind: 'needs_plan_review' }
+  /** Review stopped with findings open: the user decides what happens next. */
+  | { kind: 'needs_decision' }
   /** Nothing running and nothing waiting on the user: Start continues it. */
   | { kind: 'ready' }
   | { kind: 'in_review' }
@@ -46,6 +49,7 @@ export type PrimaryAction =
   | 'resume_now'
   | 'answer'
   | 'review_plan'
+  | 'decide'
   | 'start'
   | 'human_review'
   | null;
@@ -101,6 +105,7 @@ export function taskStatus(task: Task): TaskStatus {
   }
   if (task.phase === 'done') return { kind: 'done' };
   if (task.phase === 'human_review') return { kind: 'in_review' };
+  if (task.phase === 'ai_review' && task.review?.decision) return { kind: 'needs_decision' };
   if (task.phase === 'planning') {
     const p = task.planning;
     if (p.stage === 'questions') return { kind: 'needs_answers' };
@@ -125,6 +130,8 @@ export function primaryAction(status: TaskStatus): PrimaryAction {
       return 'answer';
     case 'needs_plan_review':
       return 'review_plan';
+    case 'needs_decision':
+      return 'decide';
     case 'ready':
       return 'start';
     case 'in_review':
@@ -141,6 +148,7 @@ export const ACTION_LABELS: Record<Exclude<PrimaryAction, null>, string> = {
   resume_now: 'Resume now',
   answer: 'Answer questions',
   review_plan: 'Review plan',
+  decide: 'Decide',
   start: 'Start',
   human_review: 'Review',
 };
@@ -148,15 +156,18 @@ export const ACTION_LABELS: Record<Exclude<PrimaryAction, null>, string> = {
 /**
  * "Reworking (n/m)" while a rework round is under way, else null. The round is
  * `review.reworkCount`, which a user's rework resets; the newest rework subtask carries the same
- * number while its round is current.
+ * number while its round is current. `m` is the project's limit, or the default when it set none;
+ * a round the user allowed past the limit reads "extra round".
  */
-export function reworkLabel(task: Task, reworkLimit: number | null): string | null {
+export function reworkLabel(task: Task, settingsLimit: number | null | undefined): string | null {
   if (task.phase !== 'in_progress' && task.phase !== 'ai_review') return null;
+  if (task.review?.decision) return null;
   const round = task.review?.reworkCount ?? 0;
   if (round === 0) return null;
   const rework = (task.subtasks ?? []).filter((s) => typeof s.reworkRound === 'number');
   if (rework.at(-1)?.reworkRound !== round) return null;
-  return reworkLimit ? `Reworking (${round}/${reworkLimit})` : `Reworking (${round})`;
+  if (task.review?.granted) return 'Reworking (extra round)';
+  return `Reworking (${round}/${reworkLimit(settingsLimit)})`;
 }
 
 export type Progress = { done: number; total: number };
@@ -210,6 +221,8 @@ export function statusBadge(status: TaskStatus): { label: string; bg: string } {
       return { label: 'Questions', bg: 'var(--color-info)' };
     case 'needs_plan_review':
       return { label: 'Plan ready', bg: 'var(--color-info)' };
+    case 'needs_decision':
+      return { label: 'Needs you', bg: 'var(--color-warning)' };
     case 'ready':
       return { label: 'Ready', bg: 'var(--color-status-pending)' };
     case 'in_review':

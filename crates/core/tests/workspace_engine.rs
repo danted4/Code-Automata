@@ -90,13 +90,16 @@ impl Env {
             .map(|p| json!({ "write": { "path": p, "content": "qa edit" } }))
             .collect();
         qa_steps.push(structured(
-            json!({ "passed": true, "summary": "works", "findings": [] }),
+            json!({ "summary": "works", "findings": [], "rulings": [] }),
         ));
         let mut rules = extra;
         rules.extend([
             json!({ "whenPrompt": "# Planning: implementation plan", "steps": [structured(json!({ "plan": PLAN }))] }),
             json!({ "whenPrompt": "Break the approved plan", "steps": [structured(json!({ "subtasks": subtasks }))] }),
             json!({ "whenPrompt": "(qa-1)", "steps": qa_steps }),
+            json!({ "whenPrompt": "(qa-review)", "steps": [structured(
+                json!({ "summary": "reviewed", "findings": [], "rulings": [] }),
+            )] }),
         ]);
         for (i, files) in writes.iter().enumerate() {
             let id = format!("dev-{}", i + 1);

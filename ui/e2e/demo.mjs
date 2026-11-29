@@ -68,7 +68,7 @@ function makeProject() {
   writeFileSync(
     path.join(PROJECT, '.code-automata', 'settings.json'),
     JSON.stringify({
-      schema: 1,
+      schema: 2,
       checks: [{ name: 'No whitespace errors', command: 'git diff --check main' }],
     })
   );
@@ -192,7 +192,7 @@ function qaRun({ intro, read, test, summary, learnings, wait = 0 }) {
     tool('Bash', { command: test[0] }, test[1], 3200),
     ...(wait ? [{ sleepMs: wait }] : []),
     { text: 'All green; the behaviour matches the plan.' },
-    structured({ passed: true, summary, findings: [], learnings: learnings ?? [] }),
+    structured({ summary, findings: [], rulings: [], learnings: learnings ?? [] }),
   ];
 }
 

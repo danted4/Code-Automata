@@ -80,6 +80,12 @@ export const api = {
     approvePlan: (id: string) => request<Task>('POST', task(id, '/plan/approve')),
     rework: (id: string, feedback: string) =>
       request<Task>('POST', task(id, '/rework'), { body: { feedback } }),
+    /** At a review decision: accept these findings as they are, send the rest back for a round. */
+    decideRound: (id: string, accept: { id: string; note: string }[], note: string) =>
+      request<Task>('POST', task(id, '/decision/round'), { body: { accept, note } }),
+    /** At a review decision: accept every open finding and go on to Human Review. */
+    acceptFindings: (id: string, note: string) =>
+      request<Task>('POST', task(id, '/decision/accept'), { body: { note } }),
     skipSubtask: (id: string, subtaskId: string) =>
       request<Task>('POST', task(id, `/subtasks/${encodeURIComponent(subtaskId)}/skip`)),
     /** Open or update the pull request of every repository the task changed. */

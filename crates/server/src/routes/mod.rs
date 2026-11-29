@@ -42,6 +42,11 @@ pub fn api() -> Router<Arc<AppState>> {
         .route("/api/tasks/{id}/plan/revise", post(tasks::revise_plan))
         .route("/api/tasks/{id}/plan/approve", post(tasks::approve_plan))
         .route("/api/tasks/{id}/rework", post(tasks::rework))
+        .route("/api/tasks/{id}/decision/round", post(tasks::decide_round))
+        .route(
+            "/api/tasks/{id}/decision/accept",
+            post(tasks::accept_findings),
+        )
         .route(
             "/api/tasks/{id}/subtasks/{subtask}/skip",
             post(tasks::skip_subtask),

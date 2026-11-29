@@ -160,14 +160,18 @@ impl AgentOutput for SubtasksOut {
         if !self.subtasks.iter().any(|s| s.kind == SubtaskKindOut::Dev) {
             return Err("include at least one dev subtask".into());
         }
-        if !self.subtasks.iter().any(|s| s.kind == SubtaskKindOut::Qa) {
-            return Err("include at least one qa subtask that verifies the work".into());
-        }
+        // QA always ends with the engine's own review, so the planner's QA subtasks are optional.
         unique_ids(self.subtasks.iter().map(|s| s.id.as_str()), "subtask")?;
         for s in &self.subtasks {
             if crate::util::validate_task_id(&s.id).is_err() {
                 return Err(format!(
                     "subtask id {:?} must use only letters, digits, '-' and '_'",
+                    s.id
+                ));
+            }
+            if s.id == crate::task::ENGINE_REVIEW_ID {
+                return Err(format!(
+                    "{:?} is the engine's own review; give the subtask another id",
                     s.id
                 ));
             }
@@ -188,11 +192,33 @@ fn learnings_schema() -> Value {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DevSaid {
+    Fixed,
+    Disputed,
+}
+
+/// A rework subtask's answer to one finding it was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DevAnswerOut {
+    pub id: String,
+    pub said: DevSaid,
+    #[serde(default)]
+    pub why: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DevOut {
     pub summary: String,
     #[serde(default)]
     pub handoff: String,
+    /// What this subtask could not try itself; QA tries these first.
+    #[serde(default)]
+    pub unverified: Vec<String>,
+    /// In a rework round: each finding sent, fixed or disputed.
+    #[serde(default)]
+    pub answers: Vec<DevAnswerOut>,
     /// Lasting facts about the project for later tasks (project memory).
     #[serde(default)]
     pub learnings: Vec<String>,
@@ -206,57 +232,150 @@ impl AgentOutput for DevOut {
             "properties": {
                 "summary": { "type": "string", "description": "What you changed, in a few lines" },
                 "handoff": { "type": "string", "description": "What the next subtasks must know" },
+                "unverified": { "type": "array", "items": { "type": "string" },
+                                "description": "What you could not try yourself (for example a UI behaviour in a real page), one item each; QA tries these first. Empty when you tried everything." },
+                "answers": { "type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "The finding's id, F-<n>" },
+                        "said": { "type": "string", "enum": ["fixed", "disputed"] },
+                        "why": { "type": "string", "description": "For a dispute: why it is not a problem" }
+                    },
+                    "required": ["id", "said", "why"]
+                }, "description": "In a rework round: one answer per finding you were sent. Empty otherwise." },
                 "learnings": learnings_schema()
             },
-            "required": ["summary", "handoff"]
+            "required": ["summary", "handoff", "unverified", "answers"]
         })
     }
     fn example() -> &'static str {
-        r#"{"summary":"Added the endpoint in src/api.rs and its route.","handoff":"The endpoint returns 404 until the store is wired in the next subtask."}"#
+        r#"{"summary":"Added the endpoint in src/api.rs and its route.","handoff":"The endpoint returns 404 until the store is wired in the next subtask.","unverified":[],"answers":[]}"#
     }
     fn validate(&self) -> Result<(), String> {
         if self.summary.trim().is_empty() {
             return Err("the summary is empty".into());
         }
+        for a in &self.answers {
+            if a.said == DevSaid::Disputed && a.why.trim().is_empty() {
+                return Err(format!("the dispute of {} needs a reason", a.id));
+            }
+        }
         Ok(())
     }
 }
 
+/// A new problem in a QA answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FindingOut {
+    pub kind: crate::task::FindingKind,
+    pub title: String,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub line: Option<u32>,
+    #[serde(default)]
+    pub scenario: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RulingStatus {
+    Open,
+    Closed,
+    DisputeAccepted,
+    Duplicate,
+}
+
+/// A QA ruling on a finding already in the ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RulingOut {
+    pub id: String,
+    pub status: RulingStatus,
+    /// For a duplicate: the finding it repeats.
+    #[serde(default)]
+    pub of: Option<String>,
+    #[serde(default)]
+    pub why: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct QaOut {
-    pub passed: bool,
     pub summary: String,
     #[serde(default)]
-    pub findings: Vec<String>,
+    pub findings: Vec<FindingOut>,
+    #[serde(default)]
+    pub rulings: Vec<RulingOut>,
+    /// The engine review's advice when findings to fix remain.
+    #[serde(default)]
+    pub recommendation: Option<String>,
     /// Lasting facts about the project for later tasks (project memory).
     #[serde(default)]
     pub learnings: Vec<String>,
 }
 
 impl AgentOutput for QaOut {
-    const KEY: &'static str = "passed";
+    const KEY: &'static str = "findings";
     fn schema() -> Value {
         json!({
             "type": "object",
             "properties": {
-                "passed": { "type": "boolean" },
                 "summary": { "type": "string" },
-                "findings": { "type": "array", "items": { "type": "string" },
-                              "description": "Concrete problems found; empty when passed" },
+                "findings": { "type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["fix", "person", "note"],
+                                  "description": "fix: must be fixed (goes back to dev); person: only a person can settle it; note: worth recording, no action" },
+                        "title": { "type": "string", "description": "One line" },
+                        "file": { "type": "string", "description": "The file, relative to the worktree" },
+                        "line": { "type": "integer" },
+                        "scenario": { "type": "string", "description": "The concrete failure you confirmed by reading the code or running something: input or steps, what happens, what should happen" }
+                    },
+                    "required": ["kind", "title", "scenario"]
+                }, "description": "New problems only; empty when there are none" },
+                "rulings": { "type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "An earlier finding's id, F-<n>" },
+                        "status": { "type": "string", "enum": ["open", "closed", "dispute_accepted", "duplicate"] },
+                        "of": { "type": "string", "description": "For a duplicate: the id it repeats" },
+                        "why": { "type": "string" }
+                    },
+                    "required": ["id", "status", "why"]
+                }, "description": "One per earlier finding you rule on" },
+                "recommendation": { "type": "string", "description": "Only when asked for one" },
                 "learnings": learnings_schema()
             },
-            "required": ["passed", "summary", "findings"]
+            "required": ["summary", "findings", "rulings"]
         })
     }
     fn example() -> &'static str {
-        r#"{"passed":false,"summary":"The endpoint works but pagination is missing.","findings":["GET /items ignores the cursor parameter (src/api.rs:40)"]}"#
+        r#"{"summary":"The endpoint works but ignores the cursor.","findings":[{"kind":"fix","title":"GET /items ignores the cursor","file":"src/api.rs","line":40,"scenario":"GET /items?cursor=abc returns the first page again; it should return the page after abc."}],"rulings":[{"id":"F-1","status":"closed","why":"The handler now checks the token (src/auth.rs:12) and the new test passes."}]}"#
     }
     fn validate(&self) -> Result<(), String> {
         if self.summary.trim().is_empty() {
             return Err("the summary is empty".into());
         }
-        if !self.passed && self.findings.iter().all(|f| f.trim().is_empty()) {
-            return Err("a failing verdict must list at least one finding".into());
+        for f in &self.findings {
+            if f.title.trim().is_empty() {
+                return Err("a finding has no title".into());
+            }
+            if f.kind == crate::task::FindingKind::Fix && f.scenario.trim().is_empty() {
+                return Err(format!(
+                    "finding {:?} to fix has no scenario: describe the failure you confirmed, \
+                     or make it a note",
+                    f.title
+                ));
+            }
+        }
+        for r in &self.rulings {
+            if r.status == RulingStatus::Duplicate
+                && r.of.as_deref().is_none_or(|o| o.trim().is_empty())
+            {
+                return Err(format!(
+                    "the duplicate ruling on {} must say which finding it repeats (`of`)",
+                    r.id
+                ));
+            }
         }
         Ok(())
     }

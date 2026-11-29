@@ -294,7 +294,10 @@ fn standard_rules(devs: usize) -> Vec<Value> {
             structured(json!({ "subtasks": subtasks }))
         ]}),
         json!({ "whenPrompt": "(qa-1)", "steps": [
-            structured(json!({ "passed": true, "summary": "works", "findings": [] }))
+            structured(json!({ "summary": "works", "findings": [], "rulings": [] }))
+        ]}),
+        json!({ "whenPrompt": "(qa-review)", "steps": [
+            structured(json!({ "summary": "reviewed", "findings": [], "rulings": [] }))
         ]}),
     ];
     for i in 1..=devs {
@@ -692,7 +695,12 @@ async fn a_task_runs_from_creation_to_human_review_and_its_runs_replay() {
         })
         .await;
     let subtasks = task["subtasks"].as_array().unwrap();
-    assert_eq!(subtasks.len(), 3);
+    assert_eq!(
+        subtasks.len(),
+        4,
+        "two dev, the planner's QA and the engine's review"
+    );
+    assert_eq!(subtasks[3]["id"], "qa-review");
     assert!(subtasks.iter().all(|s| s["status"] == "done"), "{task}");
     assert_eq!(subtasks[0]["handoff"], "note 1");
 
@@ -703,8 +711,8 @@ async fn a_task_runs_from_creation_to_human_review_and_its_runs_replay() {
         .ok("GET", &format!("/api/tasks/{id}/runs"), &repo.path, None)
         .await;
     let runs = runs.as_array().unwrap();
-    // plan, subtask generation, two dev subtasks and one QA subtask
-    assert_eq!(runs.len(), 5, "{runs:?}");
+    // plan, subtask generation, two dev subtasks, the planner's QA and the engine's review
+    assert_eq!(runs.len(), 6, "{runs:?}");
     assert!(
         runs.iter().all(|r| r["outcome"]["kind"] == "completed"),
         "{runs:?}"
@@ -1112,7 +1120,7 @@ async fn settings_round_trip_with_the_default_prompts() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(got["settings"]["schema"], 1);
+    assert_eq!(got["settings"]["schema"], 2);
 
     let mut settings = got["settings"].clone();
     settings["maxConcurrentAgents"] = json!(0);
@@ -1790,4 +1798,111 @@ async fn a_demo_shows_the_production_agents_and_the_mock_plays_one() {
         phase(t) == "human_review" && t["run"].is_null()
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_that_closes_nothing_waits_for_the_users_decision() {
+    let h = Harness::new(true);
+    let repo = Repo::new().await;
+    let p = &repo.path;
+    // The planner's QA keeps finding the same problems: later rounds close nothing.
+    let once = repo.path.join(".code-automata-test-once");
+    let first = json!({ "whenPrompt": "(qa-1)", "onceFile": once, "steps": [
+        structured(json!({ "summary": "broken", "rulings": [], "findings": [
+            { "kind": "fix", "title": "page 2 repeats page 1", "file": "src/a.rs", "line": 3,
+              "scenario": "GET ?page=2 returns page 1" },
+            { "kind": "fix", "title": "no limit", "scenario": "?limit=-1 panics" }
+        ] }))
+    ]});
+    let stuck = json!({ "whenPrompt": "(qa-1)", "steps": [
+        structured(json!({ "summary": "still broken", "findings": [], "rulings": [
+            { "id": "F-1", "status": "open", "why": "still repeats" },
+            { "id": "F-2", "status": "open", "why": "still panics" }
+        ] }))
+    ]});
+    let rework = json!({ "whenPrompt": "(rework-", "steps": [
+        { "write": { "path": "fix.txt", "content": "tried" } },
+        structured(json!({ "summary": "tried", "handoff": "", "unverified": [], "answers": [
+            { "id": "F-1", "said": "fixed", "why": "" }
+        ] }))
+    ]});
+    let id = h
+        .create(p, "Stuck", h.agent(1, vec![first, stuck, rework]), false)
+        .await;
+    let start = h
+        .call("POST", &format!("/api/tasks/{id}/start"), p, None)
+        .await;
+    assert_eq!(start.0, StatusCode::OK, "{}", start.1);
+    let task = h
+        .wait_for(p, &id, "a decision", |t| !t["review"]["decision"].is_null())
+        .await;
+    assert_eq!(phase(&task), "ai_review");
+    assert_eq!(task["review"]["decision"]["reason"], "stuck");
+    assert_eq!(task["review"]["reworkCount"], 1);
+
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/tasks/{id}/move"),
+            p,
+            Some(json!({ "to": "human_review" })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a drag cannot skip the decision: {body}"
+    );
+    let (status, _) = h
+        .call(
+            "POST",
+            &format!("/api/tasks/{id}/decision/round"),
+            p,
+            Some(json!({ "accept": [{ "id": "F-9", "note": "" }] })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "an unknown finding is refused"
+    );
+
+    // Accept F-2, send F-1 back for exactly one round.
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("/api/tasks/{id}/decision/round"),
+            p,
+            Some(json!({ "accept": [{ "id": "F-2", "note": "later" }], "note": "only page 2" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = h
+        .wait_for(p, &id, "the next decision", |t| {
+            !t["review"]["decision"].is_null() && t["run"].is_null()
+        })
+        .await;
+    assert_eq!(task["review"]["decision"]["reason"], "stuck");
+    let findings = task["review"]["findings"].as_array().unwrap();
+    assert_eq!(findings[1]["status"], "accepted");
+    let rework = task["subtasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "rework-2")
+        .unwrap();
+    assert_eq!(rework["fixes"], json!(["F-1"]));
+    assert!(rework["detail"].as_str().unwrap().contains("only page 2"));
+
+    let task = h
+        .ok(
+            "POST",
+            &format!("/api/tasks/{id}/decision/accept"),
+            p,
+            Some(json!({ "note": "ship it" })),
+        )
+        .await;
+    assert_eq!(phase(&task), "human_review");
+    assert!(task["review"]["decision"].is_null());
+    assert_eq!(task["review"]["findings"][0]["status"], "accepted");
 }

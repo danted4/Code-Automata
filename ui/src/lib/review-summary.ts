@@ -11,12 +11,11 @@ import type { PrRow } from '@/lib/api/types/PrRow';
 import type { RepoChanges } from '@/lib/api/types/RepoChanges';
 import type { Subtask } from '@/lib/api/types/Subtask';
 import type { Task } from '@/lib/api/types/Task';
+import type { Finding } from '@/lib/api/types/Finding';
+import { acceptedFindings, openFixes, openForPerson, unverified } from '@/lib/findings';
 
 /** One QA subtask with its verdict (null when it did not finish, e.g. skipped). */
 export type QaEntry = { subtask: Subtask; verdict: Subtask['verdict'] };
-
-/** Feedback the engine left when it hit the rework limit with findings unresolved. */
-export type Unresolved = { feedback: string; reworkCount: number; heading: string };
 
 export type ReviewSummary = {
   /** Finished dev subtasks, in execution order. */
@@ -27,18 +26,20 @@ export type ReviewSummary = {
   /** True when the checks ran against an older commit than the last dev checkpoint. */
   checksStale: boolean;
   qa: QaEntry[];
-  unresolved: Unresolved | null;
+  /** Findings to fix that review left open (the user moved on, or the checks never passed). */
+  openFixes: Finding[];
+  /** Findings only a person can settle. */
+  forYou: Finding[];
+  /** Findings the user accepted as they are. */
+  accepted: Finding[];
+  /** What dev could not try. */
+  unverified: { subtask: string; text: string }[];
   /** Short lines naming what the reviewer should look at first. Empty when all is green. */
   attention: string[];
 };
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
-}
-
-/** "Unresolved after N rework rounds". */
-export function unresolvedHeading(reworkCount: number): string {
-  return `Unresolved after ${plural(reworkCount, 'rework round')}`;
 }
 
 /** The project itself as a task's repository, in a project that is one repository. */
@@ -94,11 +95,6 @@ export function lastDevCheckpoint(task: Task, repo: string = primaryRepo(task)):
   return newestDevCheckpoint(task, repo) ?? task.baseCommits?.[repo] ?? null;
 }
 
-/** The engine starts its feedback with the same heading the modal shows; drop it there. */
-function feedbackBody(feedback: string): string {
-  return feedback.replace(/^Unresolved after \d+ rework round\(s\):\s*/, '').trim();
-}
-
 export function reviewSummary(task: Task): ReviewSummary {
   const subtasks = task.subtasks ?? [];
   const devs = subtasks.filter((s) => s.kind === 'dev');
@@ -125,32 +121,39 @@ export function reviewSummary(task: Task): ReviewSummary {
   const where = (repos: string[]) =>
     repos.length && !repos.includes(ROOT_REPO) ? ` in ${repos.join(', ')}` : '';
 
-  const feedback = task.review?.feedback?.trim();
-  const reworkCount = task.review?.reworkCount ?? 0;
-  const unresolved = feedback
-    ? {
-        feedback: feedbackBody(feedback) || feedback,
-        reworkCount,
-        heading: unresolvedHeading(reworkCount),
-      }
-    : null;
+  const open = openFixes(task);
+  const forYou = openForPerson(task);
+  const accepted = acceptedFindings(task);
+  const notTried = unverified(task);
 
   const attention: string[] = [];
-  if (unresolved) attention.push(unresolved.heading);
+  if (open.length) attention.push(`${plural(open.length, 'finding')} to fix still open`);
+  if (forYou.length) attention.push(`${plural(forYou.length, 'finding')} for you to check`);
+  if (accepted.length) attention.push(`${plural(accepted.length, 'finding')} accepted as is`);
   if (failedIn.length) attention.push(`The automated checks failed${where(failedIn)}`);
   if (missingIn.length) attention.push(`The automated checks did not run${where(missingIn)}`);
   if (!failedIn.length && staleIn.length) {
     attention.push(`The checks ran against an older commit${where(staleIn)}`);
   }
-  const failedQa = qa.filter((q) => q.verdict && !q.verdict.passed).length;
-  if (failedQa) attention.push(`${plural(failedQa, 'QA review')} found problems`);
   const skippedQa = qa.filter((q) => !q.verdict && q.subtask.status === 'skipped').length;
   if (skippedQa) attention.push(`${plural(skippedQa, 'QA review')} skipped`);
   const unreviewed = qa.filter((q) => !q.verdict && q.subtask.status !== 'skipped').length;
   if (unreviewed) attention.push(`${plural(unreviewed, 'QA review')} did not finish`);
   if (skipped.length) attention.push(`${plural(skipped.length, 'dev subtask')} skipped`);
+  if (notTried.length) attention.push(`${plural(notTried.length, 'thing')} dev could not try`);
 
-  return { built, skipped, checks, checksStale, qa, unresolved, attention };
+  return {
+    built,
+    skipped,
+    checks,
+    checksStale,
+    qa,
+    openFixes: open,
+    forYou,
+    accepted,
+    unverified: notTried,
+    attention,
+  };
 }
 
 /** One repository's result just now, before the task reload shows its record. */

@@ -1,0 +1,163 @@
+import { describe, expect, it } from 'vitest';
+import type { Finding } from '@/lib/api/types/Finding';
+import type { Subtask } from '@/lib/api/types/Subtask';
+import type { Task } from '@/lib/api/types/Task';
+import {
+  byLabel,
+  costText,
+  decisionView,
+  findingPlace,
+  reviewRound,
+  reworkLimit,
+  roundRequest,
+  verdictText,
+} from './findings';
+
+function task(over: Partial<Task> = {}): Task {
+  return {
+    schema: 4,
+    id: 'task-1',
+    title: 'T',
+    createdAt: 0,
+    updatedAt: 0,
+    phase: 'ai_review',
+    agents: {
+      planning: { provider: 'claude' },
+      dev: { provider: 'claude' },
+      qa: { provider: 'claude' },
+    },
+    requirePlanApproval: false,
+    planning: { stage: 'approved' },
+    ...over,
+  };
+}
+
+function finding(over: Partial<Finding>): Finding {
+  return {
+    id: 'F-1',
+    kind: 'fix',
+    title: 'Broken',
+    scenario: 'It breaks',
+    raisedBy: 'qa-1',
+    round: 1,
+    status: 'open',
+    ...over,
+  };
+}
+
+function sub(over: Partial<Subtask>): Subtask {
+  return { id: 'dev-1', kind: 'dev', title: 'Step', detail: '', status: 'done', ...over };
+}
+
+describe('findings', () => {
+  it('names who said it and where', () => {
+    expect(byLabel('you')).toBe('You');
+    expect(byLabel('qa-review')).toBe('Engine review');
+    expect(byLabel('qa-1')).toBe('qa-1');
+    expect(findingPlace(finding({ file: 'a.rs', line: 3 }))).toBe('a.rs:3');
+    expect(findingPlace(finding({ file: 'a.rs' }))).toBe('a.rs');
+    expect(findingPlace(finding({}))).toBeNull();
+  });
+
+  it('uses the default limit when the project chose none', () => {
+    expect(reworkLimit(null)).toBe(5);
+    expect(reworkLimit(undefined)).toBe(5);
+    expect(reworkLimit(0)).toBe(0);
+    expect(reworkLimit(3)).toBe(3);
+  });
+
+  it('counts review rounds as the engine does', () => {
+    expect(reviewRound(task())).toBe(1);
+    expect(
+      reviewRound(task({ subtasks: [sub({}), sub({ id: 'rework-2', reworkRound: 1 })] }))
+    ).toBe(2);
+  });
+
+  it('says what a run cost, and when the CLI did not say', () => {
+    expect(costText(undefined)).toBeNull();
+    expect(costText({ costUsd: 0, runs: 0, runsWithoutCost: 0 })).toBeNull();
+    expect(costText({ costUsd: 4.2, runs: 3, runsWithoutCost: 0 })).toBe('$4.20');
+    expect(costText({ costUsd: 1, runs: 3, runsWithoutCost: 1 })).toBe(
+      '$1.00 + 1 runs with no cost reported'
+    );
+    expect(costText({ costUsd: 0, runs: 2, runsWithoutCost: 2 })).toBe('2 runs (no cost reported)');
+  });
+
+  it('describes a QA verdict from the findings it raised', () => {
+    const t = task({
+      subtasks: [
+        sub({ id: 'qa-1', kind: 'qa', verdict: { summary: 's', raised: ['F-1', 'F-2'] } }),
+        sub({ id: 'qa-2', kind: 'qa', verdict: { summary: 's' } }),
+        sub({ id: 'qa-3', kind: 'qa', verdict: { summary: 's', raised: ['F-2'] } }),
+      ],
+      review: {
+        reworkCount: 0,
+        findings: [finding({ id: 'F-1' }), finding({ id: 'F-2', kind: 'note' })],
+      },
+    });
+    expect(verdictText(t, 'qa-1')).toBe('1 to fix, 1 noted');
+    expect(verdictText(t, 'qa-2')).toBe('Nothing new');
+    expect(verdictText(t, 'qa-3')).toBe('1 noted');
+    expect(verdictText(t, 'dev-1')).toBeNull();
+  });
+});
+
+describe('decisionView', () => {
+  const waiting = task({
+    subtasks: [
+      sub({
+        id: 'qa-review',
+        kind: 'qa',
+        verdict: { summary: 's', recommendation: 'Replan: the same two keep coming back' },
+      }),
+    ],
+    review: {
+      reworkCount: 5,
+      decision: { reason: 'stuck' },
+      checks: { '.': { passed: true, summary: 'ok', at: 0, commit: 'c' } },
+      findings: [
+        finding({ id: 'F-1' }),
+        finding({ id: 'F-2' }),
+        finding({ id: 'F-3', kind: 'person' }),
+        finding({ id: 'F-4', status: 'closed' }),
+      ],
+    },
+    usage: {
+      planning: { costUsd: 1, runs: 1, runsWithoutCost: 0 },
+      dev: { costUsd: 3, runs: 4, runsWithoutCost: 0 },
+      qa: { costUsd: 2, runs: 6, runsWithoutCost: 0 },
+    },
+  });
+
+  it('is null unless the task waits for a decision', () => {
+    expect(decisionView(task())).toBeNull();
+  });
+
+  it('shows why, the open findings to fix, the advice and the cost', () => {
+    const v = decisionView(waiting)!;
+    expect(v.reason).toMatch(/fixed none/);
+    expect(v.open.map((f) => f.id)).toEqual(['F-1', 'F-2']);
+    expect(v.recommendation).toMatch(/Replan/);
+    expect(v.checksFailed).toBe(false);
+    expect(v.cost).toEqual({ dev: '$3.00', qa: '$2.00' });
+  });
+
+  it('sends back what is not ticked to accept', () => {
+    const v = decisionView(waiting)!;
+    expect(roundRequest(v, {})).toEqual({ accept: [], sendsBack: 2 });
+    expect(roundRequest(v, { 'F-2': '  known  ', 'F-9': 'x' })).toEqual({
+      accept: [{ id: 'F-2', note: 'known' }],
+      sendsBack: 1,
+    });
+    expect(roundRequest(v, { 'F-1': '', 'F-2': '' }).sendsBack).toBe(0);
+    // Failing checks always go back too.
+    const failing = decisionView({
+      ...waiting,
+      review: {
+        ...waiting.review!,
+        checks: { '.': { passed: false, summary: 'x', at: 0, commit: 'c' } },
+      },
+    })!;
+    expect(roundRequest(failing, { 'F-1': '', 'F-2': '' }).sendsBack).toBe(1);
+  });
+});

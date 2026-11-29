@@ -1,5 +1,5 @@
 {
-  "schema": 3,
+  "schema": 4,
   "id": "task-1764000000000-ab12c",
   "title": "Add pagination to the task list",
   "description": "Page the list endpoint at 50 items.",
@@ -41,7 +41,28 @@
         }
       }
     ],
-    "plan": "# Plan\n\n1. Add a cursor to the list query.\n2. Return `next`.\n"
+    "plan": "# Plan\n\n1. Add a cursor to the list query.\n2. Return `next`.\n",
+    "previousFindings": [
+      {
+        "id": "F-1",
+        "kind": "fix",
+        "title": "The page size is a string",
+        "file": "src/list.rs",
+        "line": 9,
+        "scenario": "?limit=50 is compared as text, so 100 sorts before 50.",
+        "raisedBy": "qa-1",
+        "round": 1,
+        "status": "closed",
+        "history": [
+          {
+            "round": 2,
+            "by": "qa-1",
+            "said": "closed",
+            "text": "Parsed as u32 now."
+          }
+        ]
+      }
+    ]
   },
   "subtasks": [
     {
@@ -59,7 +80,10 @@
       "checkpoints": {
         "api": "3f1c2a9e0b7d4c5f8a6e2d1b0c9f8e7d6a5b4c3d",
         "web": "7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d"
-      }
+      },
+      "unverified": [
+        "Paging past the last item in a real browser"
+      ]
     },
     {
       "id": "dev-2",
@@ -70,6 +94,18 @@
       "progressLabel": "Adding next cursor",
       "repos": [
         "web"
+      ]
+    },
+    {
+      "id": "rework-1",
+      "kind": "dev",
+      "title": "Rework round 1",
+      "detail": "Review found these problems. Fix each one, then answer each by its id.",
+      "status": "pending",
+      "progressLabel": "Reworking",
+      "reworkRound": 1,
+      "fixes": [
+        "F-1"
       ]
     },
     {
@@ -91,7 +127,95 @@
         "commit": "3f1c2a9e0b7d4c5f8a6e2d1b0c9f8e7d6a5b4c3d"
       }
     },
-    "feedback": "Fix the type of the page size."
+    "findings": [
+      {
+        "id": "F-1",
+        "kind": "fix",
+        "title": "The page size overflows",
+        "file": "src/list.rs",
+        "line": 12,
+        "scenario": "?limit=99999999999 panics in the handler instead of answering 400.",
+        "raisedBy": "qa-1",
+        "round": 1,
+        "status": "open",
+        "history": [
+          {
+            "round": 2,
+            "by": "rework-1",
+            "said": "disputed",
+            "text": "The router caps it first."
+          },
+          {
+            "round": 2,
+            "by": "qa-review",
+            "said": "open",
+            "text": "The router cap is per route; this route has none."
+          }
+        ]
+      },
+      {
+        "id": "F-2",
+        "kind": "person",
+        "title": "Check the paging buttons on a phone",
+        "scenario": "Needs a real device.",
+        "raisedBy": "qa-1",
+        "round": 1,
+        "status": "open"
+      },
+      {
+        "id": "F-3",
+        "kind": "fix",
+        "title": "limit overflow",
+        "scenario": "Same as F-1.",
+        "raisedBy": "qa-review",
+        "round": 1,
+        "status": "duplicate",
+        "duplicateOf": "F-1",
+        "history": [
+          {
+            "round": 2,
+            "by": "qa-review",
+            "said": "duplicate",
+            "text": "Same as F-1."
+          }
+        ]
+      },
+      {
+        "id": "F-4",
+        "kind": "note",
+        "title": "next could be named cursor",
+        "scenario": "",
+        "raisedBy": "qa-review",
+        "round": 1,
+        "status": "accepted",
+        "history": [
+          {
+            "round": 2,
+            "by": "you",
+            "said": "accepted",
+            "text": "Keep next."
+          }
+        ]
+      }
+    ],
+    "granted": true
+  },
+  "usage": {
+    "planning": {
+      "costUsd": 1.25,
+      "runs": 3,
+      "runsWithoutCost": 0
+    },
+    "dev": {
+      "costUsd": 2.5,
+      "runs": 2,
+      "runsWithoutCost": 1
+    },
+    "qa": {
+      "costUsd": 0.75,
+      "runs": 2,
+      "runsWithoutCost": 0
+    }
   },
   "baseCommits": {
     "api": "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c",

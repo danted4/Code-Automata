@@ -8,9 +8,13 @@
 //! step makes, kept here so the rules are tested in one place.
 
 use crate::error::Result;
-use crate::task::{Phase, PlanningStage, Subtask, SubtaskKind, SubtaskStatus, Task};
+use crate::task::{
+    Decision, DecisionReason, Finding, FindingKind, FindingNote, FindingStatus, Phase,
+    PlanningStage, QaVerdict, Said, Subtask, SubtaskKind, SubtaskStatus, Task, USER,
+};
 use crate::transitions::{Mover, apply_move};
 
+use super::output::{DevAnswerOut, DevSaid, QaOut, RulingStatus};
 use super::settings::Settings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +34,9 @@ pub enum Step {
     RunChecks,
     /// Add a rework subtask from the failures and go back to in_progress.
     Rework(ReworkCause),
-    /// Move to human review, with any unresolved findings attached.
+    /// No automatic round is left (or the last one closed nothing): wait for the user to decide.
+    Decide(DecisionReason),
+    /// Move to human review; open findings stay in the ledger.
     FinishReview,
 }
 
@@ -47,6 +53,8 @@ pub enum AgentStep {
 pub enum Waiting {
     Answers,
     Approval,
+    /// Open findings wait for the user's decision in AI review.
+    Decision,
     HumanReview,
     Done,
 }
@@ -94,22 +102,30 @@ pub fn next_step(task: &Task, settings: &Settings) -> Step {
             None => Step::Move(Phase::AiReview),
         },
         Phase::AiReview => {
+            if task.review.decision.is_some() {
+                return Step::Wait(Waiting::Decision);
+            }
             if !checks_are_current(task) {
                 return Step::RunChecks;
             }
-            let rework_left = task.review.rework_count < settings.rework_limit;
+            let stop = stop_reason(task, settings);
             if task.checks_failed() {
-                return if rework_left {
-                    Step::Rework(ReworkCause::Checks)
-                } else {
-                    Step::FinishReview
+                return match stop {
+                    None => Step::Rework(ReworkCause::Checks),
+                    Some(reason) => Step::Decide(reason),
                 };
             }
             if let Some(id) = first_pending(task, SubtaskKind::Qa) {
                 return Step::Agent(AgentStep::Qa(id));
             }
-            if failed_qa(task).next().is_some() && rework_left {
-                return Step::Rework(ReworkCause::Qa);
+            if task.open_fixes().next().is_some() {
+                if stuck(task) {
+                    return Step::Decide(DecisionReason::Stuck);
+                }
+                return match stop {
+                    None => Step::Rework(ReworkCause::Qa),
+                    Some(reason) => Step::Decide(reason),
+                };
             }
             Step::FinishReview
         }
@@ -139,12 +155,50 @@ fn checks_are_current(task: &Task) -> bool {
     })
 }
 
-fn failed_qa(task: &Task) -> impl Iterator<Item = &Subtask> {
-    task.subtasks_of(SubtaskKind::Qa)
-        .filter(|s| s.verdict.as_ref().is_some_and(|v| !v.passed))
+/// Why no automatic round is left, if none is: the user granted only this one, or the limit is
+/// reached.
+fn stop_reason(task: &Task, settings: &Settings) -> Option<DecisionReason> {
+    if task.review.granted {
+        Some(DecisionReason::Granted)
+    } else if task.review.rework_count >= settings.rework_limit() {
+        Some(DecisionReason::Limit)
+    } else {
+        None
+    }
 }
 
-/// What a rework round has to fix, from the failing checks or QA verdicts.
+/// The last rework round closed none of the findings it was sent back with.
+fn stuck(task: &Task) -> bool {
+    let Some(last) = task
+        .subtasks_of(SubtaskKind::Dev)
+        .filter(|s| s.rework_round.is_some())
+        .last()
+    else {
+        return false;
+    };
+    !last.fixes.is_empty()
+        && last.fixes.iter().all(|id| {
+            task.finding(id)
+                .is_some_and(|f| f.status == FindingStatus::Open)
+        })
+}
+
+/// A finding as a rework subtask and the QA prompts show it.
+pub fn finding_text(f: &Finding) -> String {
+    let at = match (&f.file, f.line) {
+        (Some(file), Some(line)) => format!(" ({file}:{line})"),
+        (Some(file), None) => format!(" ({file})"),
+        _ => String::new(),
+    };
+    format!(
+        "### {}: {}{at}\n\n{}\n",
+        f.id,
+        f.title.trim(),
+        f.scenario.trim()
+    )
+}
+
+/// What a rework round has to fix: the failing checks, or the open findings to fix.
 pub fn rework_feedback(task: &Task, cause: ReworkCause) -> String {
     match cause {
         ReworkCause::Checks => {
@@ -176,18 +230,18 @@ pub fn rework_feedback(task: &Task, cause: ReworkCause) -> String {
             }
         }
         ReworkCause::Qa => {
-            let mut s = String::from("QA review found problems. Fix each finding:\n");
-            for sub in failed_qa(task) {
-                if let Some(v) = &sub.verdict {
-                    s.push_str(&format!(
-                        "\n## {} ({})\n\n{}\n",
-                        sub.title, sub.id, v.summary
-                    ));
-                    for f in &v.findings {
-                        s.push_str(&format!("- {f}\n"));
-                    }
-                }
+            let mut s = String::from(
+                "Review found these problems. Fix each one, then answer each by its id in \
+                 `answers`: `fixed`, or `disputed` with the reason when it is not a problem.\n\n",
+            );
+            for f in task.open_fixes() {
+                s.push_str(&finding_text(f));
+                s.push('\n');
             }
+            s.push_str(
+                "Fix the cause, not only the case shown, and look for the same mistake elsewhere \
+                 in the task's changes.",
+            );
             s
         }
     }
@@ -196,11 +250,15 @@ pub fn rework_feedback(task: &Task, cause: ReworkCause) -> String {
 /// Start an automatic rework round from failing checks or QA. See [`add_rework`].
 pub fn apply_rework(task: &mut Task, cause: ReworkCause, settings: &Settings) -> Result<String> {
     let feedback = rework_feedback(task, cause);
-    add_rework(task, feedback, settings)
+    let fixes = match cause {
+        ReworkCause::Checks => Vec::new(),
+        ReworkCause::Qa => task.open_fixes().map(|f| f.id.clone()).collect(),
+    };
+    add_rework(task, feedback, fixes, settings)
 }
 
-/// A rework the user asked for from review, with what to fix. It starts a fresh budget of
-/// automatic rework rounds.
+/// A rework the user asked for from review, with what to fix. The request becomes a finding of
+/// its own (so review checks it was done), and it starts a fresh budget of automatic rounds.
 pub fn apply_user_rework(task: &mut Task, feedback: &str, settings: &Settings) -> Result<String> {
     if !matches!(task.phase, Phase::AiReview | Phase::HumanReview) {
         return Err(crate::error::CoreError::Invalid(
@@ -212,37 +270,73 @@ pub fn apply_user_rework(task: &mut Task, feedback: &str, settings: &Settings) -
             "pause the task before requesting rework".into(),
         ));
     }
-    if feedback.trim().is_empty() {
+    let feedback = feedback.trim();
+    if feedback.is_empty() {
         return Err(crate::error::CoreError::Invalid(
             "say what should be fixed".into(),
         ));
     }
+    let id = task.next_finding_id();
+    let round = task.review_round();
+    task.review.findings.push(Finding {
+        id: id.clone(),
+        kind: FindingKind::Fix,
+        title: feedback
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(120)
+            .collect(),
+        file: None,
+        line: None,
+        scenario: feedback.to_string(),
+        raised_by: USER.into(),
+        round,
+        status: FindingStatus::Open,
+        duplicate_of: None,
+        history: Vec::new(),
+    });
     task.review.rework_count = 0;
+    task.review.granted = false;
+    task.review.decision = None;
     add_rework(
         task,
         format!(
-            "The reviewer asked for these changes:\n\n{}",
-            feedback.trim()
+            "The reviewer asked for these changes ({id}). Make them, then answer {id} in \
+             `answers`:\n\n{feedback}"
         ),
+        vec![id],
         settings,
     )
 }
 
-/// Add a rework dev subtask carrying `feedback`, reset the QA that ran (or that the engine skipped)
-/// so it runs again on the fixed code, and move back to in_progress. QA the user skipped stays
-/// skipped. The caller sets the next run in the same update.
-fn add_rework(task: &mut Task, feedback: String, settings: &Settings) -> Result<String> {
+/// Add a rework dev subtask carrying `feedback` (and the ids of the findings it fixes), reset the
+/// QA that ran (or that the engine skipped) so it runs again on the fixed code, and move back to
+/// in_progress. QA the user skipped stays skipped. The caller sets the next run in the same update.
+fn add_rework(
+    task: &mut Task,
+    feedback: String,
+    fixes: Vec<String>,
+    _settings: &Settings,
+) -> Result<String> {
     let round = task.review.rework_count + 1;
-    let mut id = format!("rework-{round}");
+    let review_round = task.review_round();
+    let mut id = format!("rework-{review_round}");
     let mut n = 1;
     while task.subtask(&id).is_some() {
         n += 1;
-        id = format!("rework-{round}-{n}");
+        id = format!("rework-{review_round}-{n}");
     }
-    let label = format!("Reworking ({round}/{})", settings.rework_limit);
-    let mut sub = Subtask::new(&id, SubtaskKind::Dev, label.clone(), feedback.clone());
-    sub.progress_label = Some(label);
+    let mut sub = Subtask::new(
+        &id,
+        SubtaskKind::Dev,
+        format!("Rework round {review_round}"),
+        feedback,
+    );
+    sub.progress_label = Some("Reworking".into());
     sub.rework_round = Some(round);
+    sub.fixes = fixes;
     // Rework goes after the last dev subtask, before the QA subtasks.
     let at = task
         .subtasks
@@ -260,32 +354,197 @@ fn add_rework(task: &mut Task, feedback: String, settings: &Settings) -> Result<
         qa.skipped_reason = None;
     }
     task.review.rework_count = round;
-    task.review.feedback = Some(feedback);
+    task.review.decision = None;
     task.run = None;
     apply_move(task, Phase::InProgress, Mover::Engine)?;
     Ok(id)
 }
 
-/// Finish AI review. When the rework limit ran out with checks still failing, the QA subtasks never
-/// ran; they are marked skipped and the failure stays in `review` for the human reviewer.
-pub fn apply_finish_review(task: &mut Task) -> Result<()> {
-    let checks_failed = task.checks_failed();
-    let qa_failed = failed_qa(task).next().is_some();
-    if !checks_failed && !qa_failed {
-        // Earlier rounds' findings are resolved; nothing is left for the reviewer.
-        task.review.feedback = None;
-    } else {
-        let cause = if checks_failed {
-            ReworkCause::Checks
-        } else {
-            ReworkCause::Qa
-        };
-        task.review.feedback = Some(format!(
-            "Unresolved after {} rework round(s):\n\n{}",
-            task.review.rework_count,
-            rework_feedback(task, cause)
+/// Stop for the user: the open findings wait for a decision in AI review.
+pub fn apply_decide(task: &mut Task, reason: DecisionReason) -> Result<()> {
+    task.review.decision = Some(Decision { reason });
+    task.review.granted = false;
+    task.run = None;
+    Ok(())
+}
+
+fn require_decision(task: &Task) -> Result<()> {
+    if task.review.decision.is_none() {
+        return Err(crate::error::CoreError::Invalid(
+            "the task is not waiting for a decision on its findings".into(),
         ));
     }
+    Ok(())
+}
+
+/// Accept `id` as it is, with the user's note.
+fn accept_finding(task: &mut Task, id: &str, note: &str) -> Result<()> {
+    let round = task.review_round();
+    let f = task
+        .finding_mut(id)
+        .ok_or_else(|| crate::error::CoreError::Invalid(format!("there is no finding {id}")))?;
+    if f.status != FindingStatus::Open {
+        return Err(crate::error::CoreError::Invalid(format!(
+            "finding {id} is not open"
+        )));
+    }
+    f.status = FindingStatus::Accepted;
+    f.history.push(FindingNote {
+        round,
+        by: USER.into(),
+        said: Said::Accepted,
+        text: note.trim().to_string(),
+    });
+    Ok(())
+}
+
+/// The user's "one more round": accept the findings in `accept` as they are, send the rest of
+/// the open ones (and failing checks) back to dev for exactly one round, then ask again. With
+/// nothing left to send, the task goes on to human review. Returns the rework subtask, if any.
+pub fn apply_decision_round(
+    task: &mut Task,
+    accept: &[(String, String)],
+    note: &str,
+    settings: &Settings,
+) -> Result<Option<String>> {
+    require_decision(task)?;
+    for (id, why) in accept {
+        accept_finding(task, id, why)?;
+    }
+    let checks_failed = task.checks_failed();
+    if !checks_failed && task.open_fixes().next().is_none() {
+        apply_finish_review(task)?;
+        return Ok(None);
+    }
+    let cause = if checks_failed {
+        ReworkCause::Checks
+    } else {
+        ReworkCause::Qa
+    };
+    let mut feedback = rework_feedback(task, cause);
+    if checks_failed && task.open_fixes().next().is_some() {
+        feedback.push_str("\n\n");
+        feedback.push_str(&rework_feedback(task, ReworkCause::Qa));
+    }
+    if !note.trim().is_empty() {
+        feedback.push_str(&format!("\n\nThe reviewer adds: {}", note.trim()));
+    }
+    let fixes = task.open_fixes().map(|f| f.id.clone()).collect();
+    let id = add_rework(task, feedback, fixes, settings)?;
+    task.review.granted = true;
+    Ok(Some(id))
+}
+
+/// The user's "accept as is": every open finding to fix is accepted, and the task goes on to
+/// human review.
+pub fn apply_accept_all(task: &mut Task, note: &str) -> Result<()> {
+    require_decision(task)?;
+    let open: Vec<String> = task.open_fixes().map(|f| f.id.clone()).collect();
+    for id in open {
+        accept_finding(task, &id, note)?;
+    }
+    apply_finish_review(task)
+}
+
+/// Record a QA answer: its rulings on earlier findings (one "still open" keeps a finding open),
+/// its new findings under fresh ids, and its verdict. Rulings on unknown findings, or on findings
+/// raised in this round, are ignored.
+pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> {
+    let round = task.review_round();
+    for r in out.rulings {
+        let said = match r.status {
+            RulingStatus::Open => Said::Open,
+            RulingStatus::Closed => Said::Closed,
+            RulingStatus::DisputeAccepted => Said::DisputeAccepted,
+            RulingStatus::Duplicate => Said::Duplicate,
+        };
+        let of = r.of.filter(|of| *of != r.id && task.finding(of).is_some());
+        let Some(f) = task.finding_mut(&r.id) else {
+            continue;
+        };
+        // Only earlier rounds' findings are shown for a ruling; this round's are each reviewer's
+        // own first look.
+        if f.round >= round
+            || f.status == FindingStatus::Accepted
+            || (said == Said::Duplicate && of.is_none())
+        {
+            continue;
+        }
+        if said == Said::Duplicate {
+            f.duplicate_of = of;
+        }
+        f.history.push(FindingNote {
+            round,
+            by: sub_id.to_string(),
+            said,
+            text: r.why.trim().to_string(),
+        });
+        f.settle(round);
+        if f.status != FindingStatus::Duplicate {
+            f.duplicate_of = None;
+        }
+    }
+    let mut raised = Vec::new();
+    for n in out.findings {
+        let id = task.next_finding_id();
+        task.review.findings.push(Finding {
+            id: id.clone(),
+            kind: n.kind,
+            title: n.title.trim().to_string(),
+            file: n.file.filter(|f| !f.trim().is_empty()),
+            line: n.line,
+            scenario: n.scenario.trim().to_string(),
+            raised_by: sub_id.to_string(),
+            round,
+            status: FindingStatus::Open,
+            duplicate_of: None,
+            history: Vec::new(),
+        });
+        raised.push(id);
+    }
+    let sub = task
+        .subtask_mut(sub_id)
+        .ok_or_else(|| crate::error::CoreError::Invalid(format!("no subtask {sub_id:?}")))?;
+    sub.status = SubtaskStatus::Done;
+    sub.finished_at = Some(crate::util::now_ms());
+    sub.verdict = Some(QaVerdict {
+        summary: out.summary,
+        raised,
+        recommendation: out.recommendation.filter(|r| !r.trim().is_empty()),
+    });
+    Ok(())
+}
+
+/// Record a rework subtask's answers to the findings it was sent ("fixed" or "disputed").
+pub fn apply_dev_answers(task: &mut Task, sub_id: &str, answers: Vec<DevAnswerOut>) {
+    let round = task.review_round();
+    let fixes = task
+        .subtask(sub_id)
+        .map(|s| s.fixes.clone())
+        .unwrap_or_default();
+    for a in answers {
+        if !fixes.contains(&a.id) {
+            continue;
+        }
+        if let Some(f) = task.finding_mut(&a.id) {
+            f.history.push(FindingNote {
+                round,
+                by: sub_id.to_string(),
+                said: match a.said {
+                    DevSaid::Fixed => Said::Fixed,
+                    DevSaid::Disputed => Said::Disputed,
+                },
+                text: a.why.trim().to_string(),
+            });
+        }
+    }
+}
+
+/// Finish AI review. When checks still failed, the QA subtasks never ran; they are marked
+/// skipped. Open findings stay in the ledger for the human reviewer.
+pub fn apply_finish_review(task: &mut Task) -> Result<()> {
+    task.review.decision = None;
+    task.review.granted = false;
     let now = crate::util::now_ms();
     for qa in task
         .subtasks
@@ -303,8 +562,9 @@ pub fn apply_finish_review(task: &mut Task) -> Result<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::output::{FindingOut, RulingOut};
     use super::*;
-    use crate::task::{AgentConfig, Checks, Provider, QaVerdict, Run, RunKind, RunState};
+    use crate::task::{AgentConfig, Checks, Provider, Run, RunKind, RunState};
     use crate::util::ROOT_REPO;
     use std::collections::BTreeMap;
 
@@ -353,16 +613,67 @@ mod tests {
         s
     }
 
-    fn verdict(passed: bool) -> Option<QaVerdict> {
-        Some(QaVerdict {
-            passed,
-            summary: "s".into(),
-            findings: if passed {
-                vec![]
-            } else {
-                vec!["broken thing".into()]
-            },
-        })
+    /// A QA subtask finishing with `findings` (kind, title) and `rulings` (id, status).
+    fn answer(
+        t: &mut Task,
+        sub: &str,
+        findings: &[(FindingKind, &str)],
+        rulings: &[(&str, RulingStatus, Option<&str>)],
+    ) {
+        let out = QaOut {
+            summary: "checked".into(),
+            findings: findings
+                .iter()
+                .map(|(kind, title)| FindingOut {
+                    kind: *kind,
+                    title: (*title).into(),
+                    file: Some("src/a.rs".into()),
+                    line: Some(3),
+                    scenario: format!("{title} happens"),
+                })
+                .collect(),
+            rulings: rulings
+                .iter()
+                .map(|(id, status, of)| RulingOut {
+                    id: (*id).into(),
+                    status: *status,
+                    of: of.map(String::from),
+                    why: "looked".into(),
+                })
+                .collect(),
+            recommendation: None,
+            learnings: vec![],
+        };
+        apply_qa_answer(t, sub, out).unwrap();
+    }
+
+    /// AI review with one finished dev subtask, passing checks and these pending QA subtasks.
+    fn in_review(qa: &[&str]) -> Task {
+        let mut t = with_phase(base(), Phase::AiReview);
+        t.subtasks = vec![done_dev("dev-1", "c1")];
+        for id in qa {
+            t.subtasks
+                .push(sub(id, SubtaskKind::Qa, SubtaskStatus::Pending, None));
+        }
+        t.review.checks = checks(true, "c1");
+        t
+    }
+
+    /// Finish the newest rework subtask with a checkpoint, as dev would, and come back to review.
+    fn finish_rework(t: &mut Task, checkpoint: &str) {
+        let id = t
+            .subtasks
+            .iter()
+            .rfind(|s| s.rework_round.is_some())
+            .unwrap()
+            .id
+            .clone();
+        let r = t.subtask_mut(&id).unwrap();
+        r.status = SubtaskStatus::Done;
+        r.finished_at = Some(5);
+        r.checkpoints.insert(ROOT_REPO.into(), checkpoint.into());
+        t.phase = Phase::AiReview;
+        t.review.checks = checks(true, checkpoint);
     }
 
     #[test]
@@ -435,78 +746,86 @@ mod tests {
     #[test]
     fn review_runs_checks_first_then_qa() {
         let s = settings();
-        let mut t = with_phase(base(), Phase::AiReview);
-        t.subtasks = vec![
-            done_dev("dev-1", "c1"),
-            sub("qa-1", SubtaskKind::Qa, SubtaskStatus::Pending, None),
-            sub("qa-2", SubtaskKind::Qa, SubtaskStatus::Pending, None),
-        ];
+        let mut t = in_review(&["qa-1", "qa-2"]);
+        t.review.checks.clear();
         assert_eq!(next_step(&t, &s), Step::RunChecks);
         t.review.checks = checks(true, "c0"); // ran against an older commit
         assert_eq!(next_step(&t, &s), Step::RunChecks);
         t.review.checks = checks(true, "c1");
         assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Qa("qa-1".into())));
-        t.subtasks[1].status = SubtaskStatus::Done;
-        t.subtasks[1].verdict = verdict(true);
+        answer(&mut t, "qa-1", &[(FindingKind::Note, "naming")], &[]);
         assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Qa("qa-2".into())));
-        t.subtasks[2].status = SubtaskStatus::Done;
-        t.subtasks[2].verdict = verdict(true);
-        assert_eq!(next_step(&t, &s), Step::FinishReview);
+        answer(
+            &mut t,
+            "qa-2",
+            &[(FindingKind::Person, "try on Windows")],
+            &[],
+        );
+        assert_eq!(
+            next_step(&t, &s),
+            Step::FinishReview,
+            "notes and person findings never send work back"
+        );
+        t.validate().unwrap();
     }
 
     #[test]
-    fn failures_rework_until_the_limit() {
+    fn failures_rework_until_the_limit_then_ask() {
         let s = settings();
-        let mut t = with_phase(base(), Phase::AiReview);
-        t.subtasks = vec![
-            done_dev("dev-1", "c1"),
-            sub("qa-1", SubtaskKind::Qa, SubtaskStatus::Pending, None),
-        ];
+        assert_eq!(s.rework_limit(), 5);
+        let mut t = in_review(&["qa-1"]);
         t.review.checks = checks(false, "c1");
         assert_eq!(next_step(&t, &s), Step::Rework(ReworkCause::Checks));
-        t.review.rework_count = 2;
-        assert_eq!(next_step(&t, &s), Step::FinishReview);
+        t.review.rework_count = 5;
+        assert_eq!(next_step(&t, &s), Step::Decide(DecisionReason::Limit));
 
-        // QA: all QA runs first, then one rework for every failed verdict.
         t.review.rework_count = 0;
         t.review.checks = checks(true, "c1");
-        t.subtasks
-            .push(sub("qa-2", SubtaskKind::Qa, SubtaskStatus::Pending, None));
-        t.subtasks[1].status = SubtaskStatus::Done;
-        t.subtasks[1].verdict = verdict(false);
-        assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Qa("qa-2".into())));
-        t.subtasks[2].status = SubtaskStatus::Done;
-        t.subtasks[2].verdict = verdict(true);
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "crash on empty input")],
+            &[],
+        );
         assert_eq!(next_step(&t, &s), Step::Rework(ReworkCause::Qa));
-        t.review.rework_count = 2;
-        assert_eq!(next_step(&t, &s), Step::FinishReview);
+        t.review.rework_count = 5;
+        assert_eq!(next_step(&t, &s), Step::Decide(DecisionReason::Limit));
+        apply_decide(&mut t, DecisionReason::Limit).unwrap();
+        assert_eq!(next_step(&t, &s), Step::Wait(Waiting::Decision));
+        t.validate().unwrap();
     }
 
     #[test]
-    fn a_rework_round_adds_a_labelled_subtask_and_resets_qa() {
+    fn a_rework_round_sends_the_open_fixes_and_resets_qa() {
         let s = settings();
-        let mut t = with_phase(base(), Phase::AiReview);
-        t.subtasks = vec![
-            done_dev("dev-1", "c1"),
-            sub("qa-1", SubtaskKind::Qa, SubtaskStatus::Done, Some(30)),
-            sub(
-                "qa-user-skipped",
-                SubtaskKind::Qa,
-                SubtaskStatus::Skipped,
-                Some(31),
-            ),
-        ];
-        t.subtasks[1].verdict = verdict(false);
-        t.review.checks = checks(true, "c1");
+        let mut t = in_review(&["qa-1", "qa-user-skipped"]);
+        t.subtasks[2].status = SubtaskStatus::Skipped;
+        t.subtasks[2].finished_at = Some(31);
+        answer(
+            &mut t,
+            "qa-1",
+            &[
+                (FindingKind::Fix, "broken thing"),
+                (FindingKind::Note, "style"),
+            ],
+            &[],
+        );
+        assert_eq!(
+            t.subtask("qa-1").unwrap().verdict.as_ref().unwrap().raised,
+            ["F-1", "F-2"]
+        );
 
         let id = apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
         assert_eq!(id, "rework-1");
         assert_eq!(t.phase, Phase::InProgress);
         assert_eq!(t.review.rework_count, 1);
         let rework = t.subtask("rework-1").unwrap();
-        assert_eq!(rework.title, "Reworking (1/2)");
+        assert_eq!(rework.title, "Rework round 1");
         assert_eq!(rework.rework_round, Some(1));
-        assert!(rework.detail.contains("broken thing"));
+        assert_eq!(rework.fixes, ["F-1"], "only findings to fix go back");
+        assert!(rework.detail.contains("F-1: broken thing (src/a.rs:3)"));
+        assert!(rework.detail.contains("broken thing happens"));
+        assert!(!rework.detail.contains("style"));
         assert_eq!(t.subtasks[1].id, "rework-1", "rework goes before QA");
         let qa = t.subtask("qa-1").unwrap();
         assert_eq!(qa.status, SubtaskStatus::Pending);
@@ -516,9 +835,8 @@ mod tests {
             SubtaskStatus::Skipped,
             "a user's skip must survive a rework round"
         );
+        assert_eq!(t.review_round(), 2);
         t.validate().unwrap();
-
-        // Next: the rework subtask runs; after it, checks are stale again.
         assert_eq!(
             next_step(&t, &s),
             Step::Agent(AgentStep::Dev("rework-1".into()))
@@ -526,27 +844,162 @@ mod tests {
     }
 
     #[test]
-    fn finishing_with_failures_skips_unrun_qa_and_keeps_the_findings() {
-        let mut t = with_phase(base(), Phase::AiReview);
-        t.subtasks = vec![
-            done_dev("dev-1", "c1"),
-            sub("qa-1", SubtaskKind::Qa, SubtaskStatus::Pending, None),
-        ];
+    fn one_still_open_ruling_keeps_a_finding_open() {
+        let s = settings();
+        let mut t = in_review(&["qa-1", "qa-review"]);
+        answer(
+            &mut t,
+            "qa-1",
+            &[
+                (FindingKind::Fix, "a"),
+                (FindingKind::Fix, "b"),
+                (FindingKind::Fix, "c"),
+            ],
+            &[],
+        );
+        answer(&mut t, "qa-review", &[(FindingKind::Fix, "b again")], &[]);
+        apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut t, "c2");
+        // Round 2: qa-1 closes a and b; the engine review keeps a open, closes c, and merges
+        // its own "b again" into b.
+        answer(
+            &mut t,
+            "qa-1",
+            &[],
+            &[
+                ("F-1", RulingStatus::Closed, None),
+                ("F-2", RulingStatus::Closed, None),
+            ],
+        );
+        answer(
+            &mut t,
+            "qa-review",
+            &[],
+            &[
+                ("F-1", RulingStatus::Open, None),
+                ("F-3", RulingStatus::DisputeAccepted, None),
+                ("F-4", RulingStatus::Duplicate, Some("F-2")),
+                ("F-9", RulingStatus::Closed, None),
+            ],
+        );
+        let status = |t: &Task, id: &str| t.finding(id).unwrap().status;
+        assert_eq!(status(&t, "F-1"), FindingStatus::Open);
+        assert_eq!(status(&t, "F-2"), FindingStatus::Closed);
+        assert_eq!(status(&t, "F-3"), FindingStatus::Closed);
+        assert_eq!(status(&t, "F-4"), FindingStatus::Duplicate);
+        assert_eq!(
+            t.finding("F-4").unwrap().duplicate_of.as_deref(),
+            Some("F-2")
+        );
+        assert_eq!(
+            next_step(&t, &s),
+            Step::Rework(ReworkCause::Qa),
+            "progress was made"
+        );
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn a_round_that_closes_nothing_stops_early() {
+        let s = settings();
+        let mut t = in_review(&["qa-1"]);
+        answer(&mut t, "qa-1", &[(FindingKind::Fix, "a")], &[]);
+        apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut t, "c2");
+        answer(&mut t, "qa-1", &[], &[("F-1", RulingStatus::Open, None)]);
+        assert_eq!(next_step(&t, &s), Step::Decide(DecisionReason::Stuck));
+    }
+
+    #[test]
+    fn one_more_round_sends_back_only_what_was_not_accepted_then_asks_again() {
+        let s = settings();
+        let mut t = in_review(&["qa-1"]);
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "a"), (FindingKind::Fix, "b")],
+            &[],
+        );
+        t.review.rework_count = 5;
+        apply_decide(&mut t, DecisionReason::Limit).unwrap();
+        assert!(
+            apply_move(&mut t, Phase::HumanReview, Mover::User).is_err(),
+            "a drag cannot skip the decision"
+        );
+
+        let id = apply_decision_round(
+            &mut t,
+            &[("F-2".into(), "fine for now".into())],
+            "keep it small",
+            &s,
+        )
+        .unwrap()
+        .unwrap();
+        let rework = t.subtask(&id).unwrap();
+        assert_eq!(rework.fixes, ["F-1"]);
+        assert!(rework.detail.contains("keep it small"));
+        assert_eq!(t.finding("F-2").unwrap().status, FindingStatus::Accepted);
+        assert!(t.review.granted && t.review.decision.is_none());
+        t.validate().unwrap();
+
+        finish_rework(&mut t, "c2");
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "c")],
+            &[
+                ("F-1", RulingStatus::Closed, None),
+                ("F-2", RulingStatus::Open, None),
+            ],
+        );
+        assert_eq!(
+            t.finding("F-2").unwrap().status,
+            FindingStatus::Accepted,
+            "accepted stays accepted"
+        );
+        assert_eq!(
+            next_step(&t, &s),
+            Step::Decide(DecisionReason::Granted),
+            "one round only"
+        );
+    }
+
+    #[test]
+    fn accepting_everything_goes_to_human_review() {
+        let mut t = in_review(&["qa-1"]);
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "a"), (FindingKind::Person, "look at it")],
+            &[],
+        );
+        assert!(
+            apply_accept_all(&mut t, "known").is_err(),
+            "only at a decision"
+        );
+        apply_decide(&mut t, DecisionReason::Limit).unwrap();
+        apply_accept_all(&mut t, "known").unwrap();
+        assert_eq!(t.phase, Phase::HumanReview);
+        assert_eq!(t.finding("F-1").unwrap().status, FindingStatus::Accepted);
+        assert_eq!(
+            t.finding("F-2").unwrap().status,
+            FindingStatus::Open,
+            "a person finding stays for review"
+        );
+        assert!(t.review.decision.is_none());
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn finishing_with_failing_checks_skips_unrun_qa() {
+        let mut t = in_review(&["qa-1"]);
         t.review.checks = checks(false, "c1");
-        t.review.rework_count = 2;
         apply_finish_review(&mut t).unwrap();
         assert_eq!(t.phase, Phase::HumanReview);
         assert_eq!(t.subtasks[1].status, SubtaskStatus::Skipped);
         assert!(
             t.subtasks[1].skipped_reason.is_some(),
             "engine skips are marked"
-        );
-        assert!(
-            t.review
-                .feedback
-                .as_deref()
-                .unwrap()
-                .contains("Unresolved after 2")
         );
         t.validate().unwrap();
     }
@@ -611,12 +1064,9 @@ mod tests {
     #[test]
     fn a_rework_drag_needs_feedback_and_user_rework_is_not_undone() {
         let s = settings();
-        let mut t = with_phase(base(), Phase::HumanReview);
-        t.subtasks = vec![
-            done_dev("dev-1", "c1"),
-            sub("qa-1", SubtaskKind::Qa, SubtaskStatus::Done, Some(2)),
-        ];
-        t.subtasks[1].verdict = verdict(true);
+        let mut t = in_review(&["qa-1"]);
+        answer(&mut t, "qa-1", &[], &[]);
+        t.phase = Phase::HumanReview;
         t.review.rework_count = 2;
         assert!(apply_move(&mut t, Phase::InProgress, Mover::User).is_err());
 
@@ -626,12 +1076,15 @@ mod tests {
             t.review.rework_count, 1,
             "a user rework starts a fresh budget"
         );
-        assert!(
-            t.subtask(&id)
-                .unwrap()
-                .detail
-                .contains("Rename the endpoint")
+        let f = t.finding("F-1").unwrap();
+        assert_eq!(
+            (f.raised_by.as_str(), f.kind),
+            (USER, FindingKind::Fix),
+            "the request is checked like a finding"
         );
+        let rework = t.subtask(&id).unwrap();
+        assert!(rework.detail.contains("Rename the endpoint"));
+        assert_eq!(rework.fixes, ["F-1"]);
         assert_eq!(next_step(&t, &s), Step::Agent(AgentStep::Dev(id)));
         assert!(
             apply_user_rework(&mut t, "again", &s).is_err(),
@@ -641,29 +1094,24 @@ mod tests {
     }
 
     #[test]
-    fn a_passing_review_clears_old_findings() {
+    fn a_review_that_closes_everything_finishes() {
         let s = settings();
-        let mut t = with_phase(base(), Phase::AiReview);
-        t.subtasks = vec![
-            done_dev("dev-1", "c1"),
-            sub("qa-1", SubtaskKind::Qa, SubtaskStatus::Done, Some(2)),
-        ];
-        t.subtasks[1].verdict = verdict(false);
-        t.review.checks = checks(true, "c1");
+        let mut t = in_review(&["qa-1"]);
+        answer(&mut t, "qa-1", &[(FindingKind::Fix, "a")], &[]);
         apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
-        assert!(t.review.feedback.is_some());
-        // The rework fixed it: everything passes on the next round.
-        t.phase = Phase::AiReview;
-        let rework = t.subtask_mut("rework-1").unwrap();
-        rework.status = SubtaskStatus::Done;
-        rework.finished_at = Some(3);
-        rework.checkpoints.insert(ROOT_REPO.into(), "c2".into());
-        t.review.checks = checks(true, "c2");
-        let qa = t.subtask_mut("qa-1").unwrap();
-        qa.status = SubtaskStatus::Done;
-        qa.finished_at = Some(4);
-        qa.verdict = verdict(true);
-        apply_finish_review(&mut t).unwrap();
-        assert!(t.review.feedback.is_none());
+        finish_rework(&mut t, "c2");
+        answer(&mut t, "qa-1", &[], &[("F-1", RulingStatus::Closed, None)]);
+        assert_eq!(next_step(&t, &s), Step::FinishReview);
+    }
+
+    #[test]
+    fn a_replan_hands_the_findings_to_the_planner() {
+        let mut t = in_review(&["qa-1"]);
+        answer(&mut t, "qa-1", &[(FindingKind::Fix, "a")], &[]);
+        t.planning.plan = Some("# P".into());
+        apply_move(&mut t, Phase::Planning, Mover::User).unwrap();
+        assert!(t.review.findings.is_empty());
+        assert_eq!(t.planning.previous_findings.len(), 1);
+        t.validate().unwrap();
     }
 }

@@ -6,6 +6,7 @@ import type { PullRequest } from "./PullRequest";
 import type { Review } from "./Review";
 import type { Run } from "./Run";
 import type { Subtask } from "./Subtask";
+import type { TaskUsage } from "./TaskUsage";
 
 export type Task = { schema: number, id: string, title: string, description?: string, createdAt: number, updatedAt: number, phase: Phase, agents: PhaseAgents, 
 /**
@@ -16,6 +17,10 @@ requirePlanApproval: boolean, planning: Planning,
  * Dev and QA subtasks, in execution order within each kind.
  */
 subtasks?: Array<Subtask>, review?: Review, 
+/**
+ * What the agents' runs have cost so far, by phase.
+ */
+usage?: TaskUsage, 
 /**
  * The commit each repository's task branch started from, set when the worktrees are created.
  * Its keys are the task's repositories; empty until then. The branch (`code-automata/<id>` in

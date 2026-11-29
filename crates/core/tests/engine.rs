@@ -16,7 +16,7 @@ use std::sync::Arc;
 use ca_core::engine::limits::{RateLimits, WakeTiming};
 use ca_core::engine::settings::{CheckCommand, Settings};
 use ca_core::engine::{Engine, EngineOptions};
-use ca_core::task::{Answer, Task};
+use ca_core::task::{Answer, DecisionReason, FindingStatus, Task};
 use ca_core::util::ROOT_REPO;
 use ca_core::{
     AgentConfig, CoreError, Phase, PlanningStage, ProjectDir, Provider, RunKind, RunState,
@@ -147,6 +147,15 @@ fn dev_answer(id: &str) -> Value {
     structured(json!({ "summary": format!("did {id}"), "handoff": format!("note from {id}") }))
 }
 
+/// A QA answer with nothing new that closes whatever earlier rounds left open (rulings on findings
+/// that do not exist are ignored).
+fn qa_pass() -> Value {
+    let rulings: Vec<Value> = (1..=6)
+        .map(|n| json!({ "id": format!("F-{n}"), "status": "closed", "why": "fixed" }))
+        .collect();
+    json!({ "summary": "works", "findings": [], "rulings": rulings })
+}
+
 fn standard_rules(devs: usize, _once_dir: &Path) -> Vec<Value> {
     let mut subtasks: Vec<Value> = (1..=devs)
         .map(|i| json!({ "id": format!("dev-{i}"), "kind": "dev", "title": format!("Step {i}"), "detail": format!("Do step {i}") }))
@@ -176,9 +185,8 @@ fn standard_rules(devs: usize, _once_dir: &Path) -> Vec<Value> {
             { "write": { "path": "fixed.txt", "content": "fixed" } },
             dev_answer("rework")
         ]}),
-        json!({ "whenPrompt": "(qa-1)", "steps": [
-            structured(json!({ "passed": true, "summary": "works", "findings": [] }))
-        ]}),
+        json!({ "whenPrompt": "(qa-1)", "steps": [structured(qa_pass())] }),
+        json!({ "whenPrompt": "(qa-review)", "steps": [structured(qa_pass())] }),
     ];
     for i in 1..=devs {
         rules.push(json!({ "whenPrompt": format!("(dev-{i})"), "steps": [
@@ -483,9 +491,10 @@ async fn later_subtasks_get_the_plan_and_handoffs_and_checkpoints_squash_into_th
     let t = engine.get_task(&task.id).await.unwrap().unwrap();
     assert_eq!(t.phase, Phase::HumanReview);
     assert!(
-        t.review.feedback.is_none(),
-        "a passing review must clear old findings"
+        t.open_fixes().next().is_none(),
+        "a passing review closes the user's request"
     );
+    assert_eq!(t.finding("F-1").unwrap().raised_by, "you");
     assert!(!current(&t), "not pushed yet: the PR lacks the rework");
     std::fs::remove_file(env.path("gh-args")).unwrap();
     assert_eq!(pr_url(&engine, &task.id).await, url);
@@ -966,7 +975,7 @@ async fn failing_checks_start_a_rework_round_with_the_output() {
     assert_eq!(t.phase, Phase::HumanReview, "{t:?}");
     let rework = t.subtask("rework-1").unwrap();
     assert_eq!(rework.rework_round, Some(1));
-    assert_eq!(rework.title, "Reworking (1/2)");
+    assert_eq!(rework.title, "Rework round 1");
     assert!(
         env.prompts_with("(rework-1)")[0]["prompt"]
             .as_str()
@@ -979,13 +988,14 @@ async fn failing_checks_start_a_rework_round_with_the_output() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn checks_that_never_pass_end_in_human_review_with_the_findings() {
+async fn checks_that_never_pass_wait_for_a_decision_after_the_limit() {
     let env = Env::new().await;
     env.settings(|s| {
         s.checks = Some(vec![CheckCommand {
             name: "always".into(),
             command: "echo broken&& exit 1".into(),
         }]);
+        s.rework_limit = Some(2);
     })
     .await;
     let engine = env.engine().await;
@@ -994,15 +1004,25 @@ async fn checks_that_never_pass_end_in_human_review_with_the_findings() {
         .await
         .unwrap();
     let t = run_to_end(&engine, &task.id).await;
-    assert_eq!(t.phase, Phase::HumanReview);
+    assert_eq!(t.phase, Phase::AiReview, "{t:?}");
     assert_eq!(t.review.rework_count, 2);
-    assert!(
-        t.review
-            .feedback
-            .as_deref()
-            .unwrap()
-            .contains("Unresolved after 2")
+    assert_eq!(
+        t.review.decision.as_ref().map(|d| d.reason),
+        Some(DecisionReason::Limit)
     );
+    assert!(
+        engine
+            .move_task(&task.id, Phase::HumanReview)
+            .await
+            .is_err(),
+        "a drag cannot skip the decision"
+    );
+    engine
+        .accept_findings(&task.id, "known flaky")
+        .await
+        .unwrap();
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.phase, Phase::HumanReview);
     let qa = t.subtask("qa-1").unwrap();
     assert_eq!(qa.status, SubtaskStatus::Skipped);
     assert!(qa.skipped_reason.is_some());
@@ -1018,7 +1038,10 @@ async fn a_failing_qa_verdict_starts_rework_and_qa_changes_are_discarded() {
         vec![json!({ "whenPrompt": "(qa-1)", "onceFile": env.once("qa"), "steps": [
             { "spawnChild": { "command": "echo x > qa-leak.txt&& git add -A&& git -c user.email=q@q -c user.name=q commit -qm qa-commit" } },
             { "sleepMs": 300 },
-            structured(json!({ "passed": false, "summary": "broken", "findings": ["the cursor is ignored"] }))
+            structured(json!({ "summary": "broken", "rulings": [], "findings": [
+                { "kind": "fix", "title": "the cursor is ignored", "file": "src/api.rs", "line": 4,
+                  "scenario": "GET /items?cursor=abc returns the first page" }
+            ] }))
         ]})],
     );
     let engine = env.engine().await;
@@ -1031,7 +1054,13 @@ async fn a_failing_qa_verdict_starts_rework_and_qa_changes_are_discarded() {
             .unwrap()
             .contains("the cursor is ignored")
     );
-    assert!(t.subtask("qa-1").unwrap().verdict.as_ref().unwrap().passed);
+    let f = t.finding("F-1").unwrap();
+    assert_eq!(
+        f.status,
+        FindingStatus::Closed,
+        "the second round closed it"
+    );
+    assert_eq!(t.subtask("rework-1").unwrap().fixes, ["F-1"]);
     let wt = env.worktree(&task.id);
     assert!(!wt.join("qa-leak.txt").exists());
     let log = git(&wt, &["log", "--format=%s"]);
@@ -2130,7 +2159,7 @@ prompt=$(cat)
 echo "$*" >> '{}'
 case "$prompt" in
   *"Break the approved plan"*) out='{{"subtasks":[{{"id":"dev-1","kind":"dev","title":"a","detail":"d"}},{{"id":"qa-1","kind":"qa","title":"q","detail":"d"}}]}}' ;;
-  *"(qa-1)"*) out='{{"passed":true,"summary":"ok","findings":[]}}' ;;
+  *"(qa-1)"*|*"(qa-review)"*) out='{{"summary":"ok","findings":[],"rulings":[]}}' ;;
   *"(dev-1)"*) out='{{"summary":"did it","handoff":""}}' ;;
   *) out='{{"plan":"# Plan\n\n## Steps\n1. do the thing, well enough to act on"}}' ;;
 esac

@@ -214,12 +214,17 @@ async fn read_task(path: &Path, expected_id: &str) -> Result<Option<Task>> {
         Some(Value::Number(n)) if n.as_u64() == Some(u64::from(SCHEMA)) => {}
         // Older formats are converted in memory, oldest first; the file is rewritten in the
         // current format on the task's next update (reads never write). 3.0's (1): one
-        // repository. 3.1's (2): one agent for every phase.
+        // repository. 3.1's (2): one agent for every phase. 3.2's (3): QA findings as text.
         Some(Value::Number(n)) if n.as_u64() == Some(1) => {
             upgrade_v1(&mut value);
             upgrade_v2(&mut value);
+            upgrade_v3(&mut value);
         }
-        Some(Value::Number(n)) if n.as_u64() == Some(2) => upgrade_v2(&mut value),
+        Some(Value::Number(n)) if n.as_u64() == Some(2) => {
+            upgrade_v2(&mut value);
+            upgrade_v3(&mut value);
+        }
+        Some(Value::Number(n)) if n.as_u64() == Some(3) => upgrade_v3(&mut value),
         other => {
             return Err(CoreError::UnsupportedSchema {
                 path: path.to_path_buf(),
@@ -284,12 +289,78 @@ fn upgrade_v2(task: &mut Value) {
     let Some(obj) = task.as_object_mut() else {
         return;
     };
-    obj.insert("schema".into(), Value::from(SCHEMA));
+    obj.insert("schema".into(), Value::from(3));
     if let Some(agent) = obj.remove("agent") {
         let agents = Map::from_iter(
             ["planning", "dev", "qa"].map(|phase| (phase.to_string(), agent.clone())),
         );
         obj.insert("agents".into(), Value::Object(agents));
+    }
+}
+
+/// Turn a schema-3 task (3.2: each QA verdict passed or failed with findings as text) into schema
+/// 4, where findings are a ledger on the review. A failed verdict's findings become findings to
+/// fix, a passed one's notes; the review's free-text feedback (a copy of them) goes.
+fn upgrade_v3(task: &mut Value) {
+    let Some(obj) = task.as_object_mut() else {
+        return;
+    };
+    obj.insert("schema".into(), Value::from(SCHEMA));
+    let round = obj
+        .get("subtasks")
+        .and_then(Value::as_array)
+        .map_or(0, |subs| {
+            subs.iter()
+                .filter(|s| s.get("reworkRound").is_some_and(|r| !r.is_null()))
+                .count()
+        })
+        + 1;
+    let mut ledger = Vec::new();
+    if let Some(Value::Array(subtasks)) = obj.get_mut("subtasks") {
+        for sub in subtasks.iter_mut().filter_map(Value::as_object_mut) {
+            let by = sub.get("id").cloned().unwrap_or(Value::Null);
+            let Some(Value::Object(verdict)) = sub.get_mut("verdict") else {
+                continue;
+            };
+            let passed = verdict.remove("passed").and_then(|p| p.as_bool()) != Some(false);
+            let mut raised = Vec::new();
+            if let Some(Value::Array(findings)) = verdict.remove("findings") {
+                for text in findings.iter().filter_map(Value::as_str) {
+                    let id = format!("F-{}", ledger.len() + 1);
+                    let title: String = text
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(120)
+                        .collect();
+                    ledger.push(serde_json::json!({
+                        "id": id,
+                        "kind": if passed { "note" } else { "fix" },
+                        "title": title,
+                        "scenario": text,
+                        "raisedBy": by,
+                        "round": round,
+                        "status": "open",
+                    }));
+                    raised.push(Value::from(id));
+                }
+            }
+            if !raised.is_empty() {
+                verdict.insert("raised".into(), Value::Array(raised));
+            }
+        }
+    }
+    if let Some(Value::Object(review)) = obj.get_mut("review") {
+        review.remove("feedback");
+    }
+    if !ledger.is_empty() {
+        let review = obj
+            .entry("review")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(review) = review.as_object_mut() {
+            review.insert("findings".into(), Value::Array(ledger));
+        }
     }
 }
 

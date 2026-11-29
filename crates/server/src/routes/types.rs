@@ -99,6 +99,37 @@ pub struct FeedbackRequest {
     pub feedback: String,
 }
 
+/// A finding the user accepts as it is at a review decision.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcceptedFinding {
+    pub id: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// "One more round": the findings accepted as they are; every other open one goes back to dev.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecisionRoundRequest {
+    #[serde(default)]
+    pub accept: Vec<AcceptedFinding>,
+    /// For dev, with the findings sent back.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// "Accept as is": every open finding to fix, with one note.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcceptAllRequest {
+    #[serde(default)]
+    pub note: String,
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
