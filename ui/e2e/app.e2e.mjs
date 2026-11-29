@@ -24,6 +24,7 @@ import {
   once,
   openDetails,
   openProject,
+  removeTempDirs,
   rules,
   screenshot,
   select,
@@ -45,6 +46,7 @@ after(async () => {
   await server?.stop();
   await preview?.stop();
   closeBrowser();
+  removeTempDirs();
 });
 
 afterEach(async (t) => {
@@ -120,6 +122,10 @@ test('2. plan approval: a planning discussion with a reopen, then revise and app
   await untilCard('Planned', 'plan ready', (c) => c.status === 'needs_plan_review');
   cardAction('Planned', 'review_plan');
   await until('the plan', () => exists('plan-content'));
+  // The plan's diagram is drawn (Mermaid loads on first use).
+  await until('the diagram', () =>
+    js(`!!document.querySelector('[data-testid="mermaid-diagram"] svg')`)
+  );
   click('plan-request-changes');
   fill('plan-feedback', 'Add a step');
   click('plan-send-feedback');
@@ -646,5 +652,40 @@ test('16. review that keeps finding the same problem waits for a decision', asyn
   await until('the findings left', () => exists('review-findings-list'));
   const review = js(`document.querySelector('[data-testid="review-findings"]').innerText`);
   assert.ok(review.includes('Accepted') && review.includes('fixture only'), review);
+  closeDialog();
+});
+
+test('17. a plan diagram that does not draw is fixed in place', async () => {
+  const repo = makeRepo();
+  const broken =
+    '# Plan\n\n## Overview\nWrite it.\n\n```mermaid\nflowchart LR\n  A(one (old)) --> B\n```\n\n## Implementation Steps\n1. one.txt';
+  const planned = {
+    whenPrompt: '# Planning: implementation plan',
+    steps: [structured({ plan: broken })],
+  };
+  const fix = {
+    whenPrompt: '# Planning: fix diagrams',
+    steps: [
+      { sleepMs: 800 },
+      structured({ diagrams: [{ index: 0, code: 'flowchart LR\n  A["one (old)"] --> B' }] }),
+    ],
+  };
+  server = await startServer(rules(1, [planned, fix]));
+  await openProject(repo.path);
+  await createTask('Drawn', { approval: true });
+  await untilCard('Drawn', 'its first question', (c) => c.status === 'needs_reply');
+  cardAction('Drawn', 'discuss');
+  await until('the discussion page', () => exists('discussion-skip'));
+  click('discussion-skip');
+  await until('the board', () => exists('kanban-column-planning'));
+  await untilCard('Drawn', 'plan ready', (c) => c.status === 'needs_plan_review');
+  cardAction('Drawn', 'review_plan');
+  await until('the plan', () => exists('plan-content'));
+  // Shown as code while the fix runs, then drawn.
+  await until('the fallback', () => exists('mermaid-fallback'));
+  await until('the fixed diagram', () =>
+    js(`!!document.querySelector('[data-testid="mermaid-diagram"] svg')`)
+  );
+  assert.ok(!js(`document.querySelector('[data-testid="plan-approve"]').disabled`));
   closeDialog();
 });

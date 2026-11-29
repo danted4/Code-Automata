@@ -46,6 +46,8 @@ pub enum Step {
 pub enum AgentStep {
     /// A turn of the planning discussion.
     Turn,
+    /// Fix the plan's Mermaid diagrams the page could not draw.
+    FixDiagrams,
     Plan,
     Subtasks,
     Dev(String),
@@ -96,6 +98,9 @@ pub fn next_step(task: &Task, settings: &Settings) -> Step {
                 PlanningStage::Discussing => Step::Wait(Waiting::Reply),
                 PlanningStage::PlanReady if task.planning.revision.is_some() => {
                     Step::Agent(AgentStep::Plan)
+                }
+                PlanningStage::PlanReady if !task.planning.diagram_fix.is_empty() => {
+                    Step::Agent(AgentStep::FixDiagrams)
                 }
                 PlanningStage::PlanReady if task.require_plan_approval || task.planning.hold => {
                     Step::Wait(Waiting::Approval)
@@ -1693,5 +1698,29 @@ mod tests {
         assert_eq!(t.phase, Phase::AiReview, "no rework round");
         assert_eq!(next_step(&t, &s), Step::RunChecks, "the checks run again");
         t.validate().unwrap();
+    }
+
+    #[test]
+    fn attention_names_what_the_task_waits_for() {
+        use crate::task::Attention;
+        let mut t = base();
+        assert_eq!(t.attention(), None);
+        t.require_plan_approval = true;
+        t.planning.stage = PlanningStage::Discussing;
+        assert_eq!(t.attention(), Some(Attention::Reply));
+        t.planning.discussion.pending = Some("x".into());
+        assert_eq!(t.attention(), None, "a turn is due");
+        t.planning.discussion.pending = None;
+        t.planning.stage = PlanningStage::PlanReady;
+        assert_eq!(t.attention(), Some(Attention::PlanApproval));
+        t.run = Some(Run::new(RunKind::Plan, RunState::Running, None));
+        assert_eq!(t.attention(), None, "an agent works");
+        t.run = None;
+        let mut r = in_review(&["qa-1"]);
+        apply_decide(&mut r, DecisionReason::Limit).unwrap();
+        assert_eq!(r.attention(), Some(Attention::Decision));
+        r.phase = Phase::HumanReview;
+        r.review.decision = None;
+        assert_eq!(r.attention(), Some(Attention::HumanReview));
     }
 }

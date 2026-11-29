@@ -376,7 +376,9 @@ async fn run_agent(
     control: &Control,
 ) -> Result<bool> {
     let (kind, subtask_id, access) = match &step {
-        AgentStep::Turn | AgentStep::Plan => (RunKind::Plan, None, Access::ReadOnly),
+        AgentStep::Turn | AgentStep::Plan | AgentStep::FixDiagrams => {
+            (RunKind::Plan, None, Access::ReadOnly)
+        }
         AgentStep::Subtasks => (RunKind::SubtaskGen, None, Access::ReadOnly),
         AgentStep::Dev(s) => (RunKind::Dev, Some(s.clone()), Access::Full),
         AgentStep::Qa(s) => (RunKind::Qa, Some(s.clone()), Access::Review),
@@ -585,12 +587,50 @@ async fn run_agent(
                 return Ok(false);
             }
             finish(&ctx, |t| {
-                t.planning.plan = Some(p.plan);
+                t.planning.set_plan(p.plan);
                 t.planning.revision = None;
                 t.planning.stage = PlanningStage::PlanReady;
                 // A reply no turn answered went into this plan's prompt.
                 t.planning.discussion.pending = None;
                 t.planning.discussion.pending_from_engine = false;
+                Ok(())
+            })
+            .await
+        }
+        AgentStep::FixDiagrams => {
+            let prompt = prompts::fix_diagrams(&task, layout);
+            let Attempt::Answer(out) =
+                attempt::<super::output::DiagramsOut>(&ctx, &task, prompt, None).await?
+            else {
+                // A fix that failed leaves the diagram as code; the plan stays reviewable.
+                let _ = inner
+                    .update(id, |t| {
+                        if t.run.as_ref().is_some_and(|r| r.state == RunState::Failed) {
+                            t.run = None;
+                            t.planning.diagram_fix.clear();
+                        }
+                        Ok(())
+                    })
+                    .await;
+                return Ok(false);
+            };
+            finish(&ctx, |t| {
+                // Dropped when the user acted meanwhile (approved, asked for changes, edited).
+                if t.planning.diagram_fix.is_empty() || t.planning.stage != PlanningStage::PlanReady
+                {
+                    return Ok(());
+                }
+                let asked: Vec<u32> = t.planning.diagram_fix.iter().map(|d| d.index).collect();
+                let fixes: Vec<(u32, String)> = out
+                    .diagrams
+                    .into_iter()
+                    .filter(|d| asked.contains(&d.index))
+                    .map(|d| (d.index, d.code))
+                    .collect();
+                if let Some(plan) = &t.planning.plan {
+                    t.planning.plan = Some(super::diagrams::splice(plan, &fixes));
+                }
+                t.planning.diagram_fix.clear();
                 Ok(())
             })
             .await

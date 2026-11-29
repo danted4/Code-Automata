@@ -3,13 +3,27 @@
  * the theme's colour variables.
  */
 
+import { useMemo, type ComponentProps } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { cn } from '@/lib/utils';
+import { mermaidBlockLines } from '@/lib/mermaid';
+import { MermaidDiagram } from './mermaid-diagram';
 
 const primary = { color: 'var(--color-text-primary)' };
 const secondary = { color: 'var(--color-text-secondary)' };
 const border = { borderColor: 'var(--color-border)' };
+
+// Code inside a block takes the block's look; the inline style is cleared there.
+function CodeBlock(props: ComponentProps<'pre'>) {
+  return (
+    <pre
+      className="mb-3 overflow-x-auto rounded-md p-3 font-mono text-xs [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-inherit"
+      style={{ background: 'var(--color-background)', color: 'var(--color-text-secondary)' }}
+      {...props}
+    />
+  );
+}
 
 const components: Components = {
   h1: ({ node: _node, ...props }) => (
@@ -58,14 +72,7 @@ const components: Components = {
     />
   ),
   hr: ({ node: _node, ...props }) => <hr className="my-4" style={border} {...props} />,
-  // Code inside a block takes the block's look; the inline style is cleared there.
-  pre: ({ node: _node, ...props }) => (
-    <pre
-      className="mb-3 overflow-x-auto rounded-md p-3 font-mono text-xs [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-inherit"
-      style={{ background: 'var(--color-background)', color: 'var(--color-text-secondary)' }}
-      {...props}
-    />
-  ),
+  pre: ({ node: _node, ...props }) => <CodeBlock {...props} />,
   code: ({ node: _node, className, ...props }) => (
     <code
       className={cn(
@@ -90,10 +97,58 @@ const components: Components = {
   td: ({ node: _node, ...props }) => <td className="border px-2 py-1" style={border} {...props} />,
 };
 
-export function PlanMarkdown({ markdown, className }: { markdown: string; className?: string }) {
+/** The text of a hast node and its children. */
+function textOf(node: unknown): string {
+  const n = node as { type?: string; value?: string; children?: unknown[] };
+  if (n?.type === 'text') return n.value ?? '';
+  return (n?.children ?? []).map(textOf).join('');
+}
+
+/**
+ * Markdown as the plan views show it. Fenced `mermaid` blocks are drawn as diagrams; one that
+ * cannot be drawn shows its code and is reported to `onDiagramError` with its index among the
+ * Mermaid blocks (the engine's numbering), and `fixing` names the ones a fix is under way for.
+ */
+export function PlanMarkdown({
+  markdown,
+  className,
+  onDiagramError,
+  fixing = [],
+}: {
+  markdown: string;
+  className?: string;
+  onDiagramError?: (index: number, error: string) => void;
+  fixing?: number[];
+}) {
+  const lines = useMemo(() => mermaidBlockLines(markdown), [markdown]);
+  const withDiagrams = useMemo<Components>(
+    () => ({
+      ...components,
+      pre: ({ node, ...props }) => {
+        const code = node?.children?.[0] as
+          | { tagName?: string; properties?: { className?: unknown } }
+          | undefined;
+        const classes = code?.properties?.className;
+        const isMermaid =
+          code?.tagName === 'code' &&
+          Array.isArray(classes) &&
+          classes.includes('language-mermaid');
+        if (!isMermaid) return <CodeBlock {...props} />;
+        const index = lines.indexOf(node?.position?.start.line ?? -1);
+        return (
+          <MermaidDiagram
+            code={textOf(code)}
+            fixing={index >= 0 && fixing.includes(index)}
+            onError={index >= 0 && onDiagramError ? (e) => onDiagramError(index, e) : undefined}
+          />
+        );
+      },
+    }),
+    [lines, fixing, onDiagramError]
+  );
   return (
     <div className={cn('text-sm break-words', className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={withDiagrams}>
         {markdown}
       </ReactMarkdown>
     </div>

@@ -415,13 +415,16 @@ mod tests {
 
     #[test]
     fn a_field_that_may_be_null_stays_one_list_of_types() {
-        use crate::engine::output::{AgentOutput, DevOut, PlanOut, QaOut, SubtasksOut, TurnOut};
+        use crate::engine::output::{
+            AgentOutput, DevOut, DiagramsOut, PlanOut, QaOut, SubtasksOut, TurnOut,
+        };
         for schema in [
             TurnOut::schema(),
             QaOut::schema(),
             DevOut::schema(),
             PlanOut::schema(),
             SubtasksOut::schema(),
+            DiagramsOut::schema(),
         ] {
             assert!(types_are_flat(&schema), "{schema}");
             assert!(types_are_flat(&strict_schema(&schema)), "{schema}");

@@ -8,7 +8,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,27 @@ const SERVER_PORT = Number(process.env.E2E_SERVER_PORT ?? 7878);
 const PREVIEW_PORT = Number(process.env.E2E_PREVIEW_PORT ?? 4173);
 const TOKEN = 'e2e-token';
 const SESSION = 'ca-e2e';
+
+/** Every temp folder the harness made, removed by `removeTempDirs` when the suite ends. */
+const tempDirs = [];
+
+/** A new temp folder named `prefix…`, removed when the suite ends. */
+function tempDir(prefix) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/** Remove the harness's temp folders (repositories, scenarios, once-markers). */
+export function removeTempDirs() {
+  for (const dir of tempDirs.splice(0)) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Left for the OS: a process may still hold a file there.
+    }
+  }
+}
 export const BASE = `http://localhost:${PREVIEW_PORT}`;
 
 /** Terminal colour codes: ESC [ ... m. */
@@ -103,7 +124,7 @@ export async function startPreview() {
 
 /** A `ca-server` with the mock agent playing `rules` for every mock task; `extraArgs` go last. */
 export async function startServer(rules, extraArgs = []) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'ca-e2e-scenario-'));
+  const dir = tempDir('ca-e2e-scenario-');
   const scenario = path.join(dir, 'scenario.json');
   writeFileSync(
     scenario,
@@ -137,7 +158,7 @@ export async function startServer(rules, extraArgs = []) {
 
 /** A throwaway repository with one commit, short timeouts and the given settings. */
 export function makeRepo(settings = {}) {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'ca-e2e-repo-')));
+  const dir = realpathSync(tempDir('ca-e2e-repo-'));
   const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
   git('init', '-q', '-b', 'main');
   git('config', 'user.name', 'E2E');
@@ -164,8 +185,8 @@ export function makeRepo(settings = {}) {
  * remote and the "other" host (push only), no checks, and short timeouts.
  */
 export function makeWorkspace(names) {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'ca-e2e-ws-')));
-  const remotes = realpathSync(mkdtempSync(path.join(tmpdir(), 'ca-e2e-remotes-')));
+  const dir = realpathSync(tempDir('ca-e2e-ws-'));
+  const remotes = realpathSync(tempDir('ca-e2e-remotes-'));
   const repos = {};
   for (const name of names) {
     const repo = path.join(dir, name);
@@ -361,7 +382,7 @@ export function closeBrowser() {
 // --- mock scenarios --------------------------------------------------------------------------
 
 export const PLAN =
-  '# Plan\n\n## Overview\nWrite the greeting files.\n\n## Implementation Steps\n1. one.txt\n2. two.txt';
+  '# Plan\n\n## Overview\nWrite the greeting files.\n\n```mermaid\nflowchart LR\n  A[one.txt] --> B[two.txt]\n```\n\n## Implementation Steps\n1. one.txt\n2. two.txt';
 
 export const structured = (value) => ({ result: { text: 'done', structured: value } });
 
@@ -479,6 +500,6 @@ export function qaPass(summary) {
 
 /** A rule that plays `steps` the first time `whenPrompt` matches, then falls through. */
 export function once(whenPrompt, steps) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'ca-e2e-once-'));
+  const dir = tempDir('ca-e2e-once-');
   return { whenPrompt, onceFile: path.join(dir, 'played'), steps };
 }

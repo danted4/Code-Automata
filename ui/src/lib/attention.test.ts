@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import type { Task } from '@/lib/api/types/Task';
+import { attention, attentionToast } from './attention';
+
+function task(over: Partial<Task> = {}): Task {
+  return {
+    schema: 4,
+    id: 'task-1',
+    title: 'Paging',
+    createdAt: 0,
+    updatedAt: 0,
+    phase: 'planning',
+    agents: {
+      planning: { provider: 'claude' },
+      dev: { provider: 'claude' },
+      qa: { provider: 'claude' },
+    },
+    requirePlanApproval: true,
+    planning: { stage: 'discussing', discussion: { turns: 1 } },
+    ...over,
+  };
+}
+
+describe('attention', () => {
+  it('names what the task waits for, as the engine does', () => {
+    expect(attention(task())).toBe('reply');
+    expect(
+      attention(task({ planning: { stage: 'discussing', discussion: { turns: 1, pending: 'x' } } }))
+    ).toBeNull();
+    expect(attention(task({ planning: { stage: 'plan_ready', plan: 'p' } }))).toBe('plan_approval');
+    expect(
+      attention(
+        task({
+          planning: { stage: 'plan_ready', plan: 'p', diagramFix: [{ index: 0, error: 'e' }] },
+        })
+      )
+    ).toBeNull();
+    expect(
+      attention(
+        task({ phase: 'ai_review', review: { reworkCount: 5, decision: { reason: 'limit' } } })
+      )
+    ).toBe('decision');
+    expect(attention(task({ phase: 'human_review' }))).toBe('human_review');
+    expect(attention(task({ phase: 'in_progress' }))).toBeNull();
+  });
+
+  it('toasts only when a task starts waiting for something new', () => {
+    const thinking = task({
+      planning: { stage: 'discussing', discussion: { turns: 1, pending: 'x' } },
+    });
+    expect(attentionToast(thinking, task())).toEqual({
+      title: 'The planner asked a question',
+      description: 'Paging',
+    });
+    expect(attentionToast(task(), task({ updatedAt: 5 }))).toBeNull();
+    expect(attentionToast(undefined, task())).toBeNull();
+  });
+});

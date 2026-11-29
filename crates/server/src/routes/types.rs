@@ -128,6 +128,14 @@ pub struct AcceptAllRequest {
     pub note: String,
 }
 
+/// The plan's Mermaid diagrams the page could not draw.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FixDiagramsRequest {
+    pub blocks: Vec<ca_core::task::DiagramError>,
+}
+
 /// Keep or drop one of a task's learnings, named by its text.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Deserialize)]

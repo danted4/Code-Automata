@@ -1036,6 +1036,53 @@ async fn the_plan_step_sends_missed_decisions_back_once_and_skip_goes_straight_t
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_diagram_the_page_could_not_draw_is_fixed_once_in_place() {
+    let env = Env::new().await;
+    let plan = "# Plan\n\n## Overview\nPage the list.\n\n```mermaid\nflowchart LR\n  A(list (old)) --> B\n```\n\n## Implementation Steps\n1. one\n";
+    let planned = json!({ "whenPrompt": "# Planning: implementation plan", "steps": [
+        structured(json!({ "plan": plan }))
+    ]});
+    let fix = json!({ "whenPrompt": "# Planning: fix diagrams", "steps": [
+        structured(json!({ "diagrams": [{ "index": 0, "code": "flowchart LR\n  A[\"list (old)\"] --> B" }] }))
+    ]});
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Diagram", "", env.agent(1, vec![planned, fix]), true)
+        .await
+        .unwrap();
+    engine.skip_discussion(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let blocks = vec![ca_core::task::DiagramError {
+        index: 0,
+        error: "Parse error on line 2".into(),
+    }];
+    let t = engine.fix_diagrams(&task.id, &blocks).await.unwrap();
+    assert_eq!(t.planning.diagrams_tried, [0]);
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    let plan_now = t.planning.plan.as_deref().unwrap();
+    assert!(plan_now.contains("A[\"list (old)\"] --> B"), "{plan_now}");
+    assert!(
+        plan_now.contains("## Implementation Steps\n1. one"),
+        "the rest is untouched"
+    );
+    assert!(t.planning.diagram_fix.is_empty() && t.run.is_none());
+    let prompt = &env.prompts_with("# Planning: fix diagrams")[0];
+    assert!(
+        prompt["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Parse error on line 2")
+    );
+    // Once per plan: asking again for the same diagram does nothing.
+    engine.fix_diagrams(&task.id, &blocks).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    assert_eq!(env.prompts_with("# Planning: fix diagrams").len(), 1);
+    // The plan is still waiting for approval.
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_drops_a_decision_gets_a_repair_and_a_lost_session_starts_fresh() {
     let env = Env::new().await;
     // Turn 2 first answers without D-1 (refused: repair), then properly.

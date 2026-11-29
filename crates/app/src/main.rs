@@ -17,6 +17,7 @@
 mod app_settings;
 mod editors;
 mod native;
+mod notify;
 mod paths;
 mod server;
 mod smoke;
@@ -66,6 +67,7 @@ fn main() {
         )
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Quit::default())
@@ -98,6 +100,7 @@ fn main() {
                 script.push_str(&smoke::prepare()?);
             }
             app.manage(server);
+            notify::watch(app.handle());
 
             let handle = app.handle().clone();
             let links = app.handle().clone();

@@ -356,6 +356,33 @@ pub struct Planning {
     /// The review findings of the work a replan set aside, for the planner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous_findings: Vec<Finding>,
+    /// Mermaid diagrams of the plan that the page could not draw, waiting for a fix turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagram_fix: Vec<DiagramError>,
+    /// The diagrams (by their place among the plan's Mermaid blocks) a fix was asked for since the
+    /// plan was last written: each is fixed at most once per plan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagrams_tried: Vec<u32>,
+}
+
+/// A Mermaid block of the plan that did not draw, and the parser's error.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiagramError {
+    /// Its place among the plan's Mermaid blocks (0 is the first).
+    pub index: u32,
+    pub error: String,
+}
+
+impl Planning {
+    /// A new plan text: diagrams waiting for a fix, and the record of fixes tried, are about the
+    /// old one.
+    pub fn set_plan(&mut self, plan: String) {
+        self.plan = Some(plan);
+        self.diagram_fix.clear();
+        self.diagrams_tried.clear();
+    }
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -836,6 +863,31 @@ impl Run {
     }
 }
 
+/// What a task waits for the user to do, if anything (what a notification says).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attention {
+    /// The planning discussion asked a question.
+    Reply,
+    /// A plan waits for approval.
+    PlanApproval,
+    /// Review stopped with findings open.
+    Decision,
+    /// The work waits in Human Review.
+    HumanReview,
+}
+
+impl Attention {
+    /// The notification's words.
+    pub fn text(self) -> &'static str {
+        match self {
+            Attention::Reply => "The planner asked a question",
+            Attention::PlanApproval => "The plan is ready for your approval",
+            Attention::Decision => "Review needs your decision",
+            Attention::HumanReview => "Ready for your review",
+        }
+    }
+}
+
 /// A lasting fact an agent learned about the project, held on the task until it is done: the user
 /// keeps or drops each one in Human Review, and the kept ones go into the project memory when the
 /// task moves to Done.
@@ -1091,6 +1143,34 @@ impl Task {
 
     pub fn has_active_run(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.state.is_active())
+    }
+
+    /// What the task waits for the user to do now; `None` while an agent works, a run is halted,
+    /// or nothing is asked.
+    pub fn attention(&self) -> Option<Attention> {
+        if self.run.is_some() {
+            return None;
+        }
+        match self.phase {
+            Phase::Planning => match self.planning.stage {
+                PlanningStage::Discussing
+                    if self.require_plan_approval && self.planning.discussion.pending.is_none() =>
+                {
+                    Some(Attention::Reply)
+                }
+                PlanningStage::PlanReady
+                    if (self.require_plan_approval || self.planning.hold)
+                        && self.planning.revision.is_none()
+                        && self.planning.diagram_fix.is_empty() =>
+                {
+                    Some(Attention::PlanApproval)
+                }
+                _ => None,
+            },
+            Phase::AiReview if self.review.decision.is_some() => Some(Attention::Decision),
+            Phase::HumanReview => Some(Attention::HumanReview),
+            _ => None,
+        }
     }
 
     /// The review round now running or last run: 1, plus one per rework subtask.

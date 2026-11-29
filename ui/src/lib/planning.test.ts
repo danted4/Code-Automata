@@ -40,6 +40,11 @@ describe('planReviewState', () => {
     expect(planReviewState(task({})).kind).toBe('reviewable');
   });
 
+  it('stays reviewable while a diagram is being fixed', () => {
+    const fixing = task({ diagramFix: [{ index: 0, error: 'x' }] }, { run: run() });
+    expect(planReviewState(fixing).kind).toBe('reviewable');
+  });
+
   it('shows a revision from the moment it is asked for until the new plan arrives', () => {
     // No run yet: waiting for Start (the server may have stopped before the run began).
     expect(planReviewState(task({ revision: 'more tests' }))).toEqual({

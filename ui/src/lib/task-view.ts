@@ -67,6 +67,7 @@ function workingLabel(task: Task): string {
   switch (run.kind) {
     case 'plan':
       if (task.planning.revision) return 'Revising the plan';
+      if ((task.planning.diagramFix ?? []).length > 0) return 'Fixing a diagram';
       return task.planning.stage === 'discussing' ||
         (task.planning.stage === 'not_started' && task.requirePlanApproval)
         ? 'Thinking…'

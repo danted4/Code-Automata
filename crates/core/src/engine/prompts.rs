@@ -344,7 +344,12 @@ asking questions, with these sections:
 - `## Files to Modify`: paths, with what changes in each
 - `## Testing Strategy`: how the change will be verified
 - `## Potential Issues`: risks and edge cases
-- `## Success Criteria`: how to tell the task is done";
+- `## Success Criteria`: how to tell the task is done
+
+Where a picture helps, add one or two small Mermaid diagrams in ```mermaid blocks (about 15 nodes \
+at most): a flowchart of the change's path through the code, a sequence diagram of a new \
+interaction, or the parts and files it touches. Put labels with brackets, parentheses or quotes \
+in double quotes. The text must say the same, so the plan reads without the pictures.";
 
 /// The discussion's decisions, for the plan (`{{decisions}}`, also `{{answers}}` in templates from
 /// before 3.3).
@@ -447,6 +452,35 @@ pub fn plan_revision(task: &Task, feedback: &str, ctx: &PromptContext<'_>) -> St
         previous_review_block(task),
         feedback.trim(),
         output_instructions::<PlanOut>()
+    )
+}
+
+/// Fix the plan's Mermaid diagrams that would not draw, and nothing else.
+pub fn fix_diagrams(task: &Task, ctx: &PromptContext<'_>) -> String {
+    let plan = task.planning.plan.as_deref().unwrap_or("");
+    let found = super::diagrams::blocks(plan);
+    let mut broken = String::new();
+    for e in &task.planning.diagram_fix {
+        let Some(b) = usize::try_from(e.index).ok().and_then(|i| found.get(i)) else {
+            continue;
+        };
+        let _ = write!(
+            broken,
+            "\n## Diagram {}\n\n```mermaid\n{}```\n\nThe error: {}\n",
+            e.index,
+            b.code,
+            e.error.trim()
+        );
+    }
+    format!(
+        "You are an AI planning assistant. The plan for the task below has Mermaid diagrams that \
+         do not parse, so the page shows them as code.\n\n{}\n# Planning: fix diagrams\n\n\
+         Fix each diagram below so Mermaid parses it, keeping what it shows. Common causes: labels \
+         with brackets, parentheses or quotes not put in double quotes, a reserved word such as \
+         `end` used as a node id, an arrow or diagram type spelled wrong. Return only the fixed \
+         code of each, by its number; the rest of the plan does not change.\n{broken}\n{READ_ONLY_NOTE}{}",
+        task_header(task, ctx),
+        output_instructions::<super::output::DiagramsOut>()
     )
 }
 

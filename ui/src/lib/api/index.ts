@@ -8,6 +8,7 @@ import type { MemoryView } from './types/MemoryView';
 import type { ModelList } from './types/ModelList';
 import type { PhaseAgents } from './types/PhaseAgents';
 import type { CliPath } from './types/CliPath';
+import type { DiagramError } from './types/DiagramError';
 import type { DiscussionEntry } from './types/DiscussionEntry';
 import type { DeleteReport } from './types/DeleteReport';
 import type { DiskUsage } from './types/DiskUsage';
@@ -83,6 +84,9 @@ export const api = {
     editPlan: (id: string, plan: string) =>
       request<Task>('PUT', task(id, '/plan'), { body: { plan } }),
     approvePlan: (id: string) => request<Task>('POST', task(id, '/plan/approve')),
+    /** Report the plan's diagrams that would not draw, for a fix (each at most once per plan). */
+    fixDiagrams: (id: string, blocks: DiagramError[]) =>
+      request<Task>('POST', task(id, '/plan/fix-diagrams'), { body: { blocks } }),
     rework: (id: string, feedback: string) =>
       request<Task>('POST', task(id, '/rework'), { body: { feedback } }),
     /** At a review decision: accept these findings as they are, send the rest back for a round. */

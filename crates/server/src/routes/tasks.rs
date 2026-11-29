@@ -10,8 +10,8 @@ use ca_core::{Provider, Task, TaskList};
 use serde_json::{Map, Value};
 
 use super::types::{
-    AcceptAllRequest, CreateTaskRequest, DecisionRoundRequest, FeedbackRequest, LearningsRequest,
-    MoveRequest, PlanRequest, ReplyRequest,
+    AcceptAllRequest, CreateTaskRequest, DecisionRoundRequest, FeedbackRequest, FixDiagramsRequest,
+    LearningsRequest, MoveRequest, PlanRequest, ReplyRequest,
 };
 use super::{Body, check_provider};
 use crate::error::ApiError;
@@ -142,6 +142,14 @@ pub async fn pause(Project(engine): Project, Path(id): Path<String>) -> ApiResul
 pub async fn resume(Project(engine): Project, Path(id): Path<String>) -> ApiResult<Task> {
     engine.resume(&id).await?;
     current(&engine, &id).await
+}
+
+pub async fn fix_diagrams(
+    Project(engine): Project,
+    Path(id): Path<String>,
+    Body(req): Body<FixDiagramsRequest>,
+) -> ApiResult<Task> {
+    Ok(Json(engine.fix_diagrams(&id, &req.blocks).await?))
 }
 
 pub async fn reply(

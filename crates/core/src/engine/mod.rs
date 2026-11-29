@@ -12,6 +12,7 @@
 //!   reset time, also after a restart, once its project is open again ([`limits`]).
 
 pub mod checks;
+pub mod diagrams;
 pub mod discussion;
 pub mod driver;
 pub mod extract;
@@ -1086,6 +1087,47 @@ impl Engine {
         discussion::read(&self.inner.store.task_dir(id)?).await
     }
 
+    /// Diagrams of the plan the page could not draw: one narrow planning turn fixes them, each at
+    /// most once per plan text. Already tried ones are left as they are (shown as code).
+    pub async fn fix_diagrams(
+        &self,
+        id: &str,
+        blocks: &[crate::task::DiagramError],
+    ) -> Result<Task> {
+        let task = self
+            .inner
+            .update(id, |t| {
+                if t.phase != Phase::Planning
+                    || t.planning.stage != PlanningStage::PlanReady
+                    || t.planning.revision.is_some()
+                    || t.run.is_some()
+                {
+                    // Nothing to fix now (the plan moved on, or an agent is at it): not an error
+                    // for the page, which only reports what it could not draw.
+                    return Ok(());
+                }
+                let count =
+                    u32::try_from(diagrams::blocks(t.planning.plan.as_deref().unwrap_or("")).len())
+                        .unwrap_or(u32::MAX);
+                for b in blocks {
+                    if b.index < count && !t.planning.diagrams_tried.contains(&b.index) {
+                        t.planning.diagrams_tried.push(b.index);
+                        let error: String = b.error.trim().chars().take(2000).collect();
+                        t.planning.diagram_fix.push(crate::task::DiagramError {
+                            index: b.index,
+                            error,
+                        });
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        if !task.planning.diagram_fix.is_empty() {
+            self.spawn_driver(id);
+        }
+        Ok(task)
+    }
+
     /// Ask for a revised plan from the user's feedback.
     pub async fn revise_plan(&self, id: &str, feedback: &str) -> Result<()> {
         if feedback.trim().is_empty() {
@@ -1108,7 +1150,7 @@ impl Engine {
         self.inner
             .update(id, |t| {
                 require_plan_ready(t)?;
-                t.planning.plan = Some(plan.to_string());
+                t.planning.set_plan(plan.to_string());
                 Ok(())
             })
             .await
@@ -1483,14 +1525,18 @@ pub struct WorktreeEntry {
 /// How long a command waits for a driver that is between steps or on its way out.
 const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn require_plan_ready(t: &Task) -> Result<()> {
+/// The plan waits for the user. A diagram fix running meanwhile does not count as work on the
+/// plan: what the user does now wins, and the fix's result is dropped (`diagram_fix` cleared).
+fn require_plan_ready(t: &mut Task) -> Result<()> {
     if t.phase != Phase::Planning || t.planning.stage != PlanningStage::PlanReady {
         return Err(CoreError::Invalid(
             "there is no plan waiting for review".into(),
         ));
     }
-    if t.has_active_run() {
+    let fixing = !t.planning.diagram_fix.is_empty();
+    if t.has_active_run() && !fixing {
         return Err(CoreError::Invalid("an agent is working on the plan".into()));
     }
+    t.planning.diagram_fix.clear();
     Ok(())
 }

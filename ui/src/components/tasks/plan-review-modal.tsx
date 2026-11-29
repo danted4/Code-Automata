@@ -71,6 +71,12 @@ export function PlanReviewModal({ taskId, open, onOpenChange }: TaskModalProps) 
     if (await run(() => api.tasks.editPlan(task.id, draft), 'Plan saved')) setMode('view');
   };
 
+  // A diagram the page could not draw is sent for a fix (the engine fixes each once per plan).
+  const reportDiagram = (index: number, error: string) => {
+    if (task.planning.diagramsTried?.includes(index)) return;
+    api.tasks.fixDiagrams(task.id, [{ index, error }]).catch(() => undefined);
+  };
+
   const startEdit = () => {
     setDraft(plan);
     setMode('edit');
@@ -138,7 +144,11 @@ export function PlanReviewModal({ taskId, open, onOpenChange }: TaskModalProps) 
               }}
               data-testid="plan-content"
             >
-              <PlanMarkdown markdown={plan} />
+              <PlanMarkdown
+                markdown={plan}
+                onDiagramError={reportDiagram}
+                fixing={(task.planning.diagramFix ?? []).map((d) => d.index)}
+              />
             </div>
           ) : (
             <p

@@ -46,6 +46,10 @@ pub fn api() -> Router<Arc<AppState>> {
         .route("/api/tasks/{id}/plan", axum::routing::put(tasks::edit_plan))
         .route("/api/tasks/{id}/plan/revise", post(tasks::revise_plan))
         .route("/api/tasks/{id}/plan/approve", post(tasks::approve_plan))
+        .route(
+            "/api/tasks/{id}/plan/fix-diagrams",
+            post(tasks::fix_diagrams),
+        )
         .route("/api/tasks/{id}/rework", post(tasks::rework))
         .route("/api/tasks/{id}/decision/round", post(tasks::decide_round))
         .route(

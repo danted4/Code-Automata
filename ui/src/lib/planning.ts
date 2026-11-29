@@ -30,6 +30,10 @@ export function planReviewState(task: Task): PlanReviewState {
     return { kind: 'closed', message: 'There is no plan waiting for review.' };
   }
   const status = taskStatus(task);
+  // A diagram fix running is no work on the plan: it stays reviewable (acting drops the fix).
+  if ((task.planning.diagramFix ?? []).length > 0 && !task.planning.revision) {
+    return { kind: 'reviewable' };
+  }
   if (task.planning.revision) {
     if (status.kind === 'working') return { kind: 'revising' };
     return { kind: 'revision_halted', status };

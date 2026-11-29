@@ -173,6 +173,49 @@ impl AgentOutput for TurnOut {
     }
 }
 
+/// One fixed Mermaid diagram.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DiagramOut {
+    pub index: u32,
+    pub code: String,
+}
+
+/// The fixed diagrams of a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DiagramsOut {
+    pub diagrams: Vec<DiagramOut>,
+}
+
+impl AgentOutput for DiagramsOut {
+    const KEY: &'static str = "diagrams";
+    fn schema() -> Value {
+        json!({
+            "type": "object",
+            "properties": { "diagrams": { "type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "index": { "type": "integer", "description": "The diagram's number, as given" },
+                    "code": { "type": "string", "description": "The fixed Mermaid code, without the ``` fence" }
+                },
+                "required": ["index", "code"]
+            } } },
+            "required": ["diagrams"]
+        })
+    }
+    fn example() -> &'static str {
+        r#"{"diagrams":[{"index":0,"code":"flowchart LR\n  A[Page] --> B[Server]"}]}"#
+    }
+    fn validate(&self) -> Result<(), String> {
+        if self.diagrams.iter().any(|d| d.code.trim().is_empty()) {
+            return Err("a diagram has no code".into());
+        }
+        if self.diagrams.iter().any(|d| d.code.contains("```")) {
+            return Err("give the diagram code without its ``` fence".into());
+        }
+        Ok(())
+    }
+}
+
 /// A branch the discussion never reached, which the plan step sends back once.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MissedOut {
