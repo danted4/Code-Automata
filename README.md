@@ -22,9 +22,9 @@ _"Ever since the first MVP was shipped, Code-Automata™ has started modifying i
 | ![Reviewing the plan](docs/images/screenshots/plan-review.png) | ![The task's subtasks](docs/images/screenshots/task-details.png) |
 | The plan to approve, edit or send back | Eight subtasks, development under way |
 | ![An agent's run, live](docs/images/screenshots/agent-run.png) | ![The board](docs/images/screenshots/board.png) |
-| A development run as it happens: searches, edits, tests | Four tasks across the phases |
+| A development run as it happens: searches, edits, tests | Four tasks: one in discussion, three in development |
 | ![Human review](docs/images/screenshots/human-review.png) | ![MCP servers and project memory](docs/images/screenshots/settings-mcp-memory.png) |
-| Human review: what the agents learned, what was built, checks, QA, pull request | Settings: MCP servers for agents, and what agents learned |
+| Human review: what the agents learned, what was built, checks, QA | Settings: MCP servers for agents, and what agents learned |
 
 ---
 
