@@ -159,13 +159,17 @@ pub struct PlanRequest {
     pub plan: String,
 }
 
-/// The editable part of the two prompts a user can change, as shipped.
+/// The editable part of the four prompts a user can change, as shipped.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptDefaults {
     pub plan: String,
     pub subtasks: String,
+    /// The planning discussion's method (the bundled grill).
+    pub discussion: String,
+    /// The engine review's method.
+    pub review: String,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

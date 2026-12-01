@@ -96,7 +96,26 @@ const PROMPTS = [
     placeholders: ['{{task}}', '{{plan}}'],
     testId: 'settings-prompt-subtasks',
   },
+  {
+    key: 'discussion',
+    title: 'Discussion method (the grill)',
+    placeholders: [],
+    testId: 'settings-prompt-discussion',
+  },
+  {
+    key: 'review',
+    title: 'Review method (engine code review)',
+    placeholders: [],
+    testId: 'settings-prompt-review',
+  },
 ] as const;
+
+const PROMPT_ERRORS = {
+  plan: 'promptPlan',
+  subtasks: 'promptSubtasks',
+  discussion: 'promptDiscussion',
+  review: 'promptReview',
+} as const;
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -563,13 +582,15 @@ export default function SettingsPage() {
 
           <Section title="Prompt templates">
             <p className="text-sm" style={secondary}>
-              These replace the editable part of two prompts. Code-Automata always appends its own
-              output instructions, so a custom template cannot break parsing.
+              These replace the editable part of four prompts: the plan and subtask templates, and
+              the methods the planning discussion and the engine&apos;s code review follow.
+              Code-Automata always adds its own answer rules and output instructions, so a custom
+              text cannot break parsing.
             </p>
             {PROMPTS.map((p) => {
               const value = form.prompts[p.key];
               const isDefault = value === promptDefaults[p.key];
-              const error = p.key === 'plan' ? shown.promptPlan : shown.promptSubtasks;
+              const error = shown[PROMPT_ERRORS[p.key]];
               return (
                 <div key={p.key} className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -580,9 +601,11 @@ export default function SettingsPage() {
                       {isDefault ? 'Default' : 'Custom'}
                     </span>
                   </div>
-                  <p className="text-xs" style={muted}>
-                    Placeholders: {p.placeholders.join(', ')}
-                  </p>
+                  {p.placeholders.length > 0 && (
+                    <p className="text-xs" style={muted}>
+                      Placeholders: {p.placeholders.join(', ')}
+                    </p>
+                  )}
                   <Textarea
                     id={p.testId}
                     value={value}

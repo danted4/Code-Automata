@@ -4,6 +4,30 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.3.3
+
+Planning that really grills you, and checks that stop instead of looping. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Changed
+
+- **The planning discussion follows the real grill.** Every planning agent, whatever its CLI, now gets the full grill method built into the app (adapted from Matt Pocock's MIT-licensed grill-me skill, with the detour checkpoint and the "after the grill" check). It asks relentlessly, challenges assumptions, summarizes which branches are settled, and does not stop while a branch is open. Every turn gets the method, not only the first. Nothing is installed into your own skill folders.
+- **One planner from the first question to the subtasks.** The plan, its revisions and the subtasks now continue the discussion's own session, so the agent that asked the questions writes the plan with everything it found in the code. When that session cannot be continued (another CLI, or it expired), the plan gets the conversation itself. Before writing the plan, the planner explores the code again for branches the discussion never reached.
+- **The engine's code review follows a review method**: it lists candidate problems, then confirms each before raising it.
+- **Both methods can be replaced** in Settings → Prompt templates ("Discussion method" and "Review method"), like the plan and subtask templates.
+- **Checks use the Node version your project asks for.** An `.nvmrc`, `.node-version` or `volta.node` naming an installed nvm or fnm version puts it first on the checks' and the agents' PATH, and each check's output says which Node ran. A version that is not installed is reported, and the checks run anyway.
+- **Yarn 2 and later install with `--immutable`**, not Yarn 1's `--frozen-lockfile`.
+
+### Fixed
+
+- **Checks that cannot pass no longer use up every rework round.** A check that could not run at all (a program or Node version missing) stops for you at once, and "Run the checks again" retries it without a rework. Checks that fail exactly the same way after a round to fix them stop for you too, instead of looping to the limit. A rework for failing checks now tells development how the engine ran them, so a pass on its own machine points to the environment, not the code.
+
+### Upgrading
+
+- Task files gain two decision reasons and three optional fields. A task stopped with one of the new reasons, or holding one of the fields, cannot be read by 3.3.2.
+- A settings file with a custom discussion or review method cannot be read by 3.3.2.
+
+---
+
 ## 3.3.2
 
 Small fixes for finding agent CLIs, and workspace instructions and skills reach every agent. If you have an earlier 3.x installed, it offers this update when it starts.

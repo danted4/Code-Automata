@@ -2,6 +2,8 @@
 import type { Provider } from "./Provider";
 
 /**
- * The planning agent's conversation, resumed turn after turn by the CLI that started it.
+ * The planning agent's session, resumed by the CLI that started it: each discussion turn, then the
+ * plan, its revisions and the subtasks, so the agent that asked the questions writes the plan with
+ * what it found. Cleared by a replan and when a resumed step fails.
  */
 export type DiscussionSession = { id: string, provider: Provider, };

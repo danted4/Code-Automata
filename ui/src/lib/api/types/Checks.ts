@@ -7,7 +7,12 @@ export type Checks = { passed: boolean, summary: string, details?: string | null
 /**
  * A check ran past its time limit: no failure for dev to fix, so the user decides.
  */
-timedOut?: boolean, at: number, 
+timedOut?: boolean, 
+/**
+ * A check could not run at all (a program not found, or one that did not start): no failure
+ * for dev to fix, so the user decides.
+ */
+cannotRun?: boolean, at: number, 
 /**
  * The commit the checks ran against. They are current while it is the last dev checkpoint.
  */

@@ -19,7 +19,12 @@ import {
   withChecksMode,
 } from './settings-form';
 
-const defaults: PromptDefaults = { plan: 'PLAN {{task}}', subtasks: 'SUBTASKS {{plan}}' };
+const defaults: PromptDefaults = {
+  plan: 'PLAN {{task}}',
+  subtasks: 'SUBTASKS {{plan}}',
+  discussion: 'GRILL',
+  review: 'REVIEW',
+};
 
 function settings(over: Partial<Settings> = {}): Settings {
   return {
@@ -120,7 +125,7 @@ describe('prompts', () => {
   it('prefills overrides, or the defaults when unset', () => {
     expect(toForm(settings(), defaults).prompts).toEqual(defaults);
     const form = toForm(settings({ prompts: { plan: 'MINE' } }), defaults);
-    expect(form.prompts).toEqual({ plan: 'MINE', subtasks: defaults.subtasks });
+    expect(form.prompts).toEqual({ ...defaults, plan: 'MINE' });
   });
 
   it('omits a prompt equal to its default', () => {
@@ -149,7 +154,22 @@ describe('prompts', () => {
   it('refuses an empty prompt', () => {
     const form = toForm(settings(), defaults);
     form.prompts.plan = '  ';
-    expect(validateForm(form).promptPlan).toBeDefined();
+    form.prompts.discussion = '';
+    form.prompts.review = ' ';
+    const errors = validateForm(form);
+    expect(errors.promptPlan).toBeDefined();
+    expect(errors.promptDiscussion).toBeDefined();
+    expect(errors.promptReview).toBeDefined();
+  });
+
+  it('saves the discussion and review methods only when changed', () => {
+    const r = save(settings(), (f) => {
+      f.prompts.discussion = 'Ask about money first.';
+      f.prompts.review = defaults.review;
+    });
+    expect(r).toEqual({
+      settings: settings({ prompts: { discussion: 'Ask about money first.' } }),
+    });
   });
 });
 
@@ -171,7 +191,7 @@ describe('schema and dirty state', () => {
 });
 
 describe('workspace repositories', () => {
-  const defaults = { plan: 'P', subtasks: 'S' };
+  const defaults = { plan: 'P', subtasks: 'S', discussion: 'G', review: 'R' };
   const base: Settings = {
     schema: 1,
     maxConcurrentAgents: 12,

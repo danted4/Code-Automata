@@ -20,7 +20,11 @@ pendingFromEngine?: boolean,
 /**
  * The agent's last question, until the user replies.
  */
-question?: TurnQuestion | null, session?: DiscussionSession | null, 
+question?: TurnQuestion | null, 
+/**
+ * The planning session (see [`DiscussionSession`]), also when there was no discussion.
+ */
+session?: DiscussionSession | null, 
 /**
  * Agent turns taken.
  */

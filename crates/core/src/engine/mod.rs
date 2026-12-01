@@ -19,6 +19,7 @@ pub mod extract;
 pub mod limits;
 pub mod lock;
 pub mod memory;
+pub mod node_pin;
 pub mod output;
 pub mod pr;
 pub mod prompts;

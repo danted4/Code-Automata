@@ -975,6 +975,136 @@ async fn planning_with_approval_discusses_waits_revises_and_leaves_no_files() {
     engine.wait_idle(&task.id).await;
     let t = engine.get_task(&task.id).await.unwrap().unwrap();
     assert_eq!(t.phase, Phase::HumanReview);
+
+    // One planning session from the first question to the subtasks: the plan, the revision and the
+    // subtasks resume the session the discussion started, so none of them needs the transcript.
+    let arg = |r: &Value, flag: &str| -> Option<String> {
+        let args: Vec<String> = serde_json::from_value(r["args"].clone()).unwrap();
+        let i = args.iter().position(|a| a == flag)?;
+        args.get(i + 1).cloned()
+    };
+    let first = &env.prompts_with("# Planning: discussion turn 1")[0];
+    let started = arg(first, "--session-id").expect("the first turn starts the session");
+    for needle in [
+        "# Planning: discussion turn 2",
+        "# Planning: implementation plan",
+        "Revise the implementation plan",
+        "Break the approved plan",
+    ] {
+        let r = &env.prompts_with(needle)[0];
+        assert_eq!(
+            arg(r, "--resume").as_deref(),
+            Some(started.as_str()),
+            "{needle} did not resume the planning session"
+        );
+        assert!(
+            !r["prompt"].as_str().unwrap().contains("# The discussion\n"),
+            "{needle}: a resumed step needs no transcript"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_without_the_planning_session_gets_the_conversation_and_a_replan_starts_fresh() {
+    let env = Env::new().await;
+    let agent = env.agent(
+        1,
+        vec![
+            json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+                structured(turn_question("D-1", "Cursor or offset?"))
+            ]}),
+        ],
+    );
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Plan me", "", agent, true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    // The session is lost (another CLI's, or expired and forgotten).
+    TaskStore::new(&env.project)
+        .update(&task.id, |t| {
+            t.planning.discussion.session = None;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    engine.reply(&task.id, "cursor, please").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    // Turn 2 ran fresh with the transcript and started a new session, which the plan resumes.
+    let turn2 = &env.prompts_with("# Planning: discussion turn 2")[0];
+    assert_eq!(turn2["resume"], false);
+    assert_eq!(
+        env.prompts_with("# Planning: implementation plan")[0]["resume"],
+        true
+    );
+    // Without a session at all, the plan step gets the conversation.
+    TaskStore::new(&env.project)
+        .update(&task.id, |t| {
+            t.planning.discussion.session = None;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    engine.revise_plan(&task.id, "more detail").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let revision = &env.prompts_with("Revise the implementation plan")[0];
+    assert_eq!(revision["resume"], false);
+    let text = revision["prompt"].as_str().unwrap();
+    assert!(text.contains("# The discussion\n"), "{text}");
+    assert!(text.contains("**The user:** cursor, please"), "{text}");
+
+    engine.approve_plan(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.phase, Phase::HumanReview);
+    assert!(t.planning.discussion.session.is_some());
+    // A replan forgets the session: development changed the code the planner remembers.
+    engine.move_task(&task.id, Phase::Planning).await.unwrap();
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert!(t.planning.discussion.session.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planning_session_the_cli_lost_is_replaced_within_the_same_step() {
+    let env = Env::new().await;
+    // Resumed, the plan fails as a CLI does for a session it no longer has; fresh, it works.
+    let lost = json!({ "whenPrompt": "# Planning: implementation plan",
+        "resumeSteps": [{ "result": { "isError": true, "text": "No conversation found with session ID" } }],
+        "steps": [structured(json!({ "plan": PLAN }))] });
+    let agent = env.agent(
+        1,
+        vec![
+            lost,
+            json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+                structured(turn_question("D-1", "Cursor or offset?"))
+            ]}),
+        ],
+    );
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Plan me", "", agent, true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    engine.reply(&task.id, "cursor, please").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady, "{:?}", t.run);
+    assert!(t.run.is_none(), "no failed run waits for the user");
+    let plans = env.prompts_with("# Planning: implementation plan");
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0]["resume"], true);
+    assert_eq!(plans[1]["resume"], false);
+    assert!(
+        plans[1]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("**The user:** cursor, please"),
+        "the fresh session gets the conversation"
+    );
+    // The new session is the planning session from now on.
+    assert!(t.planning.discussion.session.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1310,17 +1440,34 @@ async fn failing_checks_start_a_rework_round_with_the_output() {
 #[tokio::test(flavor = "multi_thread")]
 async fn checks_that_never_pass_wait_for_a_decision_after_the_limit() {
     let env = Env::new().await;
+    // Each rework changes something and the check prints the new HEAD: a different failure each
+    // round, so only the limit stops it.
     env.settings(|s| {
         s.checks = Some(vec![CheckCommand {
             name: "always".into(),
-            command: "echo broken&& exit 1".into(),
+            command: "git rev-parse HEAD&& exit 1".into(),
         }]);
         s.rework_limit = Some(2);
     })
     .await;
     let engine = env.engine().await;
     let task = engine
-        .create_task("Never", "", env.agent(1, vec![]), false)
+        .create_task(
+            "Never",
+            "",
+            env.agent(
+                1,
+                vec![
+                    json!({ "whenPrompt": "(rework-1)", "steps": [
+                        { "write": { "path": "fixed.txt", "content": "one" } }, dev_answer("one")
+                    ]}),
+                    json!({ "whenPrompt": "(rework-2)", "steps": [
+                        { "write": { "path": "fixed.txt", "content": "two" } }, dev_answer("two")
+                    ]}),
+                ],
+            ),
+            false,
+        )
         .await
         .unwrap();
     let t = run_to_end(&engine, &task.id).await;
@@ -1346,6 +1493,106 @@ async fn checks_that_never_pass_wait_for_a_decision_after_the_limit() {
     let qa = t.subtask("qa-1").unwrap();
     assert_eq!(qa.status, SubtaskStatus::Skipped);
     assert!(qa.skipped_reason.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_cannot_run_waits_for_the_user_without_a_rework() {
+    let env = Env::new().await;
+    env.settings(|s| {
+        s.checks = Some(vec![CheckCommand {
+            name: "missing".into(),
+            command: "no-such-tool-for-code-automata --version".into(),
+        }]);
+    })
+    .await;
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Missing tool", "", env.agent(1, vec![]), false)
+        .await
+        .unwrap();
+    let t = run_to_end(&engine, &task.id).await;
+    assert_eq!(t.phase, Phase::AiReview, "{t:?}");
+    assert_eq!(t.review.rework_count, 0, "no round spent on it");
+    assert_eq!(
+        t.review.decision.as_ref().map(|d| d.reason),
+        Some(DecisionReason::ChecksCannotRun)
+    );
+    assert!(t.review.checks["."].cannot_run);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checks_failing_the_same_way_twice_stop_after_one_rework() {
+    let env = Env::new().await;
+    env.settings(|s| {
+        s.checks = Some(vec![CheckCommand {
+            name: "same".into(),
+            command: "echo broken&& exit 1".into(),
+        }]);
+    })
+    .await;
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Same failure", "", env.agent(1, vec![]), false)
+        .await
+        .unwrap();
+    let t = run_to_end(&engine, &task.id).await;
+    assert_eq!(t.phase, Phase::AiReview, "{t:?}");
+    assert_eq!(t.review.rework_count, 1, "one round, then the user");
+    assert_eq!(
+        t.review.decision.as_ref().map(|d| d.reason),
+        Some(DecisionReason::ChecksStuck)
+    );
+    let rework = t.subtask("rework-1").unwrap();
+    assert!(
+        rework
+            .detail
+            .contains("If it passes for you, the difference is the environment"),
+        "{}",
+        rework.detail
+    );
+}
+
+/// The project's `.nvmrc` names an installed node (a fake nvm folder): the checks and the agents
+/// both get it first on their PATH, and the check's output says so.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_node_version_a_project_pins_runs_its_checks_and_agents() {
+    let env = Env::new().await;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".nvm/versions/node/v20.11.1/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    common::write_script(&bin.join("node"), "#!/bin/sh\necho pinned-node\n");
+    std::fs::write(env.repo.path.join(".nvmrc"), "20\n").unwrap();
+    git(&env.repo.path, &["add", ".nvmrc"]);
+    git(&env.repo.path, &["commit", "-q", "-m", "pin node"]);
+    env.settings(|s| {
+        s.checks = Some(vec![CheckCommand {
+            name: "which node".into(),
+            command: "node; exit 1".into(),
+        }]);
+    })
+    .await;
+    let bins = env.bins().with_home(home.path());
+    let engine = Engine::open(env.project.clone(), bins).await.unwrap();
+    let task = engine
+        .create_task("Pinned", "", env.agent(1, vec![]), false)
+        .await
+        .unwrap();
+    let t = run_to_end(&engine, &task.id).await;
+    let details = t.review.checks["."].details.clone().unwrap_or_default();
+    assert!(
+        details.contains("[Node v20.11.1, from .nvmrc]"),
+        "{details}"
+    );
+    assert!(details.contains("pinned-node"), "{details}");
+    let dev = &env.prompts_with("(dev-1)")[0];
+    assert!(
+        dev["path"]
+            .as_str()
+            .unwrap()
+            .starts_with(bin.to_str().unwrap()),
+        "{dev}"
+    );
 }
 
 // 9 ------------------------------------------------------------------------------------------

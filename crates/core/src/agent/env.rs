@@ -479,6 +479,29 @@ impl Binaries {
         (node, args)
     }
 
+    /// [`Binaries::launch`] for a run whose `PATH` puts `pinned` (the Node version the project asks
+    /// for) first. A node-script CLI found elsewhere would then start on the pinned node through
+    /// its `#!/usr/bin/env node`, which may be too old for it: it starts on the node the
+    /// unprefixed `PATH` gives instead, while the tools the agent runs get the pinned one. Not on
+    /// Windows, where npm installs `.cmd` shims.
+    pub fn launch_for(&self, binary: &Path, pinned: Option<&Path>) -> (PathBuf, Vec<String>) {
+        let launched = self.launch(binary);
+        let Some(pinned) = pinned else {
+            return launched;
+        };
+        if cfg!(windows) || !launched.1.is_empty() || binary.parent() == Some(pinned) {
+            return launched;
+        }
+        let (Some(mut args), Some(node)) = (node_script_flags(binary), self.search("node")) else {
+            return launched;
+        };
+        if node.parent() == Some(pinned) {
+            return launched;
+        }
+        args.push(binary.to_string_lossy().into_owned());
+        (node, args)
+    }
+
     pub fn locate(&self, provider: Provider) -> Result<PathBuf> {
         self.find(provider).map(|(path, _)| path)
     }
@@ -579,14 +602,33 @@ impl Binaries {
             .iter()
             .flat_map(|dir| names.iter().map(|n| dir.join(n)).collect::<Vec<_>>())
             .find(|candidate| is_executable(candidate))?;
-        let version = path
-            .ancestors()
-            .skip(1)
-            .filter_map(|dir| dir.file_name()?.to_str())
-            .find(|name| parse_version(name).is_some())
-            .map(|name| format!("v{}", name.strip_prefix('v').unwrap_or(name)))
-            .unwrap_or_else(|| "another version".into());
+        let version = version_folder(&path).unwrap_or_else(|| "another version".into());
         Some(OtherNode { path, version })
+    }
+
+    /// The `bin` folder of the installed node version (nvm, fnm) a project's pin names, with that
+    /// version ("v22.19.0"); `None` when none installed matches or without a home folder. A pin
+    /// is a version (`v22.19.0`, `22.19.0`), a prefix taking the newest installed match (`22`,
+    /// `22.19`), `node`/`stable`/`latest`/`current` (the newest), or an nvm alias (`lts/*`,
+    /// `lts/iron`, `default`), followed through nvm's `alias` folder.
+    pub fn node_bin(&self, spec: &str) -> Option<(String, PathBuf)> {
+        let home = self.home.as_deref()?;
+        let mut nvm_dirs = vec![home.join(".nvm")];
+        nvm_dirs.extend(self.node_roots.iter().cloned());
+        let spec = resolve_nvm_alias(spec.trim(), &nvm_dirs)?;
+        let dirs = node_version_dirs(home, &self.node_roots);
+        let wanted: Option<Vec<u64>> = match spec.as_str() {
+            "node" | "stable" | "latest" | "current" => None,
+            other => Some(parse_version(other)?),
+        };
+        dirs.into_iter().find_map(|bin| {
+            let version = version_folder(&bin.join("node"))?;
+            let have = parse_version(&version)?;
+            let matches = wanted
+                .as_ref()
+                .is_none_or(|w| have.len() >= w.len() && have[..w.len()] == w[..]);
+            matches.then_some((version, bin))
+        })
     }
 
     /// The first executable called `name` on the search path.
@@ -669,6 +711,39 @@ pub fn node_version_dirs(home: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = found.into_iter().map(|(_, dir)| dir).collect();
     dirs.dedup();
     dirs
+}
+
+/// The node version whose folder holds `path` ("v22.19.0"), from the nearest ancestor named like a
+/// version.
+fn version_folder(path: &Path) -> Option<String> {
+    path.ancestors()
+        .skip(1)
+        .filter_map(|dir| dir.file_name()?.to_str())
+        .find(|name| parse_version(name).is_some())
+        .map(|name| format!("v{}", name.strip_prefix('v').unwrap_or(name)))
+}
+
+/// An nvm alias (`lts/*`, `lts/iron`, `default`) as the version or prefix it names, following
+/// aliases of aliases a few times; anything else as it is. `None` for an alias that names nothing.
+fn resolve_nvm_alias(spec: &str, nvm_dirs: &[PathBuf]) -> Option<String> {
+    let mut spec = spec.to_string();
+    for _ in 0..4 {
+        let plain = spec.strip_prefix('v').unwrap_or(&spec);
+        if parse_version(plain).is_some()
+            || matches!(spec.as_str(), "node" | "stable" | "latest" | "current")
+        {
+            return Some(spec);
+        }
+        let alias = nvm_dirs
+            .iter()
+            .map(|d| {
+                spec.split('/')
+                    .fold(d.join("alias"), |p, part| p.join(part))
+            })
+            .find_map(|f| std::fs::read_to_string(f).ok())?;
+        spec = alias.trim().to_string();
+    }
+    None
 }
 
 /// "v22.11.0" or "22.11.0" as numbers, for ordering versions (v9 before v22).

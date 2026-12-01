@@ -3,7 +3,9 @@ use ca_core::CoreError;
 use ca_core::agent::mcp::{McpCandidate, import_candidates};
 use ca_core::engine::Engine;
 use ca_core::engine::MemoryView;
-use ca_core::engine::prompts::{DEFAULT_PLAN_TEMPLATE, DEFAULT_SUBTASKS_TEMPLATE};
+use ca_core::engine::prompts::{
+    DEFAULT_PLAN_TEMPLATE, DEFAULT_SUBTASKS_TEMPLATE, GRILL_METHOD, REVIEW_METHOD,
+};
 use ca_core::engine::settings::Settings;
 
 use super::Body;
@@ -17,6 +19,8 @@ async fn response(engine: &Engine) -> Json<SettingsResponse> {
         prompt_defaults: PromptDefaults {
             plan: DEFAULT_PLAN_TEMPLATE.to_string(),
             subtasks: DEFAULT_SUBTASKS_TEMPLATE.to_string(),
+            discussion: GRILL_METHOD.to_string(),
+            review: REVIEW_METHOD.to_string(),
         },
         repo_checks: engine.repo_checks().await,
         mcp_dropped: engine.mcp_dropped(),

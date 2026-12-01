@@ -129,7 +129,18 @@ pub fn next_step(task: &Task, settings: &Settings) -> Step {
             if task.checks_timed_out() {
                 return Step::Decide(DecisionReason::ChecksTimedOut);
             }
+            // Nor is a check that could not run (its program not found or not started), nor one
+            // failing exactly as it did before the last rework for it: the environment, most
+            // likely, which another round cannot change.
+            if task.checks_cannot_run() && !task.review.checks_rerun {
+                return Step::Decide(DecisionReason::ChecksCannotRun);
+            }
             if task.checks_failed() {
+                if task.review.checks_failure.is_some()
+                    && task.review.checks_failure == task.checks_fingerprint()
+                {
+                    return Step::Decide(DecisionReason::ChecksStuck);
+                }
                 return match stop {
                     None => Step::Rework(ReworkCause::Checks),
                     Some(reason) => Step::Decide(reason),
@@ -267,6 +278,13 @@ pub fn finding_text(f: &Finding) -> String {
     )
 }
 
+/// How the engine runs the checks, so development reproduces them the same way.
+const CHECKS_ENVIRONMENT: &str = "The system ran each command above with `sh -c` (`cmd /C` on \
+Windows) in the repository's worktree, with `CI=1` and the PATH of the user's login shell; the \
+first line of the output says which Node ran when the project pins one. Run the failing command \
+the same way. If it passes for you, the difference is the environment, not the code: say so in \
+`unverified` instead of changing code that is not at fault.";
+
 /// What a rework round has to fix: the failing checks, or the open findings to fix.
 pub fn rework_feedback(task: &Task, cause: ReworkCause) -> String {
     match cause {
@@ -279,7 +297,8 @@ pub fn rework_feedback(task: &Task, cause: ReworkCause) -> String {
                 .collect();
             match failed.as_slice() {
                 [(crate::util::ROOT_REPO, c)] => format!(
-                    "The automated checks failed ({}). Fix the cause of each failure:\n\n{}",
+                    "The automated checks failed ({}). Fix the cause of each failure:\n\n{}\n\n\
+                     {CHECKS_ENVIRONMENT}",
                     c.summary,
                     c.details.as_deref().unwrap_or("")
                 ),
@@ -294,6 +313,8 @@ pub fn rework_feedback(task: &Task, cause: ReworkCause) -> String {
                             c.details.as_deref().unwrap_or("")
                         ));
                     }
+                    s.push('\n');
+                    s.push_str(CHECKS_ENVIRONMENT);
                     s
                 }
             }
@@ -322,6 +343,11 @@ pub fn apply_rework(task: &mut Task, cause: ReworkCause, settings: &Settings) ->
     let fixes = match cause {
         ReworkCause::Checks => Vec::new(),
         ReworkCause::Qa => task.open_fixes().map(|f| f.id.clone()).collect(),
+    };
+    // Remembered, so the same failure after this round stops for the user.
+    task.review.checks_failure = match cause {
+        ReworkCause::Checks => task.checks_fingerprint(),
+        ReworkCause::Qa => None,
     };
     add_rework(task, feedback, fixes, settings)
 }
@@ -368,6 +394,8 @@ pub fn apply_user_rework(task: &mut Task, feedback: &str, settings: &Settings) -
     });
     task.review.rework_count = 0;
     task.review.granted = false;
+    task.review.checks_failure = None;
+    task.review.checks_rerun = false;
     task.review.decision = None;
     add_rework(
         task,
@@ -427,6 +455,8 @@ fn add_rework(
         qa.skipped_reason = None;
     }
     task.review.rework_count = round;
+    // A round for development ends the one rerun of checks that could not run.
+    task.review.checks_rerun = false;
     task.review.decision = None;
     task.run = None;
     apply_move(task, Phase::InProgress, Mover::Engine)?;
@@ -666,12 +696,24 @@ pub fn apply_decision_round(
     for (id, why) in accept {
         accept_finding(task, id, why)?;
     }
-    // Checks that ran out of time run again (with the time limit as it is now), with no rework.
-    if task.checks_timed_out() {
+    // The round the user grants is not stopped by an earlier failure's fingerprint.
+    task.review.checks_failure = None;
+    // Checks that ran out of time run again (with the time limit as it is now), and so do checks
+    // that could not run (the user fixed the computer), with no rework.
+    // Checks that could not run are run again once; still not running after that, the round goes
+    // to development like any failure (whatever stopped the rounds: the limit, a granted round).
+    let rerun_cannot_run = task.checks_cannot_run() && !task.review.checks_rerun;
+    if task.checks_timed_out() || rerun_cannot_run {
+        task.review.checks_rerun = rerun_cannot_run;
         let timed_out: Vec<String> = task
             .repos_to_check()
             .into_iter()
-            .filter(|r| task.review.checks.get(*r).is_some_and(|c| c.timed_out))
+            .filter(|r| {
+                task.review
+                    .checks
+                    .get(*r)
+                    .is_some_and(|c| c.timed_out || (rerun_cannot_run && c.cannot_run))
+            })
             .map(String::from)
             .collect();
         for r in timed_out {
@@ -877,6 +919,7 @@ mod tests {
             },
             details: (!passed).then(|| "error at x".into()),
             timed_out: false,
+            cannot_run: false,
             at: 0,
             commit: commit.into(),
         };
@@ -1698,6 +1741,122 @@ mod tests {
         assert_eq!(t.phase, Phase::AiReview, "no rework round");
         assert_eq!(next_step(&t, &s), Step::RunChecks, "the checks run again");
         t.validate().unwrap();
+    }
+
+    #[test]
+    fn a_check_that_cannot_run_goes_to_the_user_and_runs_again_without_rework() {
+        let s = settings();
+        let mut t = in_review(&["qa-1"]);
+        let mut missing = checks(false, "c1");
+        missing.get_mut(ROOT_REPO).unwrap().cannot_run = true;
+        t.review.checks = missing;
+        assert_eq!(
+            next_step(&t, &s),
+            Step::Decide(DecisionReason::ChecksCannotRun),
+            "no rework round for a missing program"
+        );
+        apply_decide(&mut t, DecisionReason::ChecksCannotRun).unwrap();
+        assert_eq!(apply_decision_round(&mut t, &[], "", &s).unwrap(), None);
+        assert_eq!(t.phase, Phase::AiReview, "no rework round");
+        assert_eq!(next_step(&t, &s), Step::RunChecks, "the checks run again");
+        t.validate().unwrap();
+        // They still cannot run: the program may be one the change should add, so development
+        // gets the round instead of the same question again.
+        let mut again = checks(false, "c1");
+        again.get_mut(ROOT_REPO).unwrap().cannot_run = true;
+        t.review.checks = again;
+        assert_eq!(next_step(&t, &s), Step::Rework(ReworkCause::Checks));
+        apply_rework(&mut t, ReworkCause::Checks, &s).unwrap();
+        assert!(!t.review.checks_rerun, "a round ends the one rerun");
+    }
+
+    #[test]
+    fn checks_that_still_cannot_run_reach_development_even_when_the_rounds_are_used_up() {
+        let s = settings();
+        for (granted, used) in [(true, 0), (false, 5)] {
+            let mut t = in_review(&["qa-1"]);
+            t.review.granted = granted;
+            t.review.rework_count = used;
+            let missing = || {
+                let mut c = checks(false, "c1");
+                c.get_mut(ROOT_REPO).unwrap().cannot_run = true;
+                c
+            };
+            t.review.checks = missing();
+            assert_eq!(
+                next_step(&t, &s),
+                Step::Decide(DecisionReason::ChecksCannotRun)
+            );
+            apply_decide(&mut t, DecisionReason::ChecksCannotRun).unwrap();
+            // The first click runs the checks again, with no rework.
+            assert_eq!(apply_decision_round(&mut t, &[], "", &s).unwrap(), None);
+            assert!(t.review.checks_rerun);
+            // Still cannot run: development gets the next round, straight away while rounds
+            // are left (deciding used up the grant), or at the user's next "one more round" once
+            // the limit is reached; never "run the checks again" a second time.
+            t.review.checks = missing();
+            let rework = match next_step(&t, &s) {
+                Step::Rework(ReworkCause::Checks) => {
+                    Some(apply_rework(&mut t, ReworkCause::Checks, &s).unwrap())
+                }
+                Step::Decide(reason) => {
+                    assert_eq!(reason, DecisionReason::Limit, "granted {granted}");
+                    apply_decide(&mut t, reason).unwrap();
+                    apply_decision_round(&mut t, &[], "", &s).unwrap()
+                }
+                other => panic!("{other:?}"),
+            };
+            assert!(rework.is_some(), "granted {granted}, used {used}");
+            assert_eq!(t.phase, Phase::InProgress);
+            assert!(!t.review.checks_rerun);
+            t.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn checks_failing_the_same_way_after_their_rework_stop_for_the_user() {
+        let s = settings();
+        let mut t = in_review(&["qa-1"]);
+        t.review.checks = checks(false, "c1");
+        assert_eq!(next_step(&t, &s), Step::Rework(ReworkCause::Checks));
+        apply_rework(&mut t, ReworkCause::Checks, &s).unwrap();
+        let remembered = t.review.checks_failure.clone();
+        assert!(remembered.is_some());
+        // The rework ran; the checks fail again, word for word but for a timing.
+        let mut t2 = in_review(&["qa-1"]);
+        t2.review.checks = checks(false, "c1");
+        t2.review.checks.get_mut(ROOT_REPO).unwrap().details = Some("error at x".into());
+        t2.review.checks_failure = remembered.clone();
+        t2.review.rework_count = 1;
+        assert_eq!(
+            next_step(&t2, &s),
+            Step::Decide(DecisionReason::ChecksStuck)
+        );
+        // Timings do not make it a different failure.
+        let mut c = t2.clone();
+        c.review.checks.get_mut(ROOT_REPO).unwrap().details = Some("error at x".into());
+        c.review.checks.get_mut(ROOT_REPO).unwrap().summary = "✗ build".into();
+        assert_eq!(c.checks_fingerprint(), remembered);
+        let mut timed = c.clone();
+        timed.review.checks.get_mut(ROOT_REPO).unwrap().details =
+            Some("error at x (took 12.5 s)".into());
+        let mut base_timed = c.clone();
+        base_timed.review.checks.get_mut(ROOT_REPO).unwrap().details =
+            Some("error at x (took 3.1 s)".into());
+        assert_eq!(timed.checks_fingerprint(), base_timed.checks_fingerprint());
+        // A different failure is progress: another round.
+        t2.review.checks.get_mut(ROOT_REPO).unwrap().details = Some("error at y".into());
+        assert_eq!(next_step(&t2, &s), Step::Rework(ReworkCause::Checks));
+        // The user's one more round is not stopped by the old fingerprint.
+        t2.review.checks.get_mut(ROOT_REPO).unwrap().details = Some("error at x".into());
+        apply_decide(&mut t2, DecisionReason::ChecksStuck).unwrap();
+        assert!(
+            apply_decision_round(&mut t2, &[], "", &s)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(t2.review.checks_failure, None);
+        t2.validate().unwrap();
     }
 
     #[test]

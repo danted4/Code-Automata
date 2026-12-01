@@ -77,7 +77,7 @@ export function ReviewDecisionModal({ taskId, open, onOpenChange }: TaskModalPro
     setBusy('round');
     const done = await act(
       () => api.tasks.decideRound(task.id, accept, note.trim()),
-      view.timedOut
+      view.rerunChecks
         ? 'Running the checks again'
         : sendsBack
           ? 'One more round started'
@@ -265,7 +265,7 @@ export function ReviewDecisionModal({ taskId, open, onOpenChange }: TaskModalPro
             >
               {busy === 'round' ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
-              ) : view.timedOut ? (
+              ) : view.rerunChecks ? (
                 'Run the checks again'
               ) : sendsBack ? (
                 `One more round (${sendsBack} back to dev)`

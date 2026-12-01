@@ -160,6 +160,18 @@ async fn live_claude_discusses_the_plan_then_builds_and_reviews_it() {
         "at least a question and its end"
     );
     println!("sessions by turn: {sessions:?}");
+    // One planning session: the plan step continued the discussion's (Claude keeps the id on
+    // `--resume`), and its answer came back with the plan's own schema.
+    let discussed = sessions.iter().flatten().next().cloned();
+    assert!(discussed.is_some(), "the discussion recorded no session");
+    let planning =
+        |t: &ca_core::task::Task| t.planning.discussion.session.as_ref().map(|s| s.id.clone());
+    assert_eq!(
+        planning(&t),
+        discussed,
+        "the plan did not continue the discussion's session"
+    );
+    assert!(t.planning.plan.as_deref().is_some_and(|p| p.contains('#')));
     for e in engine.discussion(&task.id).await.unwrap() {
         println!(
             "  {:?} {:?}: {}",
@@ -174,6 +186,11 @@ async fn live_claude_discusses_the_plan_then_builds_and_reviews_it() {
         .await
         .expect("the task did not finish in 20 minutes");
     let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(
+        planning(&t),
+        discussed,
+        "the subtasks did not continue the planning session"
+    );
     for s in &t.subtasks {
         println!(
             "{} {:?} {:?} unverified {:?} verdict {:?}",

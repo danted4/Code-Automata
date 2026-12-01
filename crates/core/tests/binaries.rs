@@ -387,3 +387,42 @@ async fn a_missing_cli_is_reported_in_plain_words() {
     );
     assert_eq!(report.other_node, None);
 }
+
+#[test]
+fn a_node_cli_keeps_its_own_node_when_the_project_pins_another() {
+    // The project pins Node 16 (installed), the CLI is an npm install in the active v22.
+    let home = tempfile::tempdir().unwrap();
+    let versions = home.path().join(".nvm/versions/node");
+    let active = versions.join("v22.22.1/bin");
+    let pinned = versions.join("v16.20.2/bin");
+    script(&active.join("node"), "echo v22");
+    script(&pinned.join("node"), "echo v16");
+    let cli = active.join("gemini");
+    common::write_script(&cli, "#!/usr/bin/env node\nconsole.log(1)\n");
+    let native = script(&active.join("claude"), "echo native");
+    let bins = Binaries::from_search_path(active.clone().into()).with_home(home.path());
+    // The pinned node would come first on the run's PATH: the script starts on the active one.
+    assert_eq!(
+        bins.launch_for(&cli, Some(&pinned)),
+        (
+            active.join("node"),
+            vec![cli.to_string_lossy().into_owned()]
+        )
+    );
+    // No pin, or a native CLI: as before.
+    assert_eq!(bins.launch_for(&cli, None), (cli.clone(), vec![]));
+    assert_eq!(
+        bins.launch_for(&native, Some(&pinned)),
+        (native.clone(), vec![])
+    );
+    // A CLI installed in the pinned version itself runs on it.
+    let own = pinned.join("amp");
+    common::write_script(&own, "#!/usr/bin/env node\n");
+    assert_eq!(
+        bins.launch_for(&own, Some(&pinned)),
+        (
+            pinned.join("node"),
+            vec![own.to_string_lossy().into_owned()]
+        )
+    );
+}

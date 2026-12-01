@@ -68,7 +68,7 @@ export type SettingsForm = {
   timeouts: Record<TimeoutKey, string>;
   reworkLimit: string;
   triageOnResume: boolean;
-  prompts: { plan: string; subtasks: string };
+  prompts: { plan: string; subtasks: string; discussion: string; review: string };
   pullRequestHost: PrHostMode;
   /** A workspace's repositories, by name in name order; empty for a one-repository project. */
   repos: Record<string, RepoForm>;
@@ -83,6 +83,8 @@ export type FormErrors = Partial<{
   reworkLimit: string;
   promptPlan: string;
   promptSubtasks: string;
+  promptDiscussion: string;
+  promptReview: string;
 }> & {
   timeouts?: Partial<Record<TimeoutKey, string>>;
   /** Per workspace repository, the checks error. */
@@ -146,6 +148,8 @@ export function toForm(
     prompts: {
       plan: settings.prompts?.plan ?? defaults.plan,
       subtasks: settings.prompts?.subtasks ?? defaults.subtasks,
+      discussion: settings.prompts?.discussion ?? defaults.discussion,
+      review: settings.prompts?.review ?? defaults.review,
     },
     pullRequestHost: settings.pullRequestHost ?? 'detect',
     repos,
@@ -308,6 +312,10 @@ export function validateForm(form: SettingsForm): FormErrors {
     if (message) errors.mcp = { ...errors.mcp, [i]: message };
   });
   if (!form.prompts.plan.trim()) errors.promptPlan = 'Empty. Use "Reset to default" instead.';
+  if (!form.prompts.discussion.trim()) {
+    errors.promptDiscussion = 'Empty. Use "Reset to default" instead.';
+  }
+  if (!form.prompts.review.trim()) errors.promptReview = 'Empty. Use "Reset to default" instead.';
   if (!form.prompts.subtasks.trim()) {
     errors.promptSubtasks = 'Empty. Use "Reset to default" instead.';
   }
@@ -342,6 +350,10 @@ export function fromForm(
   const prompts: PromptOverrides = {};
   if (form.prompts.plan !== defaults.plan) prompts.plan = form.prompts.plan;
   if (form.prompts.subtasks !== defaults.subtasks) prompts.subtasks = form.prompts.subtasks;
+  if (form.prompts.discussion !== defaults.discussion) {
+    prompts.discussion = form.prompts.discussion;
+  }
+  if (form.prompts.review !== defaults.review) prompts.review = form.prompts.review;
 
   const settings: Settings = {
     schema: base.schema,
