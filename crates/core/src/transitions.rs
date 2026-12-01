@@ -120,6 +120,9 @@ fn replan(task: &mut Task) {
     // empty.
     task.planning.previous_findings = std::mem::take(&mut task.review).findings;
     task.run = None;
+    // Development changed the code since the planner read it: the revision starts a fresh session
+    // (with the decisions, the conversation and these findings), not one that remembers old code.
+    task.planning.discussion.session = None;
     task.planning.stage = crate::task::PlanningStage::PlanReady;
     task.planning.hold = true;
 }

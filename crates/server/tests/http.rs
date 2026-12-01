@@ -1134,6 +1134,19 @@ async fn settings_round_trip_with_the_default_prompts() {
             .unwrap()
             .is_empty()
     );
+    // The bundled methods, for Settings' templates.
+    assert!(
+        got["promptDefaults"]["discussion"]
+            .as_str()
+            .unwrap()
+            .contains("Interview the user relentlessly")
+    );
+    assert!(
+        got["promptDefaults"]["review"]
+            .as_str()
+            .unwrap()
+            .contains("Verify every candidate")
+    );
     assert_eq!(got["settings"]["schema"], 2);
 
     let mut settings = got["settings"].clone();

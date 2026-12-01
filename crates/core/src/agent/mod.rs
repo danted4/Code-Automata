@@ -55,6 +55,8 @@ pub struct RunRequest {
     pub max_turns: Option<u32>,
     /// Raw stdout lines, stderr and the outcome are appended here as NDJSON.
     pub log_path: PathBuf,
+    /// A folder put first on the agent's `PATH`: the Node version the project asks for.
+    pub path_prefix: Option<PathBuf>,
     /// Stop the run if it produces no output for this long. Replaced by `tool_timeout` while a
     /// tool call is open, since CLIs print nothing while a command runs.
     pub idle_timeout: Option<Duration>,
@@ -86,6 +88,7 @@ impl RunRequest {
             mcp_servers: mcp::McpServers::new(),
             max_turns: None,
             log_path: log_path.into(),
+            path_prefix: None,
             idle_timeout: None,
             total_timeout: None,
             tool_timeout: Some(Duration::from_secs(30 * 60)),

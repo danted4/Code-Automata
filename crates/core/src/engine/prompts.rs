@@ -124,6 +124,8 @@ fn dev_rules(ctx: &PromptContext<'_>) -> String {
          failure path.\n\
          - When the subtask fixes a bug, prove its test fails on the old code (put the old code \
          back, run the test, restore it) and say so in the summary.\n\
+         - If you add or change dependencies, update the lockfile with the project's own package \
+         manager in the same subtask: the system's checks install with the lockfile as it is.\n\
          - In `unverified`, list what you could not try yourself (a UI behaviour in a real page, \
          a platform you are not on), one item each; QA tries these first. Trying the change in \
          a browser is QA's job, so do not start the app just for that.\n",
@@ -248,27 +250,36 @@ fn task_header(task: &Task, ctx: &PromptContext<'_>) -> String {
 const READ_ONLY_NOTE: &str = "This is a planning step: read the code, but do not create, edit or \
 delete any file and do not run commands that change anything. Anything you change is discarded.";
 
-/// How the planner runs the discussion: the grill rules.
-const DISCUSSION_RULES: &str = "Settle the decisions this task needs with the user before a \
-plan is written, the way a senior engineer grills a design:\n\n\
-1. One question per turn. Never ask two things at once.\n\
-2. Give your recommended answer with each question, and why, so the user can accept, reject or \
-refine it.\n\
-3. Read the code first. Ask only what the code cannot tell you, and cite `file:line` when the \
-code shapes the question.\n\
-4. Settle a decision before the ones that depend on it.\n\
-5. Be adversarial: edge cases, failure modes, what happens when something fails.\n\
-6. Keep the decision tree in `nodes`, whole, every turn: ids stay stable (`D-1`, `D-2`, …), a \
-settled decision is `resolved` with its `decision`, one that no longer matters is `pruned` with \
-`prunedWhy`, never removed.\n\
-7. When the user's reply is a discussion, a side question or new information rather than an \
-answer, engage with it fully, then answer with kind `checkpoint`: say whether it changed the \
-approach (then rebuild the tree smaller, the settled decisions kept) or left it intact (then \
-resume where you were), and ask whether they are done with it.\n\
-8. When an answer conflicts with an earlier decision, answer with kind `reopen`: mark that \
-decision `reopened`, mark what depends on it `open` again, and ask it again.\n\
-9. Scale the discussion to the task: a small task may need one question or none. When every \
-decision is settled, answer with kind `done` and, in `message`, the decisions as a numbered list. \
+/// How the planning discussion questions the user, as shipped: an adaptation of the grill-me skill
+/// (`methods/grill-LICENSE.md`). Settings can replace it (`prompts.discussion`).
+pub const GRILL_METHOD: &str = include_str!("methods/grill.md");
+
+/// How the engine's own code review works, as shipped. Settings can replace it
+/// (`prompts.review`).
+pub const REVIEW_METHOD: &str = include_str!("methods/review.md");
+
+/// `custom` unless it is blank, else `default`.
+fn chosen<'a>(custom: Option<&'a str>, default: &'a str) -> &'a str {
+    custom.filter(|t| !t.trim().is_empty()).unwrap_or(default)
+}
+
+/// How a discussion turn is answered, whatever the method says: the parts the engine reads.
+const ANSWER_RULES: &str = "# How to answer here
+
+Each turn is one answer in the format below.
+
+- `message`: what you say to the user this turn, in markdown: what you found in the code, where \
+the branches stand, and the question in its context.
+- `question`: the one question of this turn: its `text`, `options` when there are clear choices, \
+your `recommendation` and `why`, and `node`, the decision it settles.
+- `nodes`: the whole decision tree, every turn. Ids stay stable (`D-1`, `D-2`, …); a settled \
+decision is `resolved` with its `decision`; one that no longer matters is `pruned` with \
+`prunedWhy`, never removed; one an answer conflicts with is `reopened`.
+- `kind`: `question` for a normal turn; `checkpoint` after a detour (when the context shifted, \
+rebuild the tree smaller and keep the settled decisions); `reopen` when an answer conflicts with \
+an earlier decision (mark it `reopened`, mark what depends on it `open` again, and ask it again); \
+`done` when every branch is resolved, with the decisions as a numbered list in `message`.
+
 Do not write the plan: that is the next step.";
 
 /// The marker a discussion turn's prompt carries (for the mock agent and the run log).
@@ -309,11 +320,19 @@ fn tree_block(task: &Task) -> String {
 }
 
 /// A discussion turn. `resumed`: the CLI resumes the session that holds the conversation, so the
-/// prompt only adds what is new; otherwise (the first turn, or the session is lost) it carries
-/// the task, the rules, the tree and the last turns of the transcript.
-pub fn turn(task: &Task, resumed: bool, recent: &str, ctx: &PromptContext<'_>) -> String {
+/// prompt adds what is new; otherwise (the first turn, or the session is lost) it carries the task,
+/// the tree and the last turns of the transcript. Both get the method (the bundled grill, or the
+/// settings' own) and the answer rules, so a long discussion does not drift from them.
+pub fn turn(
+    task: &Task,
+    settings: &Settings,
+    resumed: bool,
+    recent: &str,
+    ctx: &PromptContext<'_>,
+) -> String {
     let d = &task.planning.discussion;
     let marker = turn_marker(d.turns + 1);
+    let method = chosen(settings.prompts.discussion.as_deref(), GRILL_METHOD).trim();
     let heading = if d.pending_from_engine {
         "# The plan step found"
     } else {
@@ -330,9 +349,8 @@ pub fn turn(task: &Task, resumed: bool, recent: &str, ctx: &PromptContext<'_>) -
         return format!(
             "{marker}\n\n# The task as it stands now\n\n{}\n{pending}\n\
              # The decision tree as it stands\n\n{}\n\
-             Answer as before: one question per turn with your recommendation, the whole tree in \
-             `nodes`, `checkpoint` after a detour, `reopen` on a conflict, `done` when every \
-             decision is settled.\n\n{READ_ONLY_NOTE}{}",
+             # How you run this discussion (unchanged)\n\n{method}\n\n{ANSWER_RULES}\n\n\
+             {READ_ONLY_NOTE}{}",
             task_header(task, ctx),
             tree_block(task),
             output_instructions::<TurnOut>()
@@ -345,7 +363,7 @@ pub fn turn(task: &Task, resumed: bool, recent: &str, ctx: &PromptContext<'_>) -
     };
     format!(
         "You are an AI planning assistant, planning the task below with the user through a \
-         discussion.\n\n{}\n{marker}\n\n{DISCUSSION_RULES}\n\n\
+         discussion.\n\n{}\n{marker}\n\n{method}\n\n{ANSWER_RULES}\n\n\
          # The decision tree as it stands\n\n{}{history}{pending}\n{READ_ONLY_NOTE}{}",
         task_header(task, ctx),
         tree_block(task),
@@ -438,7 +456,18 @@ pub fn may_send_back(task: &Task) -> bool {
     task.require_plan_approval && !d.missed_used && !d.skipped && d.turns > 0
 }
 
-pub fn plan(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String {
+/// The conversation, for a plan step that does not resume the planning session.
+fn discussion_block(discussion: &str) -> String {
+    if discussion.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n# The discussion\n\nYour conversation with the user, for the reasons behind the decisions.\n\n{discussion}"
+        )
+    }
+}
+
+pub fn plan(task: &Task, settings: &Settings, discussion: &str, ctx: &PromptContext<'_>) -> String {
     let template = settings
         .prompts
         .plan
@@ -447,17 +476,19 @@ pub fn plan(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String
         .unwrap_or(DEFAULT_PLAN_TEMPLATE);
     let header = task_header(task, ctx);
     let decisions = decisions_block(task);
+    // The grill's completeness check: the decisions are the record, not the whole story.
     let missed = if may_send_back(task) {
-        "\n\nBefore you write it, check the code again for decisions the discussion never \
-         reached. If the plan cannot be written well without some of them, leave `plan` empty and \
-         list them in `missed` (each with your recommendation): they go back to the discussion, \
-         once. Otherwise write the plan and list lesser open points under `## Open questions`."
+        "\n\nBefore you write it, explore the code again, fresh, for branches the discussion \
+         never reached: wiring details, edge cases, files it did not touch. If the plan cannot \
+         be written well without deciding some of them with the user, leave `plan` empty and list \
+         them in `missed` (each with your recommendation): they go back to the discussion, once. \
+         Otherwise write the plan and list lesser open points under `## Open questions`."
     } else {
         "\n\nList anything you could not decide under `## Open questions` in the plan; `missed` \
          stays empty."
     };
     format!(
-        "{}{missed}\n\n{READ_ONLY_NOTE}{}",
+        "{}{}{missed}\n\n{READ_ONLY_NOTE}{}",
         render(
             template,
             &[
@@ -466,16 +497,25 @@ pub fn plan(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> String
                 ("answers", &decisions)
             ]
         ),
+        discussion_block(discussion),
         output_instructions::<PlanOut>()
     )
 }
 
-pub fn plan_revision(task: &Task, feedback: &str, ctx: &PromptContext<'_>) -> String {
+/// A plan revision. `discussion`: the conversation, when the planning session is not resumed.
+pub fn plan_revision(
+    task: &Task,
+    feedback: &str,
+    discussion: &str,
+    ctx: &PromptContext<'_>,
+) -> String {
     format!(
         "You are an AI planning assistant. Revise the implementation plan below according to the \
-         user's feedback. Keep what the feedback does not touch.\n\n{}\n\
+         user's feedback. Keep what the feedback does not touch.\n\n{}\n{}{}\n\
          # Current plan\n\n{}\n{}\n# The user's feedback\n\n{}\n\n{READ_ONLY_NOTE}{}",
         task_header(task, ctx),
+        decisions_block(task),
+        discussion_block(discussion),
         task.planning.plan.as_deref().unwrap_or("(no plan yet)"),
         previous_review_block(task),
         feedback.trim(),
@@ -972,15 +1012,11 @@ pub fn qa_review(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> S
             n => format!("{n} automatic rework rounds are left before the user decides."),
         }
     };
+    let method = chosen(settings.prompts.review.as_deref(), REVIEW_METHOD).trim();
     format!(
-        "You are a code reviewer. Review the task's whole change, cold: you get the task, not \
-         the plan, so read the change as someone who has to live with it.\n\n{}\n{}{}{}\n\
+        "You are a code reviewer. You get the task, not the plan.\n\n{}\n{}{}{}\n\
          # Your check: Engine code review ({ENGINE_REVIEW_ID})\n\n\
-         {}\n\n\
-         Read the whole diff and the code around it. Look for what the task asks for and does \
-         not do, bugs and failure paths (what the user sees when each call fails), \
-         regressions in code the change touched, and the same mistake repeated elsewhere. \
-         Read each changed function whole, not only the changed lines.\n\n{QA_RULES}\n\n\
+         {}\n\n{method}\n\n{QA_RULES}\n\n\
          If findings to fix remain open after your review, also give a `recommendation`: \
          another round (few left, and rounds are closing them) or a replan (many left, or the \
          same ones keep coming back), and why.{}{}",
@@ -1107,12 +1143,79 @@ mod tests {
     fn custom_templates_replace_only_the_editable_part() {
         let mut settings = Settings::default();
         settings.prompts.plan = Some("CUSTOM for {{task}}".into());
-        let p = plan(&task(), &settings, &PromptContext::default());
+        let p = plan(&task(), &settings, "", &PromptContext::default());
         assert!(p.starts_with("CUSTOM for **Task:** Add pagination"));
         assert!(
             p.contains("# Answer format"),
             "the engine's instructions must still follow"
         );
+    }
+
+    #[test]
+    fn discussion_turns_carry_the_grill_and_the_answer_rules_fresh_or_resumed() {
+        let t = task();
+        let settings = Settings::default();
+        let ctx = PromptContext::default();
+        let fresh = turn(&t, &settings, false, "**The user:** offset\n", &ctx);
+        let resumed = turn(&t, &settings, true, "", &ctx);
+        for p in [&fresh, &resumed] {
+            assert!(p.contains("Interview the user relentlessly"), "{p}");
+            assert!(p.contains("Handle detours with a checkpoint"));
+            assert!(p.contains("# How to answer here"));
+            assert!(p.contains("`done` when every branch is resolved"));
+            assert!(
+                !p.contains("plan mode"),
+                "nothing from the skill's own flow"
+            );
+        }
+        assert!(fresh.contains("# The discussion so far\n\n**The user:** offset"));
+        assert!(resumed.contains("# How you run this discussion (unchanged)"));
+        // A team's own method replaces the grill; the answer rules stay.
+        let mut custom = Settings::default();
+        custom.prompts.discussion = Some("Ask about money first.".into());
+        let p = turn(&t, &custom, false, "", &ctx);
+        assert!(p.contains("Ask about money first."));
+        assert!(!p.contains("relentlessly"));
+        assert!(p.contains("# How to answer here"));
+        // A blank one is the default.
+        custom.prompts.discussion = Some("  ".into());
+        assert!(turn(&t, &custom, true, "", &ctx).contains("relentlessly"));
+    }
+
+    #[test]
+    fn a_fresh_plan_gets_the_conversation_and_re_explores_for_missed_branches() {
+        let mut t = task();
+        t.require_plan_approval = true;
+        t.planning.discussion.turns = 2;
+        let settings = Settings::default();
+        let ctx = PromptContext::default();
+        let p = plan(&t, &settings, "**The user:** cursor, please\n", &ctx);
+        assert!(p.contains("# The discussion\n\nYour conversation with the user"));
+        assert!(p.contains("**The user:** cursor, please"));
+        assert!(p.contains("explore the code again, fresh"));
+        // Resumed, the session holds it already.
+        assert!(!plan(&t, &settings, "", &ctx).contains("# The discussion"));
+        let r = plan_revision(&t, "shorter", "**The user:** cursor, please\n", &ctx);
+        assert!(r.contains("**The user:** cursor, please"));
+        assert!(r.contains("# The user's feedback\n\nshorter"));
+    }
+
+    #[test]
+    fn the_engine_review_follows_the_review_method_or_the_settings_own() {
+        let t = task();
+        let ctx = PromptContext::default();
+        let p = qa_review(&t, &Settings::default(), &ctx);
+        assert!(
+            p.contains("Verify every candidate before you raise it"),
+            "{p}"
+        );
+        assert!(p.contains("# Your check: Engine code review (qa-review)"));
+        let mut custom = Settings::default();
+        custom.prompts.review = Some("Look only at security.".into());
+        let p = qa_review(&t, &custom, &ctx);
+        assert!(p.contains("Look only at security."));
+        assert!(!p.contains("Verify every candidate"));
+        assert!(p.contains("Report each new problem once"), "the rules stay");
     }
 
     #[test]

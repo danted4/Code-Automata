@@ -37,7 +37,7 @@
 //! | `{"hang": true}` | never finish |
 //!
 //! Each invocation is appended to the `--record` file as one JSON line: the arguments, the prompt,
-//! the cwd and whether it was a resume.
+//! the cwd, whether it was a resume, and its `PATH`.
 
 use std::io::{Read, Write};
 use std::time::Duration;
@@ -112,8 +112,8 @@ fn run() -> i32 {
         let cwd = std::env::current_dir()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        let line =
-            json!({ "args": args, "prompt": prompt, "cwd": cwd, "resume": resume.is_some() });
+        let line = json!({ "args": args, "prompt": prompt, "cwd": cwd, "resume": resume.is_some(),
+                "path": std::env::var("PATH").unwrap_or_default() });
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

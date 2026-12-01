@@ -310,7 +310,7 @@ test('7. worktrees: orphans deleted, a task worktree only once the task is done'
   await untilCard('Has a worktree', 'still done', (c) => c.phase === 'done');
 });
 
-test('8. settings: custom checks and a prompt template are saved', async () => {
+test('8. settings: custom checks, a prompt template and the discussion method are saved', async () => {
   const repo = makeRepo();
   server = await startServer(rules(1));
   await openProject(repo.path);
@@ -321,6 +321,12 @@ test('8. settings: custom checks and a prompt template are saved', async () => {
   fill('settings-check-name-0', 'lint');
   fill('settings-check-command-0', 'echo ok');
   fill('settings-prompt-plan', 'Write a short plan for {{title}}.');
+  // The discussion's method is bundled (the grill) and can be replaced like a template.
+  assert.match(
+    js(`document.querySelector('[data-testid="settings-prompt-discussion"]').value`),
+    /Interview the user relentlessly/
+  );
+  fill('settings-prompt-discussion', 'Ask about the budget first.');
   click('settings-save');
   const file = path.join(repo.path, '.code-automata', 'settings.json');
   const saved = await until(
@@ -330,6 +336,8 @@ test('8. settings: custom checks and a prompt template are saved', async () => {
   );
   assert.equal(saved.checks[0].command, 'echo ok');
   assert.equal(saved.prompts?.plan, 'Write a short plan for {{title}}.');
+  assert.equal(saved.prompts?.discussion, 'Ask about the budget first.');
+  assert.equal(saved.prompts?.review, undefined, 'an unchanged method is not saved');
   ab('reload');
   await until(
     'the saved values',

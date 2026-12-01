@@ -23,4 +23,9 @@ decision?: Decision | null,
 /**
  * The round now running was granted by the user at a decision: ask again after it.
  */
-granted?: boolean, };
+granted?: boolean, 
+/**
+ * How the checks failed when the last automatic rework for them started
+ * (`Task::checks_fingerprint`): failing the same way again stops for the user.
+ */
+checksFailure?: string | null, };

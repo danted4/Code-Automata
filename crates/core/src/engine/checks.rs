@@ -161,12 +161,18 @@ impl JsRoot {
     }
 }
 
-/// The package manager a lockfile in `dir` names, with its install command.
+/// The package manager a lockfile in `dir` names, with its install command. Yarn 2 and later
+/// (a `.yarnrc.yml`, or `packageManager: "yarn@2…"` and up) take `--immutable`; Yarn 1's
+/// `--frozen-lockfile` is not theirs.
 fn lockfile_manager(dir: &Path) -> Option<(&'static str, &'static str)> {
     if dir.join("pnpm-lock.yaml").exists() {
         Some(("pnpm", "pnpm install --frozen-lockfile"))
     } else if dir.join("yarn.lock").exists() {
-        Some(("yarn", "yarn install --frozen-lockfile"))
+        if modern_yarn(dir) {
+            Some(("yarn", "yarn install --immutable"))
+        } else {
+            Some(("yarn", "yarn install --frozen-lockfile"))
+        }
     } else if dir.join("bun.lockb").exists() || dir.join("bun.lock").exists() {
         Some(("bun", "bun install --frozen-lockfile"))
     } else if dir.join("package-lock.json").exists() {
@@ -174,6 +180,28 @@ fn lockfile_manager(dir: &Path) -> Option<(&'static str, &'static str)> {
     } else {
         None
     }
+}
+
+/// Whether `dir` uses Yarn 2 or later: a `.yarnrc.yml` (Yarn 1 reads `.yarnrc`), or a
+/// `packageManager` naming yarn 2 or later.
+fn modern_yarn(dir: &Path) -> bool {
+    if dir.join(".yarnrc.yml").exists() {
+        return true;
+    }
+    std::fs::read_to_string(dir.join("package.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("packageManager")?.as_str().map(String::from))
+        .and_then(|pm| {
+            let major = pm
+                .strip_prefix("yarn@")?
+                .split('.')
+                .next()?
+                .parse::<u32>()
+                .ok()?;
+            Some(major >= 2)
+        })
+        .unwrap_or(false)
 }
 
 /// A folder name that is safe to `cd` into in `sh` and `cmd` alike, and not hidden.
@@ -373,6 +401,7 @@ pub fn summarize(runs: &[CheckRun], commit: &str) -> Checks {
             summary: "no checks configured".into(),
             details: None,
             timed_out: false,
+            cannot_run: false,
             at: now_ms(),
             commit: commit.to_string(),
         };
@@ -398,9 +427,22 @@ pub fn summarize(runs: &[CheckRun], commit: &str) -> Checks {
         summary,
         details: (!details.is_empty()).then_some(details),
         timed_out: runs.iter().any(|r| r.timed_out),
+        cannot_run: runs.iter().any(|r| !r.passed && could_not_run(r)),
         at: now_ms(),
         commit: commit.to_string(),
     }
+}
+
+/// A failed check that never really ran: its program was not found (exit 127 from `sh`, 9009
+/// from `cmd`, or the shells' own words) or it could not be started.
+fn could_not_run(r: &CheckRun) -> bool {
+    if matches!(r.exit_code, Some(127 | 9009)) {
+        return true;
+    }
+    let out = r.output.to_lowercase();
+    out.lines().any(|l| l.starts_with("could not start"))
+        || out.contains("command not found")
+        || out.contains("is not recognized as an internal or external command")
 }
 
 /// What a rework subtask is told to fix after failing checks.
@@ -481,6 +523,62 @@ mod tests {
                 ("test", "yarn run test"),
             ]
         );
+    }
+
+    #[test]
+    fn a_check_that_never_ran_is_told_apart_from_one_that_failed() {
+        let run = |exit_code, output: &str| CheckRun {
+            name: "test".into(),
+            command: "yarn test".into(),
+            passed: false,
+            exit_code,
+            timed_out: false,
+            output: output.into(),
+            duration: Duration::ZERO,
+        };
+        let cannot = |r: CheckRun| summarize(&[r], "c").cannot_run;
+        assert!(cannot(run(Some(127), "sh: yarn: command not found")));
+        assert!(cannot(run(Some(9009), "")));
+        assert!(cannot(run(
+            None,
+            "[Node v20.11.1, from .nvmrc]\ncould not start: No such file"
+        )));
+        assert!(cannot(run(
+            Some(1),
+            "'yarn' is not recognized as an internal or external command"
+        )));
+        assert!(!cannot(run(Some(1), "1 test failed")));
+        let mut passed = run(Some(0), "");
+        passed.passed = true;
+        assert!(!cannot(passed));
+    }
+
+    #[tokio::test]
+    async fn yarn_2_and_later_install_immutable() {
+        let pkg = r#"{"packageManager":"yarn@4.5.0","scripts":{"test":"vitest"}}"#;
+        let classic = r#"{"packageManager":"yarn@1.22.22"}"#;
+        let cases: [(&[(&str, &str)], &str); 3] = [
+            (
+                &[("package.json", pkg), ("yarn.lock", "")],
+                "yarn install --immutable",
+            ),
+            (
+                &[("package.json", classic), ("yarn.lock", "")],
+                "yarn install --frozen-lockfile",
+            ),
+            (
+                &[
+                    ("package.json", "{}"),
+                    ("yarn.lock", ""),
+                    (".yarnrc.yml", ""),
+                ],
+                "yarn install --immutable",
+            ),
+        ];
+        for (files, install) in cases {
+            let d = repo_with(files, &[]);
+            assert_eq!(detect(d.path()).await[0].command, install, "{files:?}");
+        }
     }
 
     #[tokio::test]

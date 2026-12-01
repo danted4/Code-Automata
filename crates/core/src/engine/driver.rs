@@ -292,12 +292,19 @@ async fn run_checks(
         .await?;
     let mut results = std::collections::BTreeMap::new();
     for (repo, wt, expected, commands) in plan {
+        // The Node version the repository asks for, first on the checks' PATH when installed.
+        let pin = super::node_pin::resolve(&inner.bins, &wt);
+        let pinned_path = pin
+            .as_ref()
+            .and_then(super::node_pin::Resolved::bin)
+            .map(|bin| super::node_pin::path_with(bin, inner.bins.path_var()));
+        let path_var = pinned_path.as_deref().or(inner.bins.path_var());
         // A halt drops the running check, whose guard kills its process group.
         let runs = tokio::select! {
             runs = checks::run_all(
                 &wt,
                 &commands.commands,
-                inner.bins.path_var(),
+                path_var,
                 settings.timeouts.check(),
             ) => runs,
             () = control.halted() => {
@@ -319,10 +326,21 @@ async fn run_checks(
         // Checks must not leave files that a later checkpoint would commit (ignored build output
         // stays).
         git::discard_to(&wt, &expected).await?;
+        let mut runs = runs;
+        if let Some(pin) = &pin {
+            // Which node ran, so a failure shows it (and development sees it in a rework).
+            for r in &mut runs {
+                r.output = format!("{}\n{}", pin.note(), r.output);
+            }
+        }
         results.insert(repo, checks::summarize(&runs, &expected));
     }
     inner
         .update(id, |t| {
+            // Passing checks end the "same failure again" watch.
+            if results.values().all(|c| c.passed) {
+                t.review.checks_failure = None;
+            }
             t.review.checks = results;
             t.run = None;
             Ok(())
@@ -469,15 +487,7 @@ async fn run_agent(
 
     match step {
         AgentStep::Turn => {
-            // The session that holds the conversation, if this phase's CLI made it and resumes.
-            let caps = agent::capabilities(provider);
-            let session = task
-                .planning
-                .discussion
-                .session
-                .as_ref()
-                .filter(|s| s.provider == provider && caps.resume)
-                .map(|s| s.id.clone());
+            let session = planning_session(&task, provider);
             let recent = if session.is_some() {
                 String::new()
             } else {
@@ -493,7 +503,7 @@ async fn run_agent(
                 }
                 super::discussion::recent_text(&entries, 12)
             };
-            let prompt = prompts::turn(&task, session.is_some(), &recent, layout);
+            let prompt = prompts::turn(&task, settings, session.is_some(), &recent, layout);
             let check = |v: &TurnOut| super::step::check_turn(&task, v);
             let resumed = session.is_some();
             let Attempt::Answer(out) =
@@ -544,9 +554,20 @@ async fn run_agent(
         }
         AgentStep::Plan => {
             let revising = task.planning.revision.is_some();
+            // The planning session goes on into the plan, so the agent that asked the questions
+            // writes it with what it found. A fresh one gets the conversation instead.
+            let session = planning_session(&task, provider);
+            let resumed = session.is_some();
+            let discussion = if resumed {
+                String::new()
+            } else {
+                let dir = inner.store.task_dir(id)?;
+                let entries = super::discussion::read(&dir).await.unwrap_or_default();
+                super::discussion::recent_text(&entries, 40)
+            };
             let prompt = match &task.planning.revision {
-                Some(feedback) => prompts::plan_revision(&task, feedback, layout),
-                None => prompts::plan(&task, settings, layout),
+                Some(feedback) => prompts::plan_revision(&task, feedback, &discussion, layout),
+                None => prompts::plan(&task, settings, &discussion, layout),
             };
             // Missed decisions go back to the discussion once, and never from a revision.
             let send_back = !revising && prompts::may_send_back(&task);
@@ -561,8 +582,11 @@ async fn run_agent(
                     }
                 };
             let Attempt::Answer(p) =
-                attempt_checked::<PlanOut>(&ctx, &task, prompt, None, &check).await?
+                attempt_checked::<PlanOut>(&ctx, &task, prompt, session, &check).await?
             else {
+                if resumed {
+                    forget_failed_session(inner, id).await;
+                }
                 return Ok(false);
             };
             if send_back && !p.missed.is_empty() {
@@ -579,7 +603,11 @@ async fn run_agent(
                     log::warn!("task {id}: could not write the discussion: {e}");
                 }
                 let missed = p.missed.clone();
-                return finish(&ctx, |t| super::step::apply_missed(t, &missed).map(drop)).await;
+                return finish(&ctx, |t| {
+                    keep_planning_session(t, provider);
+                    super::step::apply_missed(t, &missed).map(drop)
+                })
+                .await;
             }
             // A repaired answer that still sent decisions back without a plan cannot be used.
             if let Err(e) = super::output::check_plan_text(&p.plan) {
@@ -587,6 +615,7 @@ async fn run_agent(
                 return Ok(false);
             }
             finish(&ctx, |t| {
+                keep_planning_session(t, provider);
                 t.planning.set_plan(p.plan);
                 t.planning.revision = None;
                 t.planning.stage = PlanningStage::PlanReady;
@@ -643,11 +672,17 @@ async fn run_agent(
         }
         AgentStep::Subtasks => {
             let prompt = prompts::subtasks(&task, settings, layout);
-            let Attempt::Answer(s) = attempt::<SubtasksOut>(&ctx, &task, prompt, None).await?
+            let session = planning_session(&task, provider);
+            let resumed = session.is_some();
+            let Attempt::Answer(s) = attempt::<SubtasksOut>(&ctx, &task, prompt, session).await?
             else {
+                if resumed {
+                    forget_failed_session(inner, id).await;
+                }
                 return Ok(false);
             };
             finish(&ctx, |t| {
+                keep_planning_session(t, provider);
                 t.subtasks = s
                     .subtasks
                     .into_iter()
@@ -775,8 +810,28 @@ async fn run_agent(
     }
 }
 
-/// A resumed discussion turn failed: its session may be expired or unknown, so the next turn
-/// starts a fresh one (with the transcript) instead of failing the same way again.
+/// The planning session to resume: the one the discussion, the plan, its revisions and the
+/// subtasks share (`discussion.session`), if this phase's CLI made it and resumes.
+fn planning_session(task: &Task, provider: crate::task::Provider) -> Option<String> {
+    let caps = agent::capabilities(provider);
+    task.planning
+        .discussion
+        .session
+        .as_ref()
+        .filter(|s| s.provider == provider && caps.resume)
+        .map(|s| s.id.clone())
+}
+
+/// Keep the finished planning run's session as the planning session, so the next planning step
+/// resumes it (also when there was no discussion).
+fn keep_planning_session(t: &mut Task, provider: crate::task::Provider) {
+    if let Some(id) = t.run.as_ref().and_then(|r| r.session_id.clone()) {
+        t.planning.discussion.session = Some(crate::task::DiscussionSession { id, provider });
+    }
+}
+
+/// A resumed planning step failed: its session may be expired or unknown, so the next one starts
+/// fresh (with the transcript) instead of failing the same way again.
 async fn forget_failed_session(inner: &Inner, id: &str) {
     let _ = inner
         .update(id, |t| {
@@ -1176,6 +1231,13 @@ async fn execute(
     // through a browser server) get the project's allowlist.
     if ctx.access != Access::ReadOnly {
         req.mcp_servers = ctx.settings.mcp_servers.clone();
+    }
+    // The Node version the project asks for, so the agent's own runs of the tests use the one the
+    // engine's checks use (in a workspace, only when its repositories agree).
+    let folders: Vec<std::path::PathBuf> = worktrees.iter().map(|w| w.path.clone()).collect();
+    if let Some(pin) = super::node_pin::common(&inner.bins, &folders) {
+        log::info!("task {}: agent run on {}", ctx.id, pin.note());
+        req.path_prefix = pin.bin().map(std::path::Path::to_path_buf);
     }
     req.idle_timeout = Some(ctx.settings.timeouts.idle());
     req.tool_timeout = Some(ctx.settings.timeouts.tool());

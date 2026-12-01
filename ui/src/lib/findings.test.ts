@@ -145,7 +145,7 @@ describe('decisionView', () => {
     expect(v.open.map((f) => f.id)).toEqual(['F-1', 'F-2']);
     expect(v.recommendation).toMatch(/Replan/);
     expect(v.checksFailed).toBe(false);
-    expect(v.timedOut).toBe(false);
+    expect(v.rerunChecks).toBe(false);
     expect(v.cost).toEqual({ dev: '$3.00', qa: '$2.00' });
   });
 
@@ -175,5 +175,35 @@ describe('decisionView', () => {
     expect(roundRequest(failingIn(['api', 'web']), { 'F-1': '', 'F-2': '' }).sendsBack).toBe(1);
     // A repository whose checks no longer count (its old failure stays in the file).
     expect(roundRequest(failingIn(['web']), { 'F-1': '', 'F-2': '' }).sendsBack).toBe(0);
+  });
+
+  it('runs the checks again, with no rework, when one timed out or could not run', () => {
+    const stopped = (reason: 'checks_timed_out' | 'checks_cannot_run' | 'checks_stuck') =>
+      decisionView(
+        {
+          ...waiting,
+          review: {
+            ...waiting.review!,
+            decision: { reason },
+            checks: {
+              '.': {
+                passed: false,
+                summary: '✗ test',
+                at: 0,
+                commit: 'c',
+                timedOut: reason === 'checks_timed_out',
+                cannotRun: reason === 'checks_cannot_run',
+              },
+            },
+          },
+        },
+        ['.']
+      )!;
+    expect(stopped('checks_cannot_run').reason).toMatch(/could not run on this computer/);
+    expect(stopped('checks_cannot_run').rerunChecks).toBe(true);
+    expect(stopped('checks_timed_out').rerunChecks).toBe(true);
+    // The same failure twice is a decision, but "one more round" is a real round.
+    expect(stopped('checks_stuck').reason).toMatch(/failed the same way/);
+    expect(stopped('checks_stuck').rerunChecks).toBe(false);
   });
 });

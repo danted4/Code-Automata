@@ -94,6 +94,10 @@ const REASONS: Record<DecisionReason, string> = {
   granted: 'The extra round you allowed has finished',
   checks_timed_out:
     'A check ran past its time limit, so there is nothing for development to fix. Raise Settings → Timeouts → Checks if it needs longer, then run the checks again',
+  checks_cannot_run:
+    'A check could not run on this computer (a program or Node version is missing), so there is nothing for development to fix. Fix the computer, then run the checks again',
+  checks_stuck:
+    'The checks failed the same way after a round to fix them: most likely the environment, which development cannot change. Look at the failure, then decide',
 };
 
 /** "$4.20" plus a note when some runs reported no cost; null when nothing ran. */
@@ -113,8 +117,11 @@ export type DecisionView = {
   /** The engine review's newest advice, if it gave one. */
   recommendation: string | null;
   checksFailed: boolean;
-  /** A check ran out of time: "one more round" runs the checks again, with no rework. */
-  timedOut: boolean;
+  /**
+   * A check ran out of time or could not run: "one more round" runs the checks again, with no
+   * rework.
+   */
+  rerunChecks: boolean;
   cost: { dev: string | null; qa: string | null };
 };
 
@@ -134,7 +141,7 @@ export function decisionView(task: Task, counted: string[]): DecisionView | null
     open: openFixes(task),
     recommendation: review?.verdict?.recommendation ?? null,
     checksFailed: checks.some((c) => !c.passed),
-    timedOut: checks.some((c) => !c.passed && !!c.timedOut),
+    rerunChecks: checks.some((c) => !c.passed && (!!c.timedOut || !!c.cannotRun)),
     cost: { dev: costText(task.usage?.dev), qa: costText(task.usage?.qa) },
   };
 }

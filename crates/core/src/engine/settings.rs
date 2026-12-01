@@ -70,8 +70,10 @@ fn minutes(m: f64) -> Duration {
     Duration::from_secs_f64(m * 60.0)
 }
 
-/// Replacements for the editable part of two prompts. The engine always appends its own output
-/// instructions, so a custom template cannot break parsing.
+/// Replacements for the editable part of four prompts: the plan and subtasks templates, and the
+/// methods the planning discussion and the engine review follow (the bundled grill and review
+/// methods by default). The engine always adds its own answer rules and output instructions, so a
+/// custom text cannot break parsing.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,6 +82,12 @@ pub struct PromptOverrides {
     pub plan: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtasks: Option<String>,
+    /// How the planning discussion questions the user (`prompts::GRILL_METHOD` when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion: Option<String>,
+    /// How the engine's own code review works (`prompts::REVIEW_METHOD` when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 /// A workspace's settings for one of its repositories.

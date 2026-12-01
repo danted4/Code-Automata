@@ -131,8 +131,18 @@ pub(crate) async fn spawn(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(path) = bins.path_var() {
-        cmd.env("PATH", path);
+    match &req.path_prefix {
+        Some(bin) => {
+            cmd.env(
+                "PATH",
+                crate::engine::node_pin::path_with(bin, bins.path_var()),
+            );
+        }
+        None => {
+            if let Some(path) = bins.path_var() {
+                cmd.env("PATH", path);
+            }
+        }
     }
     if let Some(s) = &scratch {
         s.apply(&mut cmd);

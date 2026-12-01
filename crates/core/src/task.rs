@@ -222,7 +222,9 @@ pub struct TurnQuestion {
     pub node: Option<String>,
 }
 
-/// The planning agent's conversation, resumed turn after turn by the CLI that started it.
+/// The planning agent's session, resumed by the CLI that started it: each discussion turn, then the
+/// plan, its revisions and the subtasks, so the agent that asked the questions writes the plan with
+/// what it found. Cleared by a replan and when a resumed step fails.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -249,6 +251,7 @@ pub struct Discussion {
     /// The agent's last question, until the user replies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<TurnQuestion>,
+    /// The planning session (see [`DiscussionSession`]), also when there was no discussion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<DiscussionSession>,
     /// Agent turns taken.
@@ -631,6 +634,10 @@ pub struct Checks {
     /// A check ran past its time limit: no failure for dev to fix, so the user decides.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    /// A check could not run at all (a program not found, or one that did not start): no failure
+    /// for dev to fix, so the user decides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cannot_run: bool,
     #[cfg_attr(feature = "ts", ts(as = "f64"))]
     pub at: i64,
     /// The commit the checks ran against. They are current while it is the last dev checkpoint.
@@ -656,6 +663,10 @@ pub struct Review {
     /// The round now running was granted by the user at a decision: ask again after it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub granted: bool,
+    /// How the checks failed when the last automatic rework for them started
+    /// (`Task::checks_fingerprint`): failing the same way again stops for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_failure: Option<String>,
 }
 
 /// Why the rounds stopped for the user.
@@ -678,6 +689,10 @@ pub enum DecisionReason {
     Granted,
     /// A check ran past its time limit (`timeouts.checkMinutes`).
     ChecksTimedOut,
+    /// A check could not run on this computer (a program or Node version missing).
+    ChecksCannotRun,
+    /// The checks failed the same way after a rework for them: development cannot fix it alone.
+    ChecksStuck,
 }
 
 impl Review {
@@ -1125,6 +1140,35 @@ impl Task {
     }
 
     /// Did a check of a repository that counts run past its time limit?
+    pub fn checks_cannot_run(&self) -> bool {
+        self.repos_to_check().iter().any(|r| {
+            self.review
+                .checks
+                .get(*r)
+                .is_some_and(|c| !c.passed && c.cannot_run)
+        })
+    }
+
+    /// How the counted checks fail now, as a short stable text (FNV-1a of each failing
+    /// repository's summary and output, digits left out so timings and counts do not differ);
+    /// `None` when none fails.
+    pub fn checks_fingerprint(&self) -> Option<String> {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut any = false;
+        for r in self.repos_to_check() {
+            let Some(c) = self.review.checks.get(r).filter(|c| !c.passed) else {
+                continue;
+            };
+            any = true;
+            let text = format!("{r}\n{}\n{}", c.summary, c.details.as_deref().unwrap_or(""));
+            for b in text.bytes().filter(|b| !b.is_ascii_digit()) {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        any.then(|| format!("{hash:016x}"))
+    }
+
     pub fn checks_timed_out(&self) -> bool {
         self.repos_to_check().iter().any(|r| {
             self.review
