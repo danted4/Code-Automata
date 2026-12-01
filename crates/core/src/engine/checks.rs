@@ -41,6 +41,8 @@ pub struct CheckRun {
     pub timed_out: bool,
     /// The end of stdout and stderr together.
     pub output: String,
+    /// The engine could not start the shell at all.
+    pub spawn_failed: bool,
     pub duration: Duration,
 }
 
@@ -310,11 +312,16 @@ async fn run_one(
         exit_code,
         timed_out,
         output,
+        spawn_failed: false,
         duration: started.elapsed(),
     };
     let child = match crate::proc::spawn(cmd) {
         Ok(c) => c,
-        Err(e) => return finish(false, None, false, format!("could not start: {e}")),
+        Err(e) => {
+            let mut run = finish(false, None, false, format!("could not start: {e}"));
+            run.spawn_failed = true;
+            return run;
+        }
     };
     // Kills the command's whole process tree however this function is left: normal exit, timeout,
     // or the future being dropped (pause, shutdown).
@@ -433,16 +440,44 @@ pub fn summarize(runs: &[CheckRun], commit: &str) -> Checks {
     }
 }
 
-/// A failed check that never really ran: its program was not found (exit 127 from `sh`, 9009
-/// from `cmd`, or the shells' own words) or it could not be started.
+/// A failed check that never really ran: the engine could not start its shell, or the shell
+/// could not find a program the command line itself names (`yarn` in `cd ui && yarn test`). A
+/// program missing further in (a script calling `eslint` that is not installed) is a failure
+/// development can fix, as is anything the check's own output says.
 fn could_not_run(r: &CheckRun) -> bool {
-    if matches!(r.exit_code, Some(127 | 9009)) {
+    if r.spawn_failed {
         return true;
     }
+    if !matches!(r.exit_code, Some(127 | 9009)) {
+        return false;
+    }
     let out = r.output.to_lowercase();
-    out.lines().any(|l| l.starts_with("could not start"))
-        || out.contains("command not found")
-        || out.contains("is not recognized as an internal or external command")
+    command_programs(&r.command).iter().any(|p| {
+        let p = p.to_lowercase();
+        out.lines().any(|l| {
+            let l = l.trim();
+            l.ends_with(&format!("{p}: command not found"))
+                || l.ends_with(&format!("{p}: not found"))
+                || l.starts_with(&format!(
+                    "'{p}' is not recognized as an internal or external command"
+                ))
+        })
+    })
+}
+
+/// The programs a check's command line starts: the first word of each part between `&&`, `||`,
+/// `;` and `|`, past `VAR=value` assignments, leaving out `cd`, `export` and `env`.
+fn command_programs(command: &str) -> Vec<String> {
+    command
+        .split(['&', '|', ';'])
+        .filter_map(|part| {
+            part.split_whitespace()
+                .find(|w| !w.contains('='))
+                .filter(|w| !matches!(*w, "cd" | "export" | "env" | "set"))
+                .map(|w| w.trim_matches(['"', '\'']).to_string())
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
 }
 
 /// What a rework subtask is told to fix after failing checks.
@@ -529,28 +564,40 @@ mod tests {
     fn a_check_that_never_ran_is_told_apart_from_one_that_failed() {
         let run = |exit_code, output: &str| CheckRun {
             name: "test".into(),
-            command: "yarn test".into(),
+            command: "cd ui && CI=1 yarn test".into(),
             passed: false,
             exit_code,
             timed_out: false,
             output: output.into(),
+            spawn_failed: false,
             duration: Duration::ZERO,
         };
         let cannot = |r: CheckRun| summarize(&[r], "c").cannot_run;
+        // The command line's own program is missing.
         assert!(cannot(run(Some(127), "sh: yarn: command not found")));
-        assert!(cannot(run(Some(9009), "")));
+        assert!(cannot(run(Some(127), "sh: 1: yarn: not found")));
         assert!(cannot(run(
-            None,
-            "[Node v20.11.1, from .nvmrc]\ncould not start: No such file"
+            Some(9009),
+            "'yarn' is not recognized as an internal or external command,"
         )));
-        assert!(cannot(run(
-            Some(1),
-            "'yarn' is not recognized as an internal or external command"
+        let mut spawn = run(None, "could not start: No such file");
+        spawn.spawn_failed = true;
+        assert!(cannot(spawn));
+        // A program the project's script calls is development's to add.
+        assert!(!cannot(run(
+            Some(127),
+            "$ eslint .\nsh: eslint: command not found"
         )));
+        // What the check prints is the check's own business.
+        assert!(!cannot(run(Some(1), "Could not start server on port 3000")));
         assert!(!cannot(run(Some(1), "1 test failed")));
         let mut passed = run(Some(0), "");
         passed.passed = true;
         assert!(!cannot(passed));
+        assert_eq!(
+            command_programs("cd ui && CI=1 yarn test; npx tsc | tee x"),
+            ["yarn", "npx", "tee"]
+        );
     }
 
     #[tokio::test]

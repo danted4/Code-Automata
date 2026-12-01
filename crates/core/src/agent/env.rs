@@ -479,6 +479,29 @@ impl Binaries {
         (node, args)
     }
 
+    /// [`Binaries::launch`] for a run whose `PATH` puts `pinned` (the Node version the project asks
+    /// for) first. A node-script CLI found elsewhere would then start on the pinned node through
+    /// its `#!/usr/bin/env node`, which may be too old for it: it starts on the node the
+    /// unprefixed `PATH` gives instead, while the tools the agent runs get the pinned one. Not on
+    /// Windows, where npm installs `.cmd` shims.
+    pub fn launch_for(&self, binary: &Path, pinned: Option<&Path>) -> (PathBuf, Vec<String>) {
+        let launched = self.launch(binary);
+        let Some(pinned) = pinned else {
+            return launched;
+        };
+        if cfg!(windows) || !launched.1.is_empty() || binary.parent() == Some(pinned) {
+            return launched;
+        }
+        let (Some(mut args), Some(node)) = (node_script_flags(binary), self.search("node")) else {
+            return launched;
+        };
+        if node.parent() == Some(pinned) {
+            return launched;
+        }
+        args.push(binary.to_string_lossy().into_owned());
+        (node, args)
+    }
+
     pub fn locate(&self, provider: Provider) -> Result<PathBuf> {
         self.find(provider).map(|(path, _)| path)
     }

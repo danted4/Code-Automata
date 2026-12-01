@@ -141,6 +141,7 @@
         "passed": false,
         "summary": "typecheck failed",
         "details": "src/list.rs:12: expected u32",
+        "cannotRun": true,
         "at": 1764000500000,
         "commit": "3f1c2a9e0b7d4c5f8a6e2d1b0c9f8e7d6a5b4c3d"
       }
@@ -216,7 +217,9 @@
         ]
       }
     ],
-    "granted": true
+    "granted": true,
+    "checksFailure": "9a3f1c2e5b7d4a60",
+    "checksRerun": true
   },
   "usage": {
     "planning": {

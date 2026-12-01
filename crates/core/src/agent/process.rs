@@ -123,7 +123,7 @@ pub(crate) async fn spawn(
             None
         }
     };
-    let (program, launch_args) = bins.launch(&spec.program);
+    let (program, launch_args) = bins.launch_for(&spec.program, req.path_prefix.as_deref());
     let mut cmd = crate::proc::command(&program);
     cmd.args(&launch_args)
         .args(&spec.args)

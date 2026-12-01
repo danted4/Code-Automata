@@ -1066,6 +1066,48 @@ async fn a_plan_without_the_planning_session_gets_the_conversation_and_a_replan_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_planning_session_the_cli_lost_is_replaced_within_the_same_step() {
+    let env = Env::new().await;
+    // Resumed, the plan fails as a CLI does for a session it no longer has; fresh, it works.
+    let lost = json!({ "whenPrompt": "# Planning: implementation plan",
+        "resumeSteps": [{ "result": { "isError": true, "text": "No conversation found with session ID" } }],
+        "steps": [structured(json!({ "plan": PLAN }))] });
+    let agent = env.agent(
+        1,
+        vec![
+            lost,
+            json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+                structured(turn_question("D-1", "Cursor or offset?"))
+            ]}),
+        ],
+    );
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Plan me", "", agent, true)
+        .await
+        .unwrap();
+    run_to_end(&engine, &task.id).await;
+    engine.reply(&task.id, "cursor, please").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.planning.stage, PlanningStage::PlanReady, "{:?}", t.run);
+    assert!(t.run.is_none(), "no failed run waits for the user");
+    let plans = env.prompts_with("# Planning: implementation plan");
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0]["resume"], true);
+    assert_eq!(plans[1]["resume"], false);
+    assert!(
+        plans[1]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("**The user:** cursor, please"),
+        "the fresh session gets the conversation"
+    );
+    // The new session is the planning session from now on.
+    assert!(t.planning.discussion.session.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_plan_step_sends_missed_decisions_back_once_and_skip_goes_straight_to_the_plan() {
     let env = Env::new().await;
     let missed = json!({ "whenPrompt": "# Planning: implementation plan", "onceFile": env.once("missed"),

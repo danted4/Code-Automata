@@ -28,4 +28,9 @@ granted?: boolean,
  * How the checks failed when the last automatic rework for them started
  * (`Task::checks_fingerprint`): failing the same way again stops for the user.
  */
-checksFailure?: string | null, };
+checksFailure?: string | null, 
+/**
+ * The user ran checks that could not run again: if they still cannot, the next round goes to
+ * development (the program may be one the change should have added) instead of asking again.
+ */
+checksRerun?: boolean, };

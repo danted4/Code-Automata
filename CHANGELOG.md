@@ -23,7 +23,7 @@ Planning that really grills you, and checks that stop instead of looping. If you
 
 ### Upgrading
 
-- Task files gain two decision reasons and a field. A task stopped with one of the new reasons cannot be read by 3.3.2.
+- Task files gain two decision reasons and three optional fields. A task stopped with one of the new reasons, or holding one of the fields, cannot be read by 3.3.2.
 - A settings file with a custom discussion or review method cannot be read by 3.3.2.
 
 ---

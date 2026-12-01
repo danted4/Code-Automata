@@ -95,7 +95,7 @@ const REASONS: Record<DecisionReason, string> = {
   checks_timed_out:
     'A check ran past its time limit, so there is nothing for development to fix. Raise Settings → Timeouts → Checks if it needs longer, then run the checks again',
   checks_cannot_run:
-    'A check could not run on this computer (a program or Node version is missing), so there is nothing for development to fix. Fix the computer, then run the checks again',
+    'A check could not run on this computer: the program its command starts was not found or could not be started. Install it, then run the checks again; if it still cannot run, the next round goes to development',
   checks_stuck:
     'The checks failed the same way after a round to fix them: most likely the environment, which development cannot change. Look at the failure, then decide',
 };

@@ -132,7 +132,7 @@ pub fn next_step(task: &Task, settings: &Settings) -> Step {
             // Nor is a check that could not run (a missing program or Node version), nor one
             // failing exactly as it did before the last rework for it: the environment, most
             // likely, which another round cannot change.
-            if task.checks_cannot_run() {
+            if task.checks_cannot_run() && !task.review.checks_rerun {
                 return Step::Decide(DecisionReason::ChecksCannotRun);
             }
             if task.checks_failed() {
@@ -395,6 +395,7 @@ pub fn apply_user_rework(task: &mut Task, feedback: &str, settings: &Settings) -
     task.review.rework_count = 0;
     task.review.granted = false;
     task.review.checks_failure = None;
+    task.review.checks_rerun = false;
     task.review.decision = None;
     add_rework(
         task,
@@ -454,6 +455,8 @@ fn add_rework(
         qa.skipped_reason = None;
     }
     task.review.rework_count = round;
+    // A round for development ends the one rerun of checks that could not run.
+    task.review.checks_rerun = false;
     task.review.decision = None;
     task.run = None;
     apply_move(task, Phase::InProgress, Mover::Engine)?;
@@ -698,6 +701,8 @@ pub fn apply_decision_round(
     // Checks that ran out of time run again (with the time limit as it is now), and so do checks
     // that could not run (the user fixed the computer), with no rework.
     if task.checks_timed_out() || task.checks_cannot_run() {
+        // Once: checks that still cannot run after this go to development.
+        task.review.checks_rerun = task.checks_cannot_run();
         let timed_out: Vec<String> = task
             .repos_to_check()
             .into_iter()
@@ -1753,6 +1758,14 @@ mod tests {
         assert_eq!(t.phase, Phase::AiReview, "no rework round");
         assert_eq!(next_step(&t, &s), Step::RunChecks, "the checks run again");
         t.validate().unwrap();
+        // They still cannot run: the program may be one the change should add, so development
+        // gets the round instead of the same question again.
+        let mut again = checks(false, "c1");
+        again.get_mut(ROOT_REPO).unwrap().cannot_run = true;
+        t.review.checks = again;
+        assert_eq!(next_step(&t, &s), Step::Rework(ReworkCause::Checks));
+        apply_rework(&mut t, ReworkCause::Checks, &s).unwrap();
+        assert!(!t.review.checks_rerun, "a round ends the one rerun");
     }
 
     #[test]
