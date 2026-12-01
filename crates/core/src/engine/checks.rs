@@ -448,7 +448,11 @@ fn could_not_run(r: &CheckRun) -> bool {
     if r.spawn_failed {
         return true;
     }
-    if !matches!(r.exit_code, Some(127 | 9009)) {
+    // `sh` exits 127 for a program it cannot find; `cmd /C` sets 9009 but exits 1, so its exit
+    // code alone says little: there only its own "is not recognized" words count.
+    let sh_missing = r.exit_code == Some(127);
+    let cmd_missing = matches!(r.exit_code, Some(1 | 9009));
+    if !sh_missing && !cmd_missing {
         return false;
     }
     let out = r.output.to_lowercase();
@@ -456,11 +460,20 @@ fn could_not_run(r: &CheckRun) -> bool {
         let p = p.to_lowercase();
         out.lines().any(|l| {
             let l = l.trim();
-            l.ends_with(&format!("{p}: command not found"))
-                || l.ends_with(&format!("{p}: not found"))
-                || l.starts_with(&format!(
-                    "'{p}' is not recognized as an internal or external command"
-                ))
+            // The program's whole name: at the line's start or after a space or a colon, so
+            // `node` does not match `ts-node` missing inside the script.
+            let named = |tail: &str| {
+                l.strip_suffix(tail).is_some_and(|head| {
+                    head.strip_suffix(p.as_str()).is_some_and(|before| {
+                        before.is_empty() || before.ends_with(' ') || before.ends_with(':')
+                    })
+                })
+            };
+            (sh_missing && (named(": command not found") || named(": not found")))
+                || (cmd_missing
+                    && l.starts_with(&format!(
+                        "'{p}' is not recognized as an internal or external command"
+                    )))
         })
     })
 }
@@ -580,10 +593,26 @@ mod tests {
             Some(9009),
             "'yarn' is not recognized as an internal or external command,"
         )));
+        // `cmd /C` itself exits 1 for it.
+        assert!(cannot(run(
+            Some(1),
+            "'yarn' is not recognized as an internal or external command,"
+        )));
+        assert!(
+            !cannot(run(Some(1), "sh: yarn: command not found")),
+            "not sh's code"
+        );
         let mut spawn = run(None, "could not start: No such file");
         spawn.spawn_failed = true;
         assert!(cannot(spawn));
-        // A program the project's script calls is development's to add.
+        // A program the project's script calls is development's to add, also one whose name ends
+        // like the command's own.
+        let mut node = run(Some(127), "sh: ts-node: command not found");
+        node.command = "node x.js".into();
+        assert!(!cannot(node));
+        let mut node = run(Some(127), "sh: node: command not found");
+        node.command = "node x.js".into();
+        assert!(cannot(node));
         assert!(!cannot(run(
             Some(127),
             "$ eslint .\nsh: eslint: command not found"

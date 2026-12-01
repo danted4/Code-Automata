@@ -141,7 +141,10 @@ export function decisionView(task: Task, counted: string[]): DecisionView | null
     open: openFixes(task),
     recommendation: review?.verdict?.recommendation ?? null,
     checksFailed: checks.some((c) => !c.passed),
-    rerunChecks: checks.some((c) => !c.passed && (!!c.timedOut || !!c.cannotRun)),
+    // As the engine: checks that could not run are run again once, then go to development.
+    rerunChecks: checks.some(
+      (c) => !c.passed && (!!c.timedOut || (!!c.cannotRun && !task.review?.checksRerun))
+    ),
     cost: { dev: costText(task.usage?.dev), qa: costText(task.usage?.qa) },
   };
 }

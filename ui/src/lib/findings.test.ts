@@ -201,6 +201,24 @@ describe('decisionView', () => {
       )!;
     expect(stopped('checks_cannot_run').reason).toMatch(/could not run on this computer/);
     expect(stopped('checks_cannot_run').rerunChecks).toBe(true);
+    // After the one rerun, "one more round" goes to development, and the button says so.
+    const reran = stopped('checks_cannot_run');
+    const again = decisionView(
+      {
+        ...waiting,
+        review: {
+          ...waiting.review!,
+          decision: { reason: 'limit' },
+          checksRerun: true,
+          checks: {
+            '.': { passed: false, summary: '✗ test', at: 0, commit: 'c', cannotRun: true },
+          },
+        },
+      },
+      ['.']
+    )!;
+    expect(reran.rerunChecks).toBe(true);
+    expect(again.rerunChecks).toBe(false);
     expect(stopped('checks_timed_out').rerunChecks).toBe(true);
     // The same failure twice is a decision, but "one more round" is a real round.
     expect(stopped('checks_stuck').reason).toMatch(/failed the same way/);

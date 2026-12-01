@@ -129,7 +129,7 @@ pub fn next_step(task: &Task, settings: &Settings) -> Step {
             if task.checks_timed_out() {
                 return Step::Decide(DecisionReason::ChecksTimedOut);
             }
-            // Nor is a check that could not run (a missing program or Node version), nor one
+            // Nor is a check that could not run (its program not found or not started), nor one
             // failing exactly as it did before the last rework for it: the environment, most
             // likely, which another round cannot change.
             if task.checks_cannot_run() && !task.review.checks_rerun {
@@ -700,9 +700,11 @@ pub fn apply_decision_round(
     task.review.checks_failure = None;
     // Checks that ran out of time run again (with the time limit as it is now), and so do checks
     // that could not run (the user fixed the computer), with no rework.
-    if task.checks_timed_out() || task.checks_cannot_run() {
-        // Once: checks that still cannot run after this go to development.
-        task.review.checks_rerun = task.checks_cannot_run();
+    // Checks that could not run are run again once; still not running after that, the round goes
+    // to development like any failure (whatever stopped the rounds: the limit, a granted round).
+    let rerun_cannot_run = task.checks_cannot_run() && !task.review.checks_rerun;
+    if task.checks_timed_out() || rerun_cannot_run {
+        task.review.checks_rerun = rerun_cannot_run;
         let timed_out: Vec<String> = task
             .repos_to_check()
             .into_iter()
@@ -710,7 +712,7 @@ pub fn apply_decision_round(
                 task.review
                     .checks
                     .get(*r)
-                    .is_some_and(|c| c.timed_out || c.cannot_run)
+                    .is_some_and(|c| c.timed_out || (rerun_cannot_run && c.cannot_run))
             })
             .map(String::from)
             .collect();
@@ -1766,6 +1768,49 @@ mod tests {
         assert_eq!(next_step(&t, &s), Step::Rework(ReworkCause::Checks));
         apply_rework(&mut t, ReworkCause::Checks, &s).unwrap();
         assert!(!t.review.checks_rerun, "a round ends the one rerun");
+    }
+
+    #[test]
+    fn checks_that_still_cannot_run_reach_development_even_when_the_rounds_are_used_up() {
+        let s = settings();
+        for (granted, used) in [(true, 0), (false, 5)] {
+            let mut t = in_review(&["qa-1"]);
+            t.review.granted = granted;
+            t.review.rework_count = used;
+            let missing = || {
+                let mut c = checks(false, "c1");
+                c.get_mut(ROOT_REPO).unwrap().cannot_run = true;
+                c
+            };
+            t.review.checks = missing();
+            assert_eq!(
+                next_step(&t, &s),
+                Step::Decide(DecisionReason::ChecksCannotRun)
+            );
+            apply_decide(&mut t, DecisionReason::ChecksCannotRun).unwrap();
+            // The first click runs the checks again, with no rework.
+            assert_eq!(apply_decision_round(&mut t, &[], "", &s).unwrap(), None);
+            assert!(t.review.checks_rerun);
+            // Still cannot run: development gets the next round, straight away while rounds
+            // are left (deciding used up the grant), or at the user's next "one more round" once
+            // the limit is reached; never "run the checks again" a second time.
+            t.review.checks = missing();
+            let rework = match next_step(&t, &s) {
+                Step::Rework(ReworkCause::Checks) => {
+                    Some(apply_rework(&mut t, ReworkCause::Checks, &s).unwrap())
+                }
+                Step::Decide(reason) => {
+                    assert_eq!(reason, DecisionReason::Limit, "granted {granted}");
+                    apply_decide(&mut t, reason).unwrap();
+                    apply_decision_round(&mut t, &[], "", &s).unwrap()
+                }
+                other => panic!("{other:?}"),
+            };
+            assert!(rework.is_some(), "granted {granted}, used {used}");
+            assert_eq!(t.phase, Phase::InProgress);
+            assert!(!t.review.checks_rerun);
+            t.validate().unwrap();
+        }
     }
 
     #[test]

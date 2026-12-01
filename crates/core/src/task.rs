@@ -1534,14 +1534,20 @@ pub fn without_timings(text: &str) -> String {
         |w: &str| w.chars().next().is_some_and(|c| c.is_ascii_digit()) && w.parse::<f64>().is_ok();
     // "12.5s", "830ms", "1m": a number glued to a unit.
     let duration = |w: &str| UNITS.iter().any(|u| w.strip_suffix(u).is_some_and(number));
-    // "14:03:22", "14:03:22.123", "2026-12-01T14:03:22Z".
+    // "14:03:22", "14:03:22.123", "2026-12-01T14:03:22Z": two digits after each colon, so a
+    // position such as ESLint's "12:5" stays ("12:15" reads as a clock and is dropped; the message
+    // beside it still tells failures apart).
     let clock = |w: &str| {
         let time = w.rsplit('T').next().unwrap_or(w).trim_end_matches('Z');
         let pieces: Vec<&str> = time.split(':').collect();
+        let digits = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
         pieces.len() >= 2
-            && pieces
-                .iter()
-                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            && digits(pieces[0])
+            && pieces[0].len() <= 2
+            && pieces[1..].iter().all(|p| {
+                let whole = p.split('.').next().unwrap_or("");
+                whole.len() == 2 && digits(whole)
+            })
     };
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
@@ -1595,5 +1601,9 @@ mod tests {
         );
         differ("Tests: 3 failed, 10 passed", "Tests: 1 failed, 12 passed");
         differ("exit code 1", "exit code 2");
+        differ(
+            "  12:5  error  no-unused-vars",
+            "  40:5  error  no-unused-vars",
+        );
     }
 }
