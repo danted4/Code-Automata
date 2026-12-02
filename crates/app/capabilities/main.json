@@ -12,6 +12,7 @@
     "allow-reveal-folder",
     "allow-available-terminals",
     "allow-open-in-terminal",
+    "allow-set-window-theme",
     "allow-get-app-settings",
     "allow-set-app-settings",
     "allow-check-for-updates",

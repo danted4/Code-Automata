@@ -9,6 +9,7 @@ fn main() {
         "reveal_folder",
         "available_terminals",
         "open_in_terminal",
+        "set_window_theme",
         "get_app_settings",
         "set_app_settings",
         "check_for_updates",

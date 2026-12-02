@@ -8,6 +8,7 @@ import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NativeSelect } from '@/components/ui/native-select';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { api, errorMessage } from '@/lib/api';
 import type { Preflight } from '@/lib/api/types/Preflight';
@@ -332,8 +333,7 @@ function useModels(provider: Provider | null): ModelList | null {
 
 const OTHER = '__other__';
 
-const selectClass =
-  'h-9 w-full min-w-0 rounded-md border bg-transparent px-2 text-sm disabled:cursor-not-allowed disabled:opacity-60';
+const selectClass = 'w-full min-w-0';
 
 /**
  * A model: "Default" (the CLI picks), one of the CLI's own models (or the app's list for a CLI
@@ -359,11 +359,10 @@ export function ModelField({
   const other = typing || !known;
   return (
     <div className="space-y-1.5">
-      <select
+      <NativeSelect
         id={id}
         data-testid={id}
         className={selectClass}
-        style={{ borderColor: 'var(--color-border)' }}
         value={other ? OTHER : value}
         disabled={disabled}
         onChange={(e) => {
@@ -379,7 +378,7 @@ export function ModelField({
           </option>
         ))}
         <option value={OTHER}>Other…</option>
-      </select>
+      </NativeSelect>
       {other && (
         <Input
           data-testid={`${id}-other`}
@@ -459,10 +458,9 @@ export function PhaseAgentPicker({
               >
                 <div className="pt-2 text-sm font-medium">{AGENT_PHASE_LABELS[phase]}</div>
                 <div className="space-y-1">
-                  <select
+                  <NativeSelect
                     data-testid={`agent-provider-${phase}`}
                     className={selectClass}
-                    style={{ borderColor: 'var(--color-border)' }}
                     value={draft.provider ?? ''}
                     disabled={locked}
                     onChange={(e) =>
@@ -475,7 +473,7 @@ export function PhaseAgentPicker({
                         {readiness(p.preflight).ready ? '' : ` (${readiness(p.preflight).label})`}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                   {ready && !ready.ready && (
                     <p className="text-xs" style={{ color: 'var(--color-warning)' }}>
                       {info?.label} is not ready: {ready.label.toLowerCase()}.

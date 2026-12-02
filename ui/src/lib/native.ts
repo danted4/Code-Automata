@@ -1,6 +1,6 @@
 /**
  * Desktop-only actions: the folder and file pickers, finding installed editors, opening a worktree,
- * and the app's own settings and update check.
+ * the app's own settings and update check, and the window's light or dark title bar.
  *
  * In the desktop app these are its own commands (`crates/app/src/native.rs`), which check every
  * path against the projects the server has open. In a plain browser (`yarn dev`, the e2e suite)
@@ -91,6 +91,8 @@ export interface NativeApi {
   checkForUpdates: () => Promise<UpdateCheck>;
   /** Hear about an accepted update's download and install; a later call replaces the listener. */
   watchUpdates: (onMessage: (message: UpdateMessage) => void) => Promise<void>;
+  /** The window's title bar and frame drawn light or dark, as the theme is. */
+  setWindowTheme: (scheme: 'light' | 'dark') => Promise<void>;
 }
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -131,6 +133,7 @@ export function tauriNative(call: Invoke, channel: MakeChannel = tauriChannel): 
     setAppSettings: (settings) => call<void>('set_app_settings', { settings }),
     checkForUpdates: () => call<UpdateCheck>('check_for_updates'),
     watchUpdates: (onMessage) => call<void>('watch_updates', { onEvent: channel(onMessage) }),
+    setWindowTheme: (scheme) => call<void>('set_window_theme', { dark: scheme === 'dark' }),
   };
 }
 

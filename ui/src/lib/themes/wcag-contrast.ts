@@ -36,6 +36,12 @@ function relativeLuminance(r: number, g: number, b: number): number {
   return 0.2126 * rs + 0.7152 * gs + 0.0722 * bs;
 }
 
+/** Relative luminance of a hex color, 0 (black) to 1 (white). */
+export function luminance(hex: string): number {
+  const { r, g, b } = hexToRgb(hex);
+  return relativeLuminance(r, g, b);
+}
+
 /**
  * Contrast ratio per WCAG 2.1.
  * https://www.w3.org/TR/WCAG21/#contrast-minimum

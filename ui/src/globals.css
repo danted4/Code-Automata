@@ -4,27 +4,32 @@
 
 @layer base {
   :root {
-    /* Shadcn compatibility variables */
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
-    --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
-    --primary: 222.2 47.4% 11.2%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 222.2 84% 4.9%;
+    /* The dark theme's colors, so the first paint matches it before ThemeProvider runs; it sets
+       them all from the chosen theme (lib/themes/css-vars.ts). css-vars.test.ts keeps these
+       equal to the dark theme. The color scheme draws native controls (a select's option list,
+       checkboxes, scrollbars) dark too. */
+    color-scheme: dark;
 
-    /* Custom theme variables (defaults - overridden by ThemeProvider)
-       Must include ALL variables so first paint has correct colors before useEffect runs */
+    /* Shadcn variables, read by the Tailwind classes (bg-primary, hover:bg-accent, border) */
+    --background: 222.2 47.4% 11.2%;
+    --foreground: 0 0% 100%;
+    --card: 217.2 32.6% 17.5%;
+    --card-foreground: 0 0% 100%;
+    --primary: 43.3 96.4% 56.3%;
+    --primary-foreground: 0 0% 0%;
+    --secondary: 215.3 19.3% 34.5%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 215.3 25% 26.7%;
+    --muted-foreground: 215 20.2% 65.1%;
+    --accent: 215.3 25% 26.7%;
+    --accent-foreground: 0 0% 100%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 215.3 25% 26.7%;
+    --input: 215.3 25% 26.7%;
+    --ring: 43.3 96.4% 56.3%;
+
+    /* The app's own variables, one per theme color */
     --color-background: #0f172a;
     --color-foreground: #ffffff;
     --color-surface: #1e293b;
@@ -70,6 +75,33 @@
 
   body {
     @apply bg-background text-foreground;
+  }
+
+  /* Native controls the page does not draw itself. A select's option list is drawn by the system
+     with the option's own colors (on Windows a white list under the inherited white text, unless
+     set); checkboxes take the theme's primary; autofill keeps the field's colors. */
+  option,
+  optgroup {
+    background-color: var(--color-surface);
+    color: var(--color-text-primary);
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--color-primary);
+  }
+
+  ::placeholder {
+    color: var(--color-text-muted);
+    opacity: 1;
+  }
+
+  input:-webkit-autofill,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-text-fill-color: var(--color-text-primary);
+    box-shadow: 0 0 0 1000px var(--color-surface) inset;
+    caret-color: var(--color-text-primary);
   }
 }
 
