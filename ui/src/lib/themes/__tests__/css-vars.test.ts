@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { getAllThemes, getTheme } from '../theme-config';
-import { colorScheme, hexToHsl, themeVars } from '../css-vars';
+import { SHADCN, colorScheme, hexToHsl, themeVars } from '../css-vars';
 
 /** The `:root` block's variables in globals.css, by name. */
 function rootDefaults(): Record<string, string> {
@@ -50,6 +50,13 @@ describe('themeVars', () => {
     expect(Object.keys(vars).filter((k) => k.startsWith('--color-'))).toHaveLength(
       Object.keys(colors).length
     );
+  });
+
+  it('reads only hex colors, which hexToHsl and colorScheme need, from every theme', () => {
+    const read = ['textPrimary', 'background', ...new Set(Object.values(SHADCN))] as const;
+    for (const t of getAllThemes()) {
+      for (const key of read) expect(t.colors[key], `${t.name}.${key}`).toMatch(/^#[0-9a-f]{6}$/i);
+    }
   });
 
   it("every theme gives every variable, so switching never leaves one of the last theme's", () => {

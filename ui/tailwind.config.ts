@@ -37,10 +37,11 @@ export default {
           foreground: 'hsl(var(--card-foreground))',
         },
       },
-      // Plain `ring`/`ring-offset` (the inputs' focus ring) in the theme's colors, not Tailwind's
-      // blue ring around a white gap.
+      // Plain `ring`/`ring-offset` (the inputs' focus ring) in the theme's colors at full opacity,
+      // as `ring-ring` is, not Tailwind's half-transparent blue ring around a white gap.
       ringColor: { DEFAULT: 'hsl(var(--ring))' },
       ringOffsetColor: { DEFAULT: 'hsl(var(--background))' },
+      ringOpacity: { DEFAULT: '1' },
     },
   },
   plugins: [tailwindcssAnimate],

@@ -91,7 +91,9 @@
     accent-color: var(--color-primary);
   }
 
-  ::placeholder {
+  /* As specific as Tailwind preflight's gray placeholder, and later, so this one wins. */
+  input::placeholder,
+  textarea::placeholder {
     color: var(--color-text-muted);
     opacity: 1;
   }

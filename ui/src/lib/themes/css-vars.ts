@@ -46,7 +46,7 @@ export function colorScheme(colors: Colors): ColorScheme {
 }
 
 /** The shadcn variable each theme color fills. */
-const SHADCN: Record<string, keyof Colors> = {
+export const SHADCN: Record<string, keyof Colors> = {
   '--background': 'background',
   '--foreground': 'foreground',
   '--card': 'surface',
