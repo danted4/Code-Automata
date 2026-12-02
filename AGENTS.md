@@ -6,7 +6,7 @@ Guidance for coding agents working in this repository.
 
 Code-Automata runs AI coding agents through a five-phase Kanban workflow, one git worktree per task and repository, inside a project the user opens: a git repository, or a workspace folder of repositories. Persistence is files on disk under that project's `.code-automata/`, never this repo's working directory.
 
-This is **3.0**: a Rust core plus a React UI in a Tauri 2 desktop app. 2.2.4 (Electron + Next.js) is on the `main-backup` branch. 3.0 owes it nothing: no migration, no compatibility, and its design decisions are not binding.
+This is **3.0**: a Rust core plus a React UI in a Tauri 2 desktop app. The Electron + Next.js app of 2.x, its releases, tags and branches are gone. 3.0 owes it nothing: no migration, no compatibility, and its design decisions are not binding.
 
 License: **MIT**. Repo: [danted4/Code-Automata](https://github.com/danted4/Code-Automata).
 

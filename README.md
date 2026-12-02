@@ -31,7 +31,7 @@ _"Ever since the first MVP was shipped, Code-Automata™ has started modifying i
 ---
 
 > [!IMPORTANT]
-> **Code-Automata 3.0** is a rewrite: a Rust core and a Tauri desktop app replace the Electron app of 2.x. It does not read 2.x task data. The last 2.x version, 2.2.4, stays on the [releases page](https://github.com/danted4/Code-Automata/releases) and its code on the [`main-backup`](https://github.com/danted4/Code-Automata/tree/main-backup) branch.
+> **Code-Automata 3.0** is a rewrite: a Rust core and a Tauri desktop app replace the Electron app of 2.x. It does not read 2.x task data. The 2.x releases are no longer offered.
 
 ## Install
 
