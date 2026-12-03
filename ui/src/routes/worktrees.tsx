@@ -220,96 +220,100 @@ export default function WorktreesPage() {
         : [];
 
   return (
-    <div data-testid="worktrees-page" className="h-screen overflow-y-auto p-6" style={pageStyle}>
-      <div className="max-w-4xl mx-auto space-y-6">
-        <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <h1 className="text-2xl font-bold">Worktrees</h1>
-          <div className="flex flex-wrap items-center gap-3">
-            <div
-              data-testid="worktrees-usage"
-              className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm"
-              style={{
-                background: 'var(--color-surface)',
-                border: '1px solid var(--color-border)',
-                color: 'var(--color-text-secondary)',
-              }}
-            >
-              <HardDrive className="w-4 h-4" />
-              <span>
-                {usage
-                  ? `Total: ${formatBytes(usage.totalBytes)}`
-                  : usageError
-                    ? 'Disk use unavailable'
-                    : 'Measuring…'}
-              </span>
+    // The top strip (pt-12) is the community links' (components/layout/community-links.tsx); only
+    // what is below it scrolls, so the list never passes under them.
+    <div data-testid="worktrees-page" className="h-screen flex flex-col pt-12" style={pageStyle}>
+      <div className="flex-1 min-h-0 overflow-y-auto px-6 pb-6">
+        <div className="max-w-4xl mx-auto space-y-6">
+          <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <h1 className="text-2xl font-bold">Worktrees</h1>
+            <div className="flex flex-wrap items-center gap-3">
+              <div
+                data-testid="worktrees-usage"
+                className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm"
+                style={{
+                  background: 'var(--color-surface)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text-secondary)',
+                }}
+              >
+                <HardDrive className="w-4 h-4" />
+                <span>
+                  {usage
+                    ? `Total: ${formatBytes(usage.totalBytes)}`
+                    : usageError
+                      ? 'Disk use unavailable'
+                      : 'Measuring…'}
+                </span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-2"
+                aria-label="Reload"
+                title="Reload"
+                data-testid="worktrees-reload"
+                onClick={() => void load()}
+                disabled={loading}
+                style={{
+                  backgroundColor: 'var(--color-surface)',
+                  borderColor: 'var(--color-border)',
+                  color: 'var(--color-text-primary)',
+                }}
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-2"
+                data-testid="worktrees-cleanup"
+                disabled={orphanList.length === 0}
+                title={orphanList.length === 0 ? 'No orphan worktrees' : undefined}
+                onClick={() => setPending({ kind: 'all' })}
+                style={{
+                  backgroundColor: 'var(--color-surface)',
+                  borderColor: 'var(--color-destructive)',
+                  color: 'var(--color-destructive)',
+                }}
+              >
+                <Trash2 className="w-4 h-4" />
+                Clean up orphans{orphanList.length > 0 ? ` (${orphanList.length})` : ''}
+              </Button>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="gap-2"
-              aria-label="Reload"
-              title="Reload"
-              data-testid="worktrees-reload"
-              onClick={() => void load()}
-              disabled={loading}
-              style={{
-                backgroundColor: 'var(--color-surface)',
-                borderColor: 'var(--color-border)',
-                color: 'var(--color-text-primary)',
-              }}
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="gap-2"
-              data-testid="worktrees-cleanup"
-              disabled={orphanList.length === 0}
-              title={orphanList.length === 0 ? 'No orphan worktrees' : undefined}
-              onClick={() => setPending({ kind: 'all' })}
-              style={{
-                backgroundColor: 'var(--color-surface)',
-                borderColor: 'var(--color-destructive)',
-                color: 'var(--color-destructive)',
-              }}
-            >
-              <Trash2 className="w-4 h-4" />
-              Clean up orphans{orphanList.length > 0 ? ` (${orphanList.length})` : ''}
-            </Button>
-          </div>
-        </header>
+          </header>
 
-        {error && (
-          <p className="text-sm" style={{ color: 'var(--color-destructive)' }}>
-            Reload failed: {error}
-          </p>
-        )}
-
-        {worktrees.length === 0 ? (
-          <div
-            data-testid="worktrees-empty"
-            className="rounded-lg border p-8 text-center space-y-2"
-            style={{ background: 'var(--color-surface)', borderColor: 'var(--color-border)' }}
-          >
-            <h2 className="text-lg font-semibold">No worktrees</h2>
-            <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-              A task gets its own worktree when it starts.
+          {error && (
+            <p className="text-sm" style={{ color: 'var(--color-destructive)' }}>
+              Reload failed: {error}
             </p>
-          </div>
-        ) : (
-          <ul data-testid="worktrees-list" className="grid gap-4 sm:grid-cols-2">
-            {worktrees.map((w) => (
-              <li key={w.taskId}>
-                <WorktreeCard
-                  worktree={w}
-                  sizeBytes={usage?.perWorktree[w.taskId]}
-                  onDelete={(taskId) => setPending({ kind: 'one', taskId })}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
+          )}
+
+          {worktrees.length === 0 ? (
+            <div
+              data-testid="worktrees-empty"
+              className="rounded-lg border p-8 text-center space-y-2"
+              style={{ background: 'var(--color-surface)', borderColor: 'var(--color-border)' }}
+            >
+              <h2 className="text-lg font-semibold">No worktrees</h2>
+              <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
+                A task gets its own worktree when it starts.
+              </p>
+            </div>
+          ) : (
+            <ul data-testid="worktrees-list" className="grid gap-4 sm:grid-cols-2">
+              {worktrees.map((w) => (
+                <li key={w.taskId}>
+                  <WorktreeCard
+                    worktree={w}
+                    sizeBytes={usage?.perWorktree[w.taskId]}
+                    onDelete={(taskId) => setPending({ kind: 'one', taskId })}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
 
       <DeleteOrphansModal

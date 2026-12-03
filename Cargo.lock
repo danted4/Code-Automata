@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "code-automata-app"
-version = "3.3.4"
+version = "3.3.5"
 dependencies = [
  "code-automata-core",
  "code-automata-server",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "code-automata-core"
-version = "3.3.4"
+version = "3.3.5"
 dependencies = [
  "jiff 1.0.3",
  "log",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "code-automata-server"
-version = "3.3.4"
+version = "3.3.5"
 dependencies = [
  "axum",
  "code-automata-core",

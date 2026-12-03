@@ -4,6 +4,16 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.3.5
+
+Where to report a problem or talk about the app. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Added
+
+- **GitHub and Discord links** at the top right of every page. GitHub opens the issues page, to report a problem; Discord opens an invite to the danted4 server, to talk about it. Both open in your browser.
+
+---
+
 ## 3.3.4
 
 Dropdowns and other system-drawn controls follow the theme. If you have an earlier 3.x installed, it offers this update when it starts.
