@@ -220,7 +220,12 @@ export default function WorktreesPage() {
         : [];
 
   return (
-    <div data-testid="worktrees-page" className="h-screen overflow-y-auto p-6" style={pageStyle}>
+    // pt-12: the top right is the community links' (components/layout/community-links.tsx).
+    <div
+      data-testid="worktrees-page"
+      className="h-screen overflow-y-auto px-6 pb-6 pt-12"
+      style={pageStyle}
+    >
       <div className="max-w-4xl mx-auto space-y-6">
         <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <h1 className="text-2xl font-bold">Worktrees</h1>

@@ -1,5 +1,6 @@
 import { createBrowserRouter, Link, Outlet } from 'react-router';
 import { ErrorBoundary } from '@/components/error-boundary';
+import { CommunityLinks } from '@/components/layout/community-links';
 import { Sidebar } from '@/components/layout/sidebar';
 import { OpenProjectGate } from '@/components/project/open-project-gate';
 import { ThemeProvider } from '@/components/theme/theme-provider';
@@ -20,6 +21,7 @@ function Layout() {
           <main className="flex-1 min-w-0 overflow-hidden pl-64">
             <Outlet />
           </main>
+          <CommunityLinks />
           <Toaster />
         </OpenProjectGate>
         <UpdateProgress />

@@ -265,7 +265,8 @@ export default function SettingsPage() {
   return (
     <div data-testid="settings-page" className="h-screen flex flex-col" style={pageStyle}>
       <header
-        className="px-6 py-4 border-b flex flex-wrap items-center justify-between gap-3"
+        // pr-48: the top right is the community links' (components/layout/community-links.tsx).
+        className="pl-6 pr-48 py-4 border-b flex flex-wrap items-center justify-between gap-3"
         style={{ borderColor: 'var(--color-border)' }}
       >
         <div>
