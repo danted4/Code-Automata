@@ -4,6 +4,19 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.3.4
+
+Dropdowns and other system-drawn controls follow the theme. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Fixed
+
+- **Dropdowns were unreadable on Windows.** The model, agent, MCP server kind and terminal dropdowns opened as a white list with white text, so only the selected option showed. They now draw in the theme's colors, and so does their list.
+- **Controls the system draws now know the theme is dark**: checkboxes, scrollbars and the corner where two meet, a text box's resize grip, and autofill. The page now tells the webview whether each theme is light or dark.
+- **The window's title bar follows the theme** instead of the system's light or dark setting (Windows showed a light title bar over a dark theme).
+- **Buttons and focus rings that kept a light-theme look**: a few buttons ("Use this file", "Replan") were dark navy on the dark theme and nearly invisible; a focused text box showed a blue ring around a white gap; hovering a plain icon button turned it near-white. They take the theme's colors now.
+
+---
+
 ## 3.3.3
 
 Planning that really grills you, and checks that stop instead of looping. If you have an earlier 3.x installed, it offers this update when it starts.

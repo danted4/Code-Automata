@@ -81,6 +81,7 @@ fn main() {
             native::reveal_folder,
             native::available_terminals,
             native::open_in_terminal,
+            native::set_window_theme,
             app_settings::get_app_settings,
             app_settings::set_app_settings,
             update::check_for_updates,

@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Textarea } from '@/components/ui/textarea';
 import { api, errorMessage } from '@/lib/api';
 import type { McpCandidate } from '@/lib/api/types/McpCandidate';
@@ -18,7 +19,6 @@ import { EMPTY_MCP_ROW, type McpRow, mcpDroppedLines, mcpRow } from '@/lib/setti
 
 const muted = { color: 'var(--color-text-muted)' };
 const errorStyle = { color: 'var(--color-destructive)' };
-const selectClass = 'h-9 rounded-md border bg-transparent px-2 text-sm';
 
 export function McpServers({
   rows,
@@ -88,17 +88,15 @@ export function McpServers({
               className="w-40"
               data-testid={`settings-mcp-name-${i}`}
             />
-            <select
+            <NativeSelect
               aria-label="Kind"
-              className={selectClass}
-              style={{ borderColor: 'var(--color-border)' }}
               value={row.type}
               onChange={(e) => set(i, { type: e.target.value === 'http' ? 'http' : 'stdio' })}
               data-testid={`settings-mcp-type-${i}`}
             >
               <option value="stdio">Program (stdio)</option>
               <option value="http">Address (HTTP)</option>
-            </select>
+            </NativeSelect>
             <Button
               variant="ghost"
               size="sm"

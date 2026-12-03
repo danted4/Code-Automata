@@ -4,7 +4,7 @@
 //! Paths the page sends are checked against the projects the server has open (`paths.rs`).
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, Theme};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -146,4 +146,14 @@ pub async fn reveal_folder(
     }
     .await;
     Ok(result.into())
+}
+
+/// The window's title bar and frame drawn light or dark as the page's theme is. Without it they
+/// follow the system's setting: a light title bar over a dark theme on Windows.
+#[tauri::command]
+pub fn set_window_theme(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+    let theme = if dark { Theme::Dark } else { Theme::Light };
+    window
+        .set_theme(Some(theme))
+        .map_err(|e| format!("could not set the window's theme: {e}"))
 }

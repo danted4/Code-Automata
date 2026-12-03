@@ -76,6 +76,17 @@ describe('native', () => {
     expect(seen).toEqual([{ seq: 3, event: { phase: 'installing', version: '3.1.1' } }]);
   });
 
+  it('sends the theme as dark or not for the title bar', async () => {
+    const { call, calls } = fakeInvoke({ set_window_theme: null });
+    const api = tauriNative(call);
+    await api.setWindowTheme('dark');
+    await api.setWindowTheme('light');
+    expect(calls).toEqual([
+      ['set_window_theme', { dark: true }],
+      ['set_window_theme', { dark: false }],
+    ]);
+  });
+
   it('turns a refused open into a failed result instead of a rejection', async () => {
     const { call } = fakeInvoke({ open_in_editor: new Error('not allowed') });
     const result = await tauriNative(call).openEditorAtPath('/x', 'cursor');

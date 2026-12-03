@@ -10,6 +10,7 @@ import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
 import {
   updateCheckMessage,
@@ -121,10 +122,8 @@ export function AppUpdates({ nativeApi }: { nativeApi: NativeApi }) {
             Opens a task's worktree; the first one found when none is chosen.
           </p>
         </div>
-        <select
+        <NativeSelect
           id="settings-terminal"
-          className="h-9 rounded-md border bg-transparent px-2 text-sm"
-          style={{ borderColor: 'var(--color-border)' }}
           value={settings?.terminal ?? ''}
           disabled={!settings}
           onChange={(e) => setTerminal(e.target.value)}
@@ -136,7 +135,7 @@ export function AppUpdates({ nativeApi }: { nativeApi: NativeApi }) {
               {t.label}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       </div>
     </div>
   );

@@ -1,10 +1,11 @@
 import { useThemeStore } from '@/store/theme-store';
+import { colorScheme } from '@/lib/themes/css-vars';
 import { Toaster as Sonner } from 'sonner';
 
 type ToasterProps = React.ComponentProps<typeof Sonner>;
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  const theme = useThemeStore((s) => (s.currentTheme === 'light' ? 'light' : 'dark'));
+  const theme = useThemeStore((s) => colorScheme(s.theme.colors));
 
   return (
     <Sonner

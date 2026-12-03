@@ -6,7 +6,7 @@ Guidance for coding agents working in this repository.
 
 Code-Automata runs AI coding agents through a five-phase Kanban workflow, one git worktree per task and repository, inside a project the user opens: a git repository, or a workspace folder of repositories. Persistence is files on disk under that project's `.code-automata/`, never this repo's working directory.
 
-This is **3.0**: a Rust core plus a React UI in a Tauri 2 desktop app. 2.2.4 (Electron + Next.js) is on the `main-backup` branch. 3.0 owes it nothing: no migration, no compatibility, and its design decisions are not binding.
+This is **3.0**: a Rust core plus a React UI in a Tauri 2 desktop app. The Electron + Next.js app of 2.x, its releases, tags and branches are gone. 3.0 owes it nothing: no migration, no compatibility, and its design decisions are not binding.
 
 License: **MIT**. Repo: [danted4/Code-Automata](https://github.com/danted4/Code-Automata).
 
@@ -76,7 +76,7 @@ CI: `.github/workflows/rust.yml` (macOS, Ubuntu, Windows) and `ui.yml` fail on a
 
 **Providers.** Claude Code, Codex, Gemini CLI, Cursor, Amp, plus `mock` for tests (never offered to users in a packaged build). Provider code lives in `crates/core/src/agent/`.
 
-**Desktop-only actions** (folder picker, open in editor, open in terminal, reveal in file manager) go through `ui/src/lib/native.ts`, which calls the app's commands (`crates/app/src/native.rs`). In a plain browser it is `null` and the UI hides those actions.
+**Desktop-only actions** (folder picker, open in editor, open in terminal, reveal in file manager, the title bar's light or dark) go through `ui/src/lib/native.ts`, which calls the app's commands (`crates/app/src/native.rs`). In a plain browser it is `null` and the UI hides those actions.
 
 **Child processes** are created with `ca_core::proc::command`, never `Command::new`: it gives them the login shell's `PATH` once the app has resolved it (`proc::set_child_path`; a Dock-launched app otherwise has the system's minimal `PATH`, and git hooks such as husky's `yarn` fail), and on Windows it sets `CREATE_NO_WINDOW`, without which the GUI app opens a console window per `git` or agent run. `crates/core/tests/no_console_windows.rs` fails on a plain `Command::new` in shipped code.
 
