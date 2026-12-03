@@ -18,10 +18,11 @@ function Layout() {
       <ThemeProvider>
         <OpenProjectGate>
           <Sidebar />
+          {/* Before main, so tab and reading order reach it where it is drawn: at the top. */}
+          <CommunityLinks />
           <main className="flex-1 min-w-0 overflow-hidden pl-64">
             <Outlet />
           </main>
-          <CommunityLinks />
           <Toaster />
         </OpenProjectGate>
         <UpdateProgress />

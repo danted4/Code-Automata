@@ -39,7 +39,7 @@ const LINKS = [
  * 4px radius, a faint card fill).
  */
 const linkClass =
-  'flex items-center gap-[5px] rounded-[4px] border border-transparent px-1.5 py-[3px] text-[11px] ' +
+  'flex items-center gap-[5px] rounded-[4px] border border-transparent px-1.5 py-[3px] text-[11px] leading-none ' +
   'text-[color:var(--color-text-muted)] transition-colors focus-visible:outline-none ' +
   'hover:border-[color:var(--color-primary)] hover:bg-[color:var(--color-surface)] hover:text-[color:var(--color-primary)] ' +
   'focus-visible:border-[color:var(--color-primary)] focus-visible:bg-[color:var(--color-surface)] focus-visible:text-[color:var(--color-primary)]';
@@ -49,7 +49,7 @@ export function CommunityLinks() {
     <nav
       aria-label="Community"
       data-testid="community-links"
-      className="fixed right-4 top-2.5 z-30 flex items-center gap-1"
+      className="fixed right-4 top-2 z-30 flex items-center gap-1"
     >
       {LINKS.map((l) => (
         <a
