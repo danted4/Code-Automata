@@ -68,7 +68,14 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        // Without `open_js_links_on_click(false)` the plugin's page script cancels every left click
+        // on a `target="_blank"` link and asks for its `open_url` command, which the page is not
+        // allowed: nothing opened. Such links take the webview's path instead (`on_navigation`).
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Quit::default())
         .manage(update::UpdateWatch::default())

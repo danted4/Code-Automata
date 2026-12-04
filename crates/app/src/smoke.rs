@@ -6,7 +6,8 @@
 //! The checks run in the page, after the UI has rendered its open-project dialog:
 //! `GET /api/providers` with the token (CORS and auth), the event stream of a scratch project up to
 //! its `hello` (a long-lived cross-origin stream), and the `available_editors` and `path_exists`
-//! commands (IPC and the path rule).
+//! commands (IPC and the path rule), and that no page script cancels a left click on a new-tab
+//! link (the app opens it in the browser).
 
 use std::time::Duration;
 
@@ -134,12 +135,30 @@ const SCRIPT: &str = r#"
     if (!Array.isArray(editors) || editors.length !== 2) throw new Error('editors: ' + JSON.stringify(editors));
     if (!(await invoke('path_exists', { path: PROJECT }))) throw new Error('path_exists refused the open project');
     if (await invoke('path_exists', { path: '/' })) throw new Error('path_exists allowed a folder outside every project');
-    return 'providers ' + JSON.stringify(list) + '; editors ' + JSON.stringify(editors);
+
+    // A left click on a new-tab link must reach the webview, which opens it in the browser; a
+    // script cancelling it (as the opener plugin's did) leaves the click doing nothing. This
+    // listener runs after any registered earlier, then cancels the click itself: nothing opens.
+    const link = document.createElement('a');
+    link.href = 'https://example.invalid/';
+    link.target = '_blank';
+    document.body.append(link);
+    let cancelled = null;
+    const seen = (e) => {
+      cancelled = e.defaultPrevented;
+      e.preventDefault();
+    };
+    window.addEventListener('click', seen);
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    window.removeEventListener('click', seen);
+    link.remove();
+    if (cancelled !== false) throw new Error('a script cancelled a left click on a new-tab link: ' + cancelled);
+    return 'providers ' + JSON.stringify(list) + '; editors ' + JSON.stringify(editors) + '; new-tab links reach the webview';
   };
   const start = () =>
     run().then(
       (detail) => invoke('smoke_report', { ok: true, detail }),
-      (e) => invoke('smoke_report', { ok: false, detail: String((e && e.stack) || e) })
+      (e) => invoke('smoke_report', { ok: false, detail: String(e) + (e && e.stack ? ' at ' + e.stack : '') })
     );
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
