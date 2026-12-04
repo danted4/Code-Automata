@@ -1,10 +1,12 @@
 import { createBrowserRouter, Link, Outlet } from 'react-router';
 import { ErrorBoundary } from '@/components/error-boundary';
+import { BrandBar } from '@/components/layout/brand';
 import { CommunityLinks } from '@/components/layout/community-links';
 import { Sidebar } from '@/components/layout/sidebar';
 import { OpenProjectGate } from '@/components/project/open-project-gate';
 import { ThemeProvider } from '@/components/theme/theme-provider';
 import { useProjectSync } from '@/store/project-sync';
+import { useSidebarStore, useSidebarWidth } from '@/store/sidebar-store';
 import { Toaster } from '@/components/ui/sonner';
 import { UpdateProgress } from '@/components/update-progress';
 import BoardPage from '@/routes/board';
@@ -13,14 +15,21 @@ import WorktreesPage from '@/routes/worktrees';
 
 function Layout() {
   useProjectSync();
+  const collapsed = useSidebarStore((s) => s.collapsed);
+  const toggled = useSidebarStore((s) => s.toggled);
+  const sidebarWidth = useSidebarWidth();
   return (
     <ErrorBoundary>
       <ThemeProvider>
         <OpenProjectGate>
           <Sidebar />
-          {/* Before main, so tab and reading order reach it where it is drawn: at the top. */}
+          {/* Before main, so tab and reading order reach them where they are drawn: at the top. */}
+          {collapsed && <BrandBar left={sidebarWidth} appear={toggled} />}
           <CommunityLinks />
-          <main className="flex-1 min-w-0 overflow-hidden pl-64">
+          <main
+            className="flex-1 min-w-0 overflow-hidden transition-[padding] duration-200"
+            style={{ paddingLeft: sidebarWidth }}
+          >
             <Outlet />
           </main>
           <Toaster />

@@ -6,7 +6,7 @@
  * the project's event stream (see store/project-sync.ts); there is no polling.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   DndContext,
   DragEndEvent,
@@ -17,16 +17,22 @@ import {
   useSensors,
 } from '@dnd-kit/core';
 import { toast } from 'sonner';
-import { Button } from '@/components/ui/button';
-import { api, errorMessage } from '@/lib/api';
+import { api } from '@/lib/api';
 import type { Phase } from '@/lib/api/types/Phase';
 import type { Task } from '@/lib/api/types/Task';
 import { PHASES } from '@/lib/task-view';
 import { act, useTaskStore } from '@/store/task-store';
 import { useSyncStore } from '@/store/project-sync';
+import { useSidebarWidth } from '@/store/sidebar-store';
+import { boardNotice, CONNECTING_GRACE_MS } from '@/lib/board-notice';
+import { TOAST_MS } from '@/lib/toast-policy';
 import { KanbanColumn } from './column';
 import { TaskCard } from './task-card';
 import { TaskDialogs } from './task-dialogs';
+import { useUnreadableToast } from './unreadable-tasks';
+
+/** The one toast that says how the board's connection is. */
+const NOTICE_TOAST = 'board-notice';
 
 export function KanbanBoard() {
   const tasks = useTaskStore((s) => s.tasks);
@@ -34,28 +40,47 @@ export function KanbanBoard() {
   const loadError = useTaskStore((s) => s.error);
   const stream = useSyncStore((s) => s.stream);
   const streamError = useSyncStore((s) => s.streamError);
-  const retryLoad = () => void useTaskStore.getState().load();
   const [activeTask, setActiveTask] = useState<Task | null>(null);
+  const sidebarWidth = useSidebarWidth();
+
+  // The connection's state as one toast at the bottom right, replaced as it changes and gone when
+  // it is fine again. A refused project or tasks that cannot load are fatal and stay; connecting
+  // shows only past the grace and goes on its own (lib/board-notice.ts, lib/toast-policy.ts).
+  const notice = boardNotice(stream, streamError, loadError);
+  const noticeKind = notice?.kind;
+  const noticeText = notice?.text;
+  useEffect(() => {
+    if (!noticeKind || !noticeText) {
+      toast.dismiss(NOTICE_TOAST);
+      return;
+    }
+    const show = () => {
+      if (noticeKind === 'connecting') {
+        toast.loading(noticeText, { id: NOTICE_TOAST, duration: TOAST_MS.connecting });
+      } else {
+        toast.error(noticeText, {
+          id: NOTICE_TOAST,
+          duration: TOAST_MS.fatal,
+          action:
+            noticeKind === 'load'
+              ? { label: 'Retry now', onClick: () => void useTaskStore.getState().load() }
+              : undefined,
+        });
+      }
+    };
+    if (noticeKind !== 'connecting') return show();
+    toast.dismiss(NOTICE_TOAST); // an earlier error is over
+    const timer = setTimeout(show, CONNECTING_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [noticeKind, noticeText]);
+  useEffect(() => () => void toast.dismiss(NOTICE_TOAST), []);
+  useUnreadableToast(skipped);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: { distance: 8 }, // a click is not a drag
     })
   );
-
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const deleteUnreadable = async (id: string) => {
-    // First click arms, second deletes: no browser dialog.
-    if (confirmDelete !== id) return setConfirmDelete(id);
-    setConfirmDelete(null);
-    try {
-      await api.tasks.remove(id);
-      toast.success('Task deleted');
-      void useTaskStore.getState().load();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    }
-  };
 
   const handleDragStart = (event: DragStartEvent) => {
     setActiveTask(tasks.find((t) => t.id === event.active.id) ?? null);
@@ -73,63 +98,17 @@ export function KanbanBoard() {
 
   return (
     <>
-      {(stream !== 'open' || loadError) && (
-        <div
-          data-testid="board-notice"
-          className="mx-4 mt-3 rounded-md border px-3 py-2 text-xs"
-          style={{ borderColor: 'var(--color-border)', color: 'var(--color-warning)' }}
-        >
-          {loadError ? (
-            <span className="flex items-center gap-2">
-              Cannot load tasks: {loadError}. Retrying…
-              <Button
-                data-testid="board-retry"
-                size="sm"
-                variant="outline"
-                className="h-6 text-xs"
-                onClick={retryLoad}
-              >
-                Retry now
-              </Button>
-            </span>
-          ) : stream === 'refused' ? (
-            `The server refused this project: ${streamError ?? 'unknown reason'}`
-          ) : (
-            'Reconnecting to the Code-Automata server…'
-          )}
-        </div>
-      )}
-      {skipped.length > 0 && (
-        <div
-          data-testid="board-unreadable"
-          className="mx-4 mt-3 rounded-md border px-3 py-2 text-xs space-y-1"
-          style={{ borderColor: 'var(--color-border)', color: 'var(--color-warning)' }}
-        >
-          <p>
-            {skipped.length} task file{skipped.length === 1 ? '' : 's'} could not be read. Fix the
-            file by hand, or delete the task:
-          </p>
-          {skipped.map((s) => (
-            <div key={s.taskId} className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate font-mono" title={s.error}>
-                {s.taskId}: {s.error}
-              </span>
-              <Button
-                data-testid={`unreadable-delete-${s.taskId}`}
-                size="sm"
-                variant="outline"
-                className="h-6 text-xs"
-                onClick={() => deleteUnreadable(s.taskId)}
-              >
-                {confirmDelete === s.taskId ? 'Delete task, worktree and branch?' : 'Delete'}
-              </Button>
-            </div>
-          ))}
-        </div>
-      )}
       <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
         {/* Extends under the fixed sidebar so columns slide under it when scrolling sideways */}
-        <div className="flex gap-4 p-4 pl-[272px] overflow-x-auto h-full -ml-64 w-[calc(100%+16rem)]">
+        <div
+          data-testid="board-columns"
+          className="flex gap-4 p-4 overflow-x-auto h-full transition-[margin,padding,width] duration-200"
+          style={{
+            paddingLeft: sidebarWidth + 16,
+            marginLeft: -sidebarWidth,
+            width: `calc(100% + ${sidebarWidth}px)`,
+          }}
+        >
           {PHASES.map((phase) => (
             <KanbanColumn
               key={phase}

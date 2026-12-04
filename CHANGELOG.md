@@ -4,6 +4,22 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.3.7
+
+A sidebar that closes to a rail of icons, the author beside the name, and messages that no longer push the board down. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Added
+
+- **Close the sidebar.** A small tab halfway down its right edge closes it to a thin rail of icons (each named when you hover it) and opens it again; the app remembers which. Closed, it gives the board about 200px more, so Done needs less scrolling sideways. The tab takes New Task's color, dimmed.
+- **"by danted4" beside the version.** The sidebar now opens with the app's icon, **Code-Automata**, then "v3.3.7 · by danted4" and the tagline. The version opens its release on GitHub, "danted4" the author's GitHub profile. While the sidebar is closed, the same line sits at the top left of every page, across from GitHub and Discord; it fades in once the sidebar has closed.
+
+### Changed
+
+- **Messages are toasts at the bottom right**, instead of a strip above the board or the worktree list that pushed everything down: connecting to the server, the server refusing the project, tasks that cannot be loaded, task files that cannot be read (with their Delete buttons), and a failed reload of the worktrees. Connecting shows only if it takes more than a moment.
+- **Toasts go on their own unless the problem is fatal.** Most stay 6 seconds (they stayed 4), connecting 8, the unreadable task files 12; a refused project or tasks that cannot be loaded stay until fixed. Every toast has a close button.
+
+---
+
 ## 3.3.6
 
 Clicking a link opens it in your browser. If you have an earlier 3.x installed, it offers this update when it starts.

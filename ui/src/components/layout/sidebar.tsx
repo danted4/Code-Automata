@@ -1,12 +1,24 @@
 /**
  * Sidebar Navigation
  *
- * Left sidebar with project navigation and tools (matching Code-Automata)
+ * The left sidebar: the brand, the project, the pages, the theme and New Task. The chevron tab on
+ * its right edge closes it to a rail of icons (each named in its tooltip) and opens it again; the
+ * choice is kept (store/sidebar-store.ts). While it is closed the brand moves to the page's top
+ * left (`BrandBar`, mounted in router.tsx).
  */
 
 import { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router';
-import { LayoutDashboard, Settings, GitBranch, Plus, FolderOpen } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  FolderOpen,
+  GitBranch,
+  LayoutDashboard,
+  Plus,
+  Settings,
+  type LucideIcon,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { NewTaskModal } from '@/components/tasks/new-task-modal';
@@ -16,6 +28,8 @@ import { useProjectStore } from '@/store/project-store';
 import { api } from '@/lib/api';
 import { useTaskStore } from '@/store/task-store';
 import { hasWorktrees } from '@/lib/review-summary';
+import { BrandLockup, BrandLogo, OWNER, TAGLINE } from '@/components/layout/brand';
+import { SIDEBAR_OPEN_WIDTH, useSidebarStore, useSidebarWidth } from '@/store/sidebar-store';
 
 /** Fetches worktree count for the current project. Refetches when projectPath or worktreeRefreshKey changes. */
 function useWorktreeCount(): number {
@@ -59,214 +73,283 @@ const projectLinks = [
 
 const toolLinks = [{ href: '/worktrees', label: 'Git Worktrees', icon: GitBranch }];
 
+function navTestId(label: string): string {
+  return `nav-${label.toLowerCase().replace(/\s+/g, '-')}`;
+}
+
+const sectionTitle = 'text-xs font-semibold uppercase';
+const muted = { color: 'var(--color-text-muted)' };
+
+/** One page link: icon and label, or only the icon (named in its tooltip) in the rail. */
+function NavItem({
+  href,
+  label,
+  icon: Icon,
+  active,
+  collapsed,
+  count = 0,
+}: {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  active: boolean;
+  collapsed: boolean;
+  count?: number;
+}) {
+  return (
+    <Link
+      to={href}
+      data-testid={navTestId(label)}
+      aria-label={collapsed ? (count > 0 ? `${label} (${count})` : label) : undefined}
+      title={collapsed ? label : undefined}
+      className={
+        'relative flex items-center rounded-lg text-sm transition-colors ' +
+        'hover:bg-[color:var(--color-background)] hover:text-[color:var(--color-text-primary)] ' +
+        (collapsed ? 'h-9 w-9 justify-center' : 'gap-3 px-3 py-2')
+      }
+      style={{
+        background: active ? 'var(--color-background)' : undefined,
+        color: active ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
+      }}
+    >
+      <Icon className="w-4 h-4 shrink-0" />
+      {!collapsed && <span className="min-w-0 flex-1">{label}</span>}
+      {count > 0 && (
+        <Badge
+          data-testid="sidebar-worktree-count"
+          variant="secondary"
+          className={
+            collapsed
+              ? 'absolute -right-1 -top-1 h-4 min-w-[1rem] justify-center px-1 py-0 text-[10px] leading-none'
+              : 'shrink-0 min-w-[1.25rem] justify-center px-1.5 py-0 text-xs'
+          }
+          style={{
+            background: 'var(--color-primary)',
+            color: 'var(--color-primary-text)',
+            border: 'none',
+          }}
+          aria-label={collapsed ? undefined : `${count} worktrees`}
+        >
+          {count}
+        </Badge>
+      )}
+    </Link>
+  );
+}
+
 export function Sidebar() {
   const { pathname } = useLocation();
   const [isNewTaskModalOpen, setIsNewTaskModalOpen] = useState(false);
   const [isOpenProjectModalOpen, setIsOpenProjectModalOpen] = useState(false);
   const projectPath = useProjectStore((s) => s.projectPath);
   const worktreeCount = useWorktreeCount();
+  const collapsed = useSidebarStore((s) => s.collapsed);
+  const toggled = useSidebarStore((s) => s.toggled);
+  const toggle = useSidebarStore((s) => s.toggle);
+  // After an open or close the new content fades in once the sidebar has moved (globals.css); the
+  // old content goes at once. The open content keeps its full width meanwhile, so it never wraps.
+  const appear = toggled ? 'sidebar-appear-soon' : '';
+  const width = useSidebarWidth();
+  const projectName = projectPath ? projectPath.split(/[/\\]/).pop() || projectPath : null;
+
+  const newTask = () => {
+    if (!projectPath) {
+      setIsOpenProjectModalOpen(true);
+    } else {
+      setIsNewTaskModalOpen(true);
+    }
+  };
+  const primary = {
+    background: 'var(--color-primary)',
+    color: 'var(--color-primary-text)',
+  };
+  const primaryHover = {
+    onMouseEnter: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.currentTarget.style.background = 'var(--color-primary-hover)';
+    },
+    onMouseLeave: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.currentTarget.style.background = 'var(--color-primary)';
+    },
+  };
+  const links = (list: typeof projectLinks) =>
+    list.map((link) => (
+      <NavItem
+        key={link.href}
+        {...link}
+        active={pathname === link.href}
+        collapsed={collapsed}
+        count={link.href === '/worktrees' ? worktreeCount : 0}
+      />
+    ));
 
   return (
     <>
       <aside
         data-testid="sidebar"
-        className="fixed left-0 top-0 bottom-0 w-64 flex flex-col h-screen z-20"
+        data-collapsed={collapsed}
+        className="fixed left-0 top-0 bottom-0 flex flex-col h-screen z-20 transition-[width] duration-200"
         style={{
+          width,
           background: 'var(--color-surface)',
           color: 'var(--color-foreground)',
         }}
       >
-        {/* Header */}
-        <div
-          data-testid="sidebar-header"
-          className="p-4 border-b"
-          style={{ borderColor: 'var(--color-border)' }}
-        >
-          <h1
-            className="text-lg font-bold flex items-baseline gap-1.5 flex-wrap"
-            style={{ color: 'var(--color-text-primary)' }}
-          >
-            Code-Automata
-            <span
-              data-testid="sidebar-version"
-              className="text-xs font-normal"
-              style={{ color: 'var(--color-text-muted)' }}
+        {collapsed ? (
+          <div key="rail" className={`flex flex-1 min-h-0 flex-col ${appear}`}>
+            {/* The rail: every control as an icon, named in its tooltip. */}
+            <div
+              data-testid="sidebar-header"
+              className="flex justify-center py-3 border-b"
+              style={{ borderColor: 'var(--color-border)' }}
             >
-              v{__APP_VERSION__}
-            </span>
-          </h1>
-          <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-            Autonomous AI agents
-          </p>
-        </div>
-
-        {/* Navigation */}
-        <nav className="flex-1 overflow-y-auto">
-          {/* Project Section */}
-          <div data-testid="project-section" className="p-3">
-            <div className="flex items-center justify-between mb-2 px-2">
-              <h2
-                className="text-xs font-semibold uppercase"
-                style={{ color: 'var(--color-text-muted)' }}
+              <Link
+                to="/"
+                aria-label="Code-Automata: Kanban Board"
+                title={`Code-Automata v${__APP_VERSION__} · by ${OWNER}\n${TAGLINE}`}
+                className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                Project
-              </h2>
+                <BrandLogo className="h-9 w-9" />
+              </Link>
+            </div>
+            <nav className="flex-1 overflow-y-auto flex flex-col items-center gap-1 py-3">
               <button
                 type="button"
                 onClick={() => setIsOpenProjectModalOpen(true)}
-                className="p-1 rounded hover:opacity-80"
-                title="Open Project"
+                data-testid="sidebar-open-project"
+                aria-label="Open Project"
+                title={projectPath ? `Open Project\nOpen now: ${projectPath}` : 'Open Project'}
+                className="flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-[color:var(--color-background)]"
+                style={muted}
               >
-                <FolderOpen className="w-3.5 h-3.5" style={{ color: 'var(--color-text-muted)' }} />
+                <FolderOpen className="w-4 h-4" />
               </button>
-            </div>
-            {projectPath && (
-              <p
-                className="text-xs px-2 mb-2 truncate"
-                style={{ color: 'var(--color-text-muted)' }}
-                title={projectPath}
+              <div className="my-1 h-px w-6" style={{ background: 'var(--color-border)' }} />
+              {links(projectLinks)}
+              <div className="my-1 h-px w-6" style={{ background: 'var(--color-border)' }} />
+              {links(toolLinks)}
+            </nav>
+            <div
+              className="flex flex-col items-center gap-2 border-t py-3"
+              style={{ borderColor: 'var(--color-border)' }}
+            >
+              <ThemeSwitcher compact />
+              <Button
+                data-testid="new-task-button"
+                onClick={newTask}
+                aria-label="New Task"
+                title="New Task"
+                className="h-9 w-9 p-0"
+                style={primary}
+                {...primaryHover}
               >
-                {projectPath.split(/[/\\]/).pop() || projectPath}
-              </p>
-            )}
-            <div className="space-y-1">
-              {projectLinks.map((link) => {
-                const Icon = link.icon;
-                const isActive = pathname === link.href;
-
-                return (
-                  <Link
-                    key={link.href}
-                    to={link.href}
-                    data-testid={`nav-${link.label.toLowerCase().replace(/\s+/g, '-')}`}
-                    className="flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors"
-                    style={{
-                      background: isActive ? 'var(--color-background)' : 'transparent',
-                      color: isActive ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
-                    }}
-                    onMouseEnter={(e) => {
-                      if (!isActive) {
-                        e.currentTarget.style.background = 'var(--color-background)';
-                        e.currentTarget.style.color = 'var(--color-text-primary)';
-                      }
-                    }}
-                    onMouseLeave={(e) => {
-                      if (!isActive) {
-                        e.currentTarget.style.background = 'transparent';
-                        e.currentTarget.style.color = 'var(--color-text-secondary)';
-                      }
-                    }}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span>{link.label}</span>
-                  </Link>
-                );
-              })}
+                <Plus className="w-4 h-4" />
+              </Button>
             </div>
           </div>
-
-          {/* Tools Section */}
-          <div data-testid="tools-section" className="p-3">
-            <h2
-              className="text-xs font-semibold uppercase mb-2 px-2"
-              style={{ color: 'var(--color-text-muted)' }}
+        ) : (
+          <div
+            key="open"
+            className={`flex flex-1 min-h-0 flex-col shrink-0 ${appear}`}
+            style={{ width: SIDEBAR_OPEN_WIDTH }}
+          >
+            {/* Header */}
+            <div
+              data-testid="sidebar-header"
+              className="p-4 border-b"
+              style={{ borderColor: 'var(--color-border)' }}
             >
-              Tools
-            </h2>
-            <div className="space-y-1">
-              {toolLinks.map((link) => {
-                const Icon = link.icon;
-                const isActive = pathname === link.href;
-                const showWorktreeBadge = link.href === '/worktrees' && worktreeCount > 0;
+              <BrandLockup />
+            </div>
 
-                return (
-                  <Link
-                    key={link.href}
-                    to={link.href}
-                    data-testid={`nav-${link.label.toLowerCase().replace(/\s+/g, '-').replace('/', '-')}`}
-                    className="flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors"
-                    style={{
-                      background: isActive ? 'var(--color-background)' : 'transparent',
-                      color: isActive ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
-                    }}
-                    onMouseEnter={(e) => {
-                      if (!isActive) {
-                        e.currentTarget.style.background = 'var(--color-background)';
-                        e.currentTarget.style.color = 'var(--color-text-primary)';
-                      }
-                    }}
-                    onMouseLeave={(e) => {
-                      if (!isActive) {
-                        e.currentTarget.style.background = 'transparent';
-                        e.currentTarget.style.color = 'var(--color-text-secondary)';
-                      }
-                    }}
+            {/* Navigation */}
+            <nav className="flex-1 overflow-y-auto">
+              {/* Project Section */}
+              <div data-testid="project-section" className="p-3">
+                <div className="flex items-center justify-between mb-2 px-2">
+                  <h2 className={sectionTitle} style={muted}>
+                    Project
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setIsOpenProjectModalOpen(true)}
+                    data-testid="sidebar-open-project"
+                    className="p-1 rounded hover:opacity-80"
+                    title="Open Project"
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="min-w-0 flex-1">{link.label}</span>
-                    {showWorktreeBadge && (
-                      <Badge
-                        data-testid="sidebar-worktree-count"
-                        variant="secondary"
-                        className="shrink-0 min-w-[1.25rem] justify-center px-1.5 py-0 text-xs"
-                        style={{
-                          background: 'var(--color-primary)',
-                          color: 'var(--color-primary-text)',
-                          border: 'none',
-                        }}
-                        aria-label={`${worktreeCount} worktrees`}
-                      >
-                        {worktreeCount}
-                      </Badge>
-                    )}
-                  </Link>
-                );
-              })}
+                    <FolderOpen className="w-3.5 h-3.5" style={muted} />
+                  </button>
+                </div>
+                {projectName && (
+                  <p className="text-xs px-2 mb-2 truncate" style={muted} title={projectPath ?? ''}>
+                    {projectName}
+                  </p>
+                )}
+                <div className="space-y-1">{links(projectLinks)}</div>
+              </div>
+
+              {/* Tools Section */}
+              <div data-testid="tools-section" className="p-3">
+                <h2 className={`${sectionTitle} mb-2 px-2`} style={muted}>
+                  Tools
+                </h2>
+                <div className="space-y-1">{links(toolLinks)}</div>
+              </div>
+            </nav>
+
+            {/* Footer */}
+            <div className="border-t" style={{ borderColor: 'var(--color-border)' }}>
+              {/* Theme Switcher */}
+              <div className="p-4 border-b" style={{ borderColor: 'var(--color-border)' }}>
+                <h3 className={`${sectionTitle} mb-3`} style={muted}>
+                  Theme
+                </h3>
+                <ThemeSwitcher />
+              </div>
+
+              {/* New Task Button */}
+              <div className="p-4">
+                <Button
+                  data-testid="new-task-button"
+                  onClick={newTask}
+                  className="w-full font-medium"
+                  style={primary}
+                  {...primaryHover}
+                >
+                  <Plus className="w-4 h-4 mr-2" />
+                  New Task
+                </Button>
+              </div>
             </div>
           </div>
-        </nav>
+        )}
 
-        {/* Footer */}
-        <div className="border-t" style={{ borderColor: 'var(--color-border)' }}>
-          {/* Theme Switcher */}
-          <div className="p-4 border-b" style={{ borderColor: 'var(--color-border)' }}>
-            <h3
-              className="text-xs font-semibold uppercase mb-3"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              Theme
-            </h3>
-            <ThemeSwitcher />
-          </div>
-
-          {/* New Task Button */}
-          <div className="p-4">
-            <Button
-              data-testid="new-task-button"
-              onClick={() => {
-                if (!projectPath) {
-                  setIsOpenProjectModalOpen(true);
-                } else {
-                  setIsNewTaskModalOpen(true);
-                }
-              }}
-              className="w-full font-medium"
-              style={{
-                background: 'var(--color-primary)',
-                color: 'var(--color-primary-text)',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = 'var(--color-primary-hover)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'var(--color-primary)';
-              }}
-            >
-              <Plus className="w-4 h-4 mr-2" />
-              New Task
-            </Button>
-          </div>
-        </div>
+        {/* Close or open: a small tab inside the right edge, halfway down, never over the page. */}
+        <button
+          type="button"
+          onClick={toggle}
+          data-testid="sidebar-toggle"
+          aria-label={collapsed ? 'Open the sidebar' : 'Close the sidebar'}
+          aria-expanded={!collapsed}
+          title={collapsed ? 'Open the sidebar' : 'Close the sidebar'}
+          className={
+            'group absolute right-0 top-1/2 -translate-y-1/2 z-10 flex h-12 w-4 items-center ' +
+            'justify-center overflow-hidden rounded-l-md focus-visible:outline-none ' +
+            'focus-visible:ring-1 focus-visible:ring-[color:var(--color-primary)]'
+          }
+          style={{ color: 'var(--color-primary)' }}
+        >
+          {/* New Task's color, dimmed so it does not compete with it; brighter on hover. */}
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 opacity-25 transition-opacity group-hover:opacity-45 group-focus-visible:opacity-45"
+            style={{ background: 'var(--color-primary)' }}
+          />
+          {collapsed ? (
+            <ChevronRight className="relative w-3.5 h-3.5" />
+          ) : (
+            <ChevronLeft className="relative w-3.5 h-3.5" />
+          )}
+        </button>
 
         {/* Soft shadow - gradient overlays content area only, no hard edge on sidebar */}
         <div
