@@ -4,6 +4,16 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.3.6
+
+Clicking a link opens it in your browser. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Fixed
+
+- **Clicking a link did nothing in the app.** The GitHub and Discord links at the top right, a pull request's link in Human Review and links in a plan opened only through the right-click menu's "Open Link"; a plain click was swallowed. A click now opens them in your default browser.
+
+---
+
 ## 3.3.5
 
 Where to report a problem or talk about the app. If you have an earlier 3.x installed, it offers this update when it starts.

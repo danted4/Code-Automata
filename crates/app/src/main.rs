@@ -68,7 +68,15 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        // Without `open_js_links_on_click(false)` the plugin's page script cancels every left click
+        // on a `target="_blank"` link and asks for its `open_url` command, which the page is not
+        // allowed: nothing opened. Such links reach `on_new_window` instead, other links
+        // `on_navigation`; both open web links outside (`open_outside`).
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Quit::default())
         .manage(update::UpdateWatch::default())
@@ -233,11 +241,19 @@ fn is_app_page(url: &Url) -> bool {
 
 /// Web links (a pull request, a link in a plan) open in the default browser, never in the app.
 fn open_outside(app: &AppHandle, url: &Url) {
-    if matches!(url.scheme(), "http" | "https")
+    if opens_outside(url)
         && let Err(e) = app.opener().open_url(url.as_str(), None::<&str>)
     {
         log::warn!("could not open {url}: {e}");
     }
+}
+
+/// An `http(s)` link that is not one of the app's own pages. On Windows those are
+/// `http://tauri.localhost/…`: a relative link in a plan (rendered `target="_blank"`) or a
+/// Ctrl- or Shift-click on the sidebar asks for a new window there, and the browser must not get
+/// a page that cannot load outside the app. Such a request opens nothing.
+fn opens_outside(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && !is_app_page(url)
 }
 
 #[cfg(test)]
@@ -258,6 +274,22 @@ mod tests {
         assert!(!ok("tauri://evil/index.html"));
         assert!(!ok("file:///etc/passwd"));
         assert_eq!(ok("http://localhost:5173/"), cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn only_web_links_off_the_app_open_in_the_browser() {
+        let out = |s: &str| opens_outside(&Url::parse(s).unwrap());
+        assert!(out("https://github.com/danted4/Code-Automata/issues"));
+        assert!(out("https://discord.gg/m2DGuDDx3b"));
+        assert!(out("http://example.com/"));
+        assert_eq!(out("http://tauri.localhost/src/main.rs"), !cfg!(windows));
+        assert!(!out("tauri://localhost/src/main.rs"));
+        assert_eq!(
+            out("http://localhost:5173/settings"),
+            !cfg!(debug_assertions)
+        );
+        assert!(!out("mailto:someone@example.com"));
+        assert!(!out("file:///etc/passwd"));
     }
 
     #[test]
