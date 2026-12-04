@@ -68,6 +68,9 @@ export function KanbanBoard() {
       } else {
         toast.error(noticeText, {
           id: NOTICE_TOAST,
+          // Sonner merges an update into the toast of the same id: without this a connecting
+          // toast turned error would keep its spinner instead of the error icon.
+          icon: undefined,
           duration: TOAST_MS.fatal,
           action:
             noticeKind === 'load'
