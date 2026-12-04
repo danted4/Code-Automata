@@ -7,7 +7,8 @@
 //! `GET /api/providers` with the token (CORS and auth), the event stream of a scratch project up to
 //! its `hello` (a long-lived cross-origin stream), and the `available_editors` and `path_exists`
 //! commands (IPC and the path rule), and that no page script cancels a left click on a new-tab
-//! link (the app opens it in the browser).
+//! link. That last one only shows the click reaches the webview: the check cancels it itself, so
+//! `on_new_window` and `open_outside` (unit-tested in `main.rs`) do not run and nothing opens.
 
 use std::time::Duration;
 
@@ -152,13 +153,14 @@ const SCRIPT: &str = r#"
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     window.removeEventListener('click', seen);
     link.remove();
-    if (cancelled !== false) throw new Error('a script cancelled a left click on a new-tab link: ' + cancelled);
+    if (cancelled === null) throw new Error('the click on a new-tab link never reached the window (propagation stopped)');
+    if (cancelled) throw new Error('a script cancelled a left click on a new-tab link');
     return 'providers ' + JSON.stringify(list) + '; editors ' + JSON.stringify(editors) + '; new-tab links reach the webview';
   };
   const start = () =>
     run().then(
       (detail) => invoke('smoke_report', { ok: true, detail }),
-      (e) => invoke('smoke_report', { ok: false, detail: String(e) + (e && e.stack ? ' at ' + e.stack : '') })
+      (e) => invoke('smoke_report', { ok: false, detail: e && e.stack && !e.stack.includes(String(e)) ? String(e) + ' at ' + e.stack : String((e && e.stack) || e) })
     );
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
