@@ -36,6 +36,7 @@ import {
 } from '@/lib/settings-form';
 import { useProjectStore } from '@/store/project-store';
 import { useSyncStore } from '@/store/project-sync';
+import { useSidebarStore } from '@/store/sidebar-store';
 
 const pageStyle = { background: 'var(--color-background)', color: 'var(--color-text-primary)' };
 const muted = { color: 'var(--color-text-muted)' };
@@ -159,6 +160,7 @@ function workspaceRepos(r: SettingsResponse): string[] {
 
 export default function SettingsPage() {
   const projectPath = useProjectStore((s) => s.projectPath);
+  const collapsed = useSidebarStore((s) => s.collapsed);
   const [loaded, setLoaded] = useState<SettingsResponse | null>(null);
   const [form, setForm] = useState<SettingsForm | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -265,8 +267,9 @@ export default function SettingsPage() {
   return (
     <div data-testid="settings-page" className="h-screen flex flex-col" style={pageStyle}>
       <header
-        // pr-48: the top right is the community links' (components/layout/community-links.tsx).
-        className="pl-6 pr-48 py-4 border-b flex flex-wrap items-center justify-between gap-3"
+        // pr-48: the top right is the community links' (components/layout/community-links.tsx);
+        // pt-10 while the sidebar is closed: the top left is then the brand's (BrandBar).
+        className={`pl-6 pr-48 ${collapsed ? 'pt-10' : 'pt-4'} pb-4 border-b flex flex-wrap items-center justify-between gap-3`}
         style={{ borderColor: 'var(--color-border)' }}
       >
         <div>

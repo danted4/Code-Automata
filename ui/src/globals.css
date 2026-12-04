@@ -165,3 +165,32 @@
     opacity: 0.5;
   }
 }
+
+/* The sidebar's open and close (components/layout/sidebar.tsx): the text goes at once, and what
+   takes its place fades in once the sidebar has moved: the rail's icons and the open sidebar's
+   content soon after, the brand at the page's top left half a second later. */
+@keyframes sidebar-appear {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sidebar-appear-soon {
+  animation: sidebar-appear 200ms ease-out 180ms both;
+}
+
+.sidebar-appear-late {
+  animation: sidebar-appear 450ms ease-out 500ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-appear-soon,
+  .sidebar-appear-late {
+    animation: none;
+  }
+}

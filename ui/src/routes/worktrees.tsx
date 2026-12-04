@@ -57,6 +57,9 @@ function lines(messages: string[]) {
   return <span style={{ whiteSpace: 'pre-line' }}>{messages.join('\n')}</span>;
 }
 
+/** The one toast saying a reload failed. */
+const RELOAD_TOAST = 'worktrees-reload';
+
 /** Deleting: one orphan (a card's Delete) or all of them (cleanup). */
 type Pending = { kind: 'one'; taskId: string } | { kind: 'all' } | null;
 
@@ -103,6 +106,18 @@ export default function WorktreesPage() {
     setError(null);
     if (projectPath) void load();
   }, [projectPath, load]);
+
+  // A reload that failed over a list already shown: a toast at the bottom right, not a line
+  // above the list (which would push it down). Nothing loaded yet is the page's own notice below.
+  const reloadError = worktrees !== null ? error : null;
+  useEffect(() => {
+    if (reloadError) {
+      toast.error(`Could not reload the worktrees: ${reloadError}`, { id: RELOAD_TOAST });
+    } else {
+      toast.dismiss(RELOAD_TOAST);
+    }
+  }, [reloadError]);
+  useEffect(() => () => void toast.dismiss(RELOAD_TOAST), []);
 
   const afterDelete = useCallback(() => {
     useProjectStore.getState().incrementWorktreeRefresh();
@@ -282,12 +297,6 @@ export default function WorktreesPage() {
               </Button>
             </div>
           </header>
-
-          {error && (
-            <p className="text-sm" style={{ color: 'var(--color-destructive)' }}>
-              Reload failed: {error}
-            </p>
-          )}
 
           {worktrees.length === 0 ? (
             <div
