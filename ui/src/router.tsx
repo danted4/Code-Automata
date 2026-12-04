@@ -27,7 +27,7 @@ function Layout() {
           {collapsed && <BrandBar left={sidebarWidth} appear={toggled} />}
           <CommunityLinks />
           <main
-            className="flex-1 min-w-0 overflow-hidden transition-[padding] duration-200"
+            className="flex-1 min-w-0 overflow-hidden transition-[padding] duration-200 motion-reduce:transition-none"
             style={{ paddingLeft: sidebarWidth }}
           >
             <Outlet />

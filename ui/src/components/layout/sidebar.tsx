@@ -102,15 +102,20 @@ function NavItem({
       data-testid={navTestId(label)}
       aria-label={collapsed ? (count > 0 ? `${label} (${count})` : label) : undefined}
       title={collapsed ? label : undefined}
+      // The inactive colors are classes, not inline styles, so the hover classes can win.
       className={
         'relative flex items-center rounded-lg text-sm transition-colors ' +
-        'hover:bg-[color:var(--color-background)] hover:text-[color:var(--color-text-primary)] ' +
+        (active
+          ? ''
+          : 'text-[color:var(--color-text-secondary)] hover:bg-[color:var(--color-background)] ' +
+            'hover:text-[color:var(--color-text-primary)] ') +
         (collapsed ? 'h-9 w-9 justify-center' : 'gap-3 px-3 py-2')
       }
-      style={{
-        background: active ? 'var(--color-background)' : undefined,
-        color: active ? 'var(--color-text-primary)' : 'var(--color-text-secondary)',
-      }}
+      style={
+        active
+          ? { background: 'var(--color-background)', color: 'var(--color-text-primary)' }
+          : undefined
+      }
     >
       <Icon className="w-4 h-4 shrink-0" />
       {!collapsed && <span className="min-w-0 flex-1">{label}</span>}
@@ -187,7 +192,7 @@ export function Sidebar() {
       <aside
         data-testid="sidebar"
         data-collapsed={collapsed}
-        className="fixed left-0 top-0 bottom-0 flex flex-col h-screen z-20 transition-[width] duration-200"
+        className="fixed left-0 top-0 bottom-0 flex flex-col h-screen z-20 transition-[width] duration-200 motion-reduce:transition-none"
         style={{
           width,
           background: 'var(--color-surface)',

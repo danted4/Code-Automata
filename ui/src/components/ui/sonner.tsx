@@ -22,6 +22,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
           description: 'group-[.toast]:text-muted-foreground',
           actionButton: 'group-[.toast]:bg-primary group-[.toast]:text-primary-foreground',
           cancelButton: 'group-[.toast]:bg-muted group-[.toast]:text-muted-foreground',
+          // The theme's, not sonner's own black circle.
+          closeButton:
+            '!bg-[color:var(--color-surface)] !text-[color:var(--color-text-secondary)] !border-[color:var(--color-border)] hover:!text-[color:var(--color-text-primary)]',
         },
         style: {
           background: 'var(--color-surface)',

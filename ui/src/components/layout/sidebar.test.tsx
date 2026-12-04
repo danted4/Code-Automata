@@ -64,6 +64,15 @@ describe('Sidebar', () => {
     expect(useSidebarStore.getState().collapsed).toBe(false);
   });
 
+  it('colors an inactive link by class, so hovering it can change its color', () => {
+    const { get } = renderSidebar();
+    const settings = get('nav-settings')!;
+    expect(settings.style.color).toBe('');
+    expect(settings.className).toContain('hover:text-[color:var(--color-text-primary)]');
+    const board = get('nav-kanban-board')!; // the current page
+    expect(board.style.color).toBe('var(--color-text-primary)');
+  });
+
   it('keeps the chevron inside its own edge, never over the page', () => {
     const { get } = renderSidebar();
     const toggle = get('sidebar-toggle')!;

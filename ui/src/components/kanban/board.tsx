@@ -24,6 +24,8 @@ import { PHASES } from '@/lib/task-view';
 import { act, useTaskStore } from '@/store/task-store';
 import { useSyncStore } from '@/store/project-sync';
 import { useSidebarWidth } from '@/store/sidebar-store';
+import { useProjectStore } from '@/store/project-store';
+import { Loader2 } from 'lucide-react';
 import { boardNotice, CONNECTING_GRACE_MS } from '@/lib/board-notice';
 import { TOAST_MS } from '@/lib/toast-policy';
 import { KanbanColumn } from './column';
@@ -46,7 +48,8 @@ export function KanbanBoard() {
   // The connection's state as one toast at the bottom right, replaced as it changes and gone when
   // it is fine again. A refused project or tasks that cannot load are fatal and stay; connecting
   // shows only past the grace and goes on its own (lib/board-notice.ts, lib/toast-policy.ts).
-  const notice = boardNotice(stream, streamError, loadError);
+  const projectOpen = useProjectStore((s) => s.projectPath !== null);
+  const notice = boardNotice(projectOpen, stream, streamError, loadError);
   const noticeKind = notice?.kind;
   const noticeText = notice?.text;
   useEffect(() => {
@@ -56,14 +59,27 @@ export function KanbanBoard() {
     }
     const show = () => {
       if (noticeKind === 'connecting') {
-        toast.loading(noticeText, { id: NOTICE_TOAST, duration: TOAST_MS.connecting });
+        // Not `toast.loading`: sonner never closes that one and gives it no close button.
+        toast(noticeText, {
+          id: NOTICE_TOAST,
+          duration: TOAST_MS.connecting,
+          icon: <Loader2 className="h-4 w-4 animate-spin" />,
+        });
       } else {
         toast.error(noticeText, {
           id: NOTICE_TOAST,
           duration: TOAST_MS.fatal,
           action:
             noticeKind === 'load'
-              ? { label: 'Retry now', onClick: () => void useTaskStore.getState().load() }
+              ? {
+                  label: 'Retry now',
+                  onClick: (e) => {
+                    // Sonner closes a toast after its action unless told not to: a retry that
+                    // fails the same way would leave the board empty with nothing saying why.
+                    e.preventDefault();
+                    void useTaskStore.getState().load();
+                  },
+                }
               : undefined,
         });
       }
@@ -102,7 +118,7 @@ export function KanbanBoard() {
         {/* Extends under the fixed sidebar so columns slide under it when scrolling sideways */}
         <div
           data-testid="board-columns"
-          className="flex gap-4 p-4 overflow-x-auto h-full transition-[margin,padding,width] duration-200"
+          className="flex gap-4 p-4 overflow-x-auto h-full transition-[margin,padding,width] duration-200 motion-reduce:transition-none"
           style={{
             paddingLeft: sidebarWidth + 16,
             marginLeft: -sidebarWidth,

@@ -20,10 +20,13 @@ export type BoardNotice =
 export const CONNECTING_GRACE_MS = 1500;
 
 export function boardNotice(
+  projectOpen: boolean,
   stream: StreamState,
   streamError: string | null,
   loadError: string | null
 ): BoardNotice | null {
+  // Without a project there is no stream to wait for (it stays `closed`).
+  if (!projectOpen) return null;
   if (loadError) return { kind: 'load', text: `Cannot load tasks: ${loadError}. Retrying…` };
   if (stream === 'refused') {
     return {
