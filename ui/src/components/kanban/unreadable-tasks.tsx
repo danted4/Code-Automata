@@ -1,8 +1,9 @@
 /**
  * Task files the server could not read, as a toast at the bottom right (never a strip above the
- * columns, which would push the board down). Not fatal, so it goes after a while; it comes back
- * when the board is opened again or the list of broken files changes. Each can be deleted there:
- * the first click arms, the second deletes the task, its worktree and branch (no browser dialog).
+ * columns, which would push the board down). Their tasks are missing from the board, so it stays
+ * until no file is broken; closed by its ×, it comes back when the board is opened again or the
+ * list of broken files changes. Each can be deleted there: the first click arms, the second
+ * deletes the task, its worktree and branch (no browser dialog).
  */
 
 import { useEffect, useState } from 'react';
@@ -71,7 +72,7 @@ export function useUnreadableToast(skipped: SkippedFile[]) {
     }
     toast.warning(unreadableTitle(skipped.length), {
       id: TOAST_ID,
-      duration: TOAST_MS.actionable,
+      duration: TOAST_MS.untilFixed,
       description: <UnreadableTasks skipped={skipped} />,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is `skipped`'s content

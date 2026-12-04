@@ -16,7 +16,7 @@ A sidebar that closes to a rail of icons, the author beside the name, and messag
 ### Changed
 
 - **Messages are toasts at the bottom right**, instead of a strip above the board or the worktree list that pushed everything down: connecting to the server, the server refusing the project, tasks that cannot be loaded, task files that cannot be read (with their Delete buttons), and a failed reload of the worktrees. Connecting shows only if it takes more than a moment.
-- **Toasts go on their own unless the problem is fatal.** Most stay 6 seconds (they stayed 4), connecting 8, the unreadable task files 12; a refused project or tasks that cannot be loaded stay until fixed. Every toast has a close button.
+- **Toasts go on their own unless something stays broken.** Most stay 6 seconds (they stayed 4) and connecting 8; a refused project, tasks that cannot be loaded and task files that cannot be read stay until fixed. Every toast has a close button.
 
 ---
 
