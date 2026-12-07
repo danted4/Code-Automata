@@ -21,7 +21,7 @@ Effort control for every agent that has one, a start without the white flash, an
 - **Review raised again what it had already settled.** The final review now sees the findings already closed or accepted, raises them again only if the problem is back (then reopens them), and closes another reviewer's repeat with the finding it repeats. Development gets what a repeat saw along with the finding it joined.
 - **Review agents left large files in /tmp** (a 635 MB browser install, throwaway scripts). They now keep them in their run's own folder, which goes when the run ends, and install browsers in the test tool's own cache.
 - **Tool calls the permission check refused went unseen.** Each run's log lists them, and those refused to a review show beside the findings in the details and in Human Review, so a review that could not try something says why.
-- **A dev server started by an agent kept running after the task** (on macOS and Linux). Whatever a run leaves running is stopped when it ends, and its log names it.
+- **A dev server started by an agent kept running after the task** (on macOS and Linux). Agents are now told to stop the servers and watchers they start, and whatever a run still leaves running in the task's worktree is stopped when it ends, even when the run was paused or cut off, and its log names it. Shared helpers such as build caches, Gradle daemons, ssh connections and your browser are left alone.
 
 ---
 

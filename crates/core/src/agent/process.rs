@@ -199,6 +199,7 @@ pub(crate) async fn spawn(
         total_timeout: req.total_timeout,
         result_grace: req.result_grace,
         kill_grace: req.kill_grace,
+        cwd: req.cwd.clone(),
         session_id: spec.session_id.clone(),
         reaped: false,
         _files: files,
@@ -279,6 +280,8 @@ struct Supervisor {
     total_timeout: Option<Duration>,
     result_grace: Duration,
     kill_grace: Duration,
+    /// The run's working folder: what it left running is stopped only inside it.
+    cwd: std::path::PathBuf,
     session_id: Option<String>,
     /// The agent process has been waited for (its pid and process group id may be reused).
     reaped: bool,
@@ -495,7 +498,13 @@ impl Supervisor {
         // carries its scratch folder's name: stop it now, before the folder goes with `self`.
         let left_running = match &self._scratch {
             Some(scratch) => {
-                crate::proc::stop_escaped(scratch.path(), self.child.id(), self.kill_grace).await
+                crate::proc::stop_escaped(
+                    scratch.path(),
+                    self.child.id(),
+                    &self.cwd,
+                    self.kill_grace,
+                )
+                .await
             }
             None => Vec::new(),
         };

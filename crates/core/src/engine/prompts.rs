@@ -134,6 +134,11 @@ fn dev_rules(ctx: &PromptContext<'_>) -> String {
          - Change files with {}, never with shell heredocs, `sed` or scripts that rewrite files: \
          a text replacement that does not match changes nothing and says nothing.\n\
          - {SCRATCH_RULE} {TOOLS_RULE}\n\
+         - Before you answer, stop every server, watcher or other background process you started \
+         in this run (by the pid you got when you started it); if one must keep running, say \
+         which and why in the handoff. Whatever a run leaves running in the worktree is stopped \
+         when it ends, also when it is paused or resumed, so start what you need again rather \
+         than trusting a server from an earlier run.\n\
          - Read the whole function you change, not only the lines you touch, and question the \
          code beside your change too.\n\
          - For each new call that can fail, decide what the user sees when it does, and test that \
@@ -1067,9 +1072,10 @@ where you can (command-line tools such as a browser driver may be on the PATH). 
 something cannot be tried, look for another way in: a module import on a dev server, a \
 throwaway test, a script. You may edit files to prove a point (revert a fix and watch its test \
 fail, add a throwaway test): everything you change is discarded after your review, and fixes \
-are made in a separate dev step. Nothing a development run started is still running: start your \
-own server if you need one. Stop only the processes you started; never kill whatever holds a \
-port.\n\nReport each new problem once, as a finding: `fix` when it must be fixed, with the \
+are made in a separate dev step. A development run's servers are normally stopped when it ends: \
+start your own if you need one, and stop it, with anything else you started, before you answer. \
+If its port is still taken, find out what holds it (it may be an old build of this task) before \
+you trust it; never kill a process you did not start.\n\nReport each new problem once, as a finding: `fix` when it must be fixed, with the \
 `file`, `line` and the concrete `scenario` you confirmed (by reading the code or running \
 something; drop what you could not confirm, or make it a `note`); `person` for what only a \
 person can settle (a product choice, something needing real hardware or an account), after you \
@@ -1350,6 +1356,9 @@ mod tests {
         let claude = dev(&t, &t.subtasks[1], None, &ctx(Provider::Claude));
         assert!(claude.contains("Change files with the Edit and Write tools"));
         assert!(claude.contains("$CODE_AUTOMATA_SCRATCH"));
+        assert!(
+            claude.contains("stop every server, watcher or other background process you started")
+        );
         assert!(claude.contains("fails on the old code"));
         assert!(claude.contains("`unverified`"));
         assert!(dev(&t, &t.subtasks[1], None, &ctx(Provider::Codex)).contains("apply_patch"));
@@ -1443,6 +1452,7 @@ mod tests {
         // Review runs keep their throwaway files in their scratch folder too.
         assert!(review.contains("$CODE_AUTOMATA_SCRATCH"));
         assert!(review.contains("Do not attach to the user's own running browser"));
+        assert!(review.contains("stop it, with anything else you started, before you answer"));
         assert!(
             review.contains(
                 "throwaway test the project's test runner must find goes in the worktree"

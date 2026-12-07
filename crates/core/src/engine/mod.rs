@@ -388,8 +388,10 @@ fn resume_run(t: &mut Task) {
 /// The suffixes of the files a run writes beside its log (`CommandSpec::files`).
 const RUN_FILE_SUFFIXES: [&str; 3] = [".mcp.json", ".schema.json", ".gemini-settings.json"];
 
-/// Delete run files left in `tasks/*/runs/`, and the scratch folders their markers name.
-async fn sweep_run_files(tasks_dir: &std::path::Path) {
+/// Delete run files left in `tasks/*/runs/`, and the scratch folders their markers name. A marker
+/// left by a crash is the only record of the value what that run left running carries, so that is
+/// stopped first, inside the task's worktree (`proc::stop_escaped`).
+async fn sweep_run_files(tasks_dir: &std::path::Path, worktrees_dir: &std::path::Path) {
     let Ok(mut tasks) = tokio::fs::read_dir(tasks_dir).await else {
         return;
     };
@@ -402,6 +404,22 @@ async fn sweep_run_files(tasks_dir: &std::path::Path) {
             if RUN_FILE_SUFFIXES.iter().any(|s| name.ends_with(s)) {
                 let _ = tokio::fs::remove_file(file.path()).await;
             } else if name.ends_with(crate::proc::SCRATCH_MARKER_SUFFIX) {
+                if let Ok(folder) = tokio::fs::read_to_string(file.path()).await {
+                    let within = worktrees_dir.join(task.file_name());
+                    let stopped = crate::proc::stop_escaped(
+                        std::path::Path::new(folder.trim()),
+                        None,
+                        &within,
+                        std::time::Duration::from_secs(2),
+                    )
+                    .await;
+                    if !stopped.is_empty() {
+                        log::info!(
+                            "stopped what a run cut short left running: {}",
+                            stopped.join(", ")
+                        );
+                    }
+                }
                 crate::proc::sweep_scratch(&file.path());
             }
         }
@@ -513,7 +531,7 @@ impl Engine {
         let inner = Arc::new(inner);
         // The lock is ours, so no run of this project is going: files a crash or a forced quit
         // left beside the run logs (MCP configs with their secrets, schemas) go now.
-        sweep_run_files(&inner.project.tasks_dir()).await;
+        sweep_run_files(&inner.project.tasks_dir(), &inner.project.worktrees_dir()).await;
         if let Ok(list) = inner.store.list().await {
             for task in &list.tasks {
                 if let Some(run) = &task.run
