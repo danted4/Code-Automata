@@ -1452,17 +1452,40 @@ async fn execute(
     let outcome = outcome.unwrap_or_else(stopped_outcome);
     // What the run cost, by phase (only some CLIs report it).
     let kind = task.run.as_ref().map_or(RunKind::Dev, |r| r.kind);
-    let cost = outcome.cost_usd;
     let finished = matches!(outcome.kind, OutcomeKind::Completed);
+    let reported = outcome.cost_usd.filter(|c| c.is_finite() && *c >= 0.0);
+    let session = outcome.session_id.clone();
+    let mut counted = outcome.cost_usd;
     // Bookkeeping only: a task deleted meanwhile, say, must not turn the run into a failure.
     if let Err(e) = inner
         .update(ctx.id, |t| {
+            // A session's runs report its running total: count only what this run added.
+            let cost = match (reported, session.as_deref()) {
+                (Some(total), Some(id)) => Some(t.usage.session_cost(id, total)),
+                _ => outcome.cost_usd,
+            };
+            // Only sessions a later run may resume keep their totals: this one (its repair
+            // turn), the run's, and the planning session.
+            let keep: Vec<String> = session
+                .iter()
+                .cloned()
+                .chain(t.run.as_ref().and_then(|r| r.session_id.clone()))
+                .chain(t.planning.discussion.session.as_ref().map(|s| s.id.clone()))
+                .collect();
+            t.usage
+                .keep_sessions(&keep.iter().map(String::as_str).collect::<Vec<_>>());
             t.usage.for_kind(kind).add(cost, finished);
+            counted = cost;
             Ok(())
         })
         .await
     {
         log::warn!("task {}: could not record the run's cost: {e}", ctx.id);
+    }
+    if let (Some(total), Some(own)) = (reported, counted)
+        && (total - own).abs() > f64::EPSILON
+    {
+        events_log.cost(own, total).await;
     }
     Ok(outcome)
 }

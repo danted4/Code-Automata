@@ -1005,6 +1005,76 @@ async fn planning_with_approval_discusses_waits_revises_and_leaves_no_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_session_counts_only_what_each_run_added() {
+    let env = Env::new().await;
+    // Like Claude Code, the mock reports the session's running total.
+    let costing = |mut step: Value, total: f64| {
+        step["result"]["costUsd"] = json!(total);
+        step
+    };
+    let agent = env.agent(
+        1,
+        vec![
+            json!({ "whenPrompt": "# Planning: discussion turn 1", "steps": [
+                costing(structured(turn_question("D-1", "Cursor or offset?")), 1.0)
+            ]}),
+            json!({ "whenPrompt": "# Planning: discussion turn 2", "steps": [
+                costing(structured(turn_done(&[("D-1", "Cursor or offset?", "cursor")])), 1.5)
+            ]}),
+            json!({ "whenPrompt": "# Planning: implementation plan", "steps": [
+                costing(structured(json!({ "plan": PLAN })), 2.25)
+            ]}),
+            // A dev answer that cannot be read gets a repair turn in the same session.
+            json!({ "whenPrompt": "Your answer could not be used", "steps": [
+                costing(dev_answer("dev-1"), 0.6)
+            ]}),
+            json!({ "whenPrompt": "(dev-1)", "steps": [
+                { "result": { "text": "not an answer", "costUsd": 0.4 } }
+            ]}),
+        ],
+    );
+    let engine = env.engine().await;
+    let task = engine.create_task("Cost", "", agent, true).await.unwrap();
+    run_to_end(&engine, &task.id).await;
+    engine.reply(&task.id, "cursor").await.unwrap();
+    engine.wait_idle(&task.id).await;
+    engine.approve_plan(&task.id).await.unwrap();
+    engine.wait_idle(&task.id).await;
+
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.phase, Phase::HumanReview);
+    // Turns at 1.0 then 1.5, the plan at 2.25, the subtasks at 0 (below the total: nothing).
+    assert!(
+        (t.usage.planning.cost_usd - 2.25).abs() < 1e-9,
+        "{:?}",
+        t.usage
+    );
+    // The repair turn's 0.6 includes the first answer's 0.4.
+    assert!((t.usage.dev.cost_usd - 0.6).abs() < 1e-9, "{:?}", t.usage);
+    // Only sessions a later run may resume keep a total: the planning one and the last run's own,
+    // not the finished development session.
+    assert!(t.usage.sessions.len() <= 2, "{:?}", t.usage.sessions);
+    assert!(
+        t.usage.sessions.values().all(|v| (v - 0.6).abs() > 1e-9),
+        "{:?}",
+        t.usage.sessions
+    );
+
+    // A resumed run's log says what it cost itself, beside the session total.
+    let runs = env.project.tasks_dir().join(&task.id).join("runs");
+    let logs: String = std::fs::read_dir(&runs)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".events.ndjson"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert!(
+        logs.contains(r#""line":"cost","at""#) && logs.contains(r#""runUsd":0.5,"sessionUsd":1.5"#),
+        "{logs}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_plan_without_the_planning_session_gets_the_conversation_and_a_replan_starts_fresh() {
     let env = Env::new().await;
     let agent = env.agent(

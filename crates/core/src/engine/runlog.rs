@@ -64,6 +64,14 @@ pub enum RunLogLine {
         at: i64,
         text: String,
     },
+    /// What the run itself cost, when its CLI reported a session's running total instead (a
+    /// resumed session): `run_usd` is what it added, `session_usd` the total it reported.
+    Cost {
+        #[cfg_attr(feature = "ts", ts(as = "f64"))]
+        at: i64,
+        run_usd: f64,
+        session_usd: f64,
+    },
     /// The agent never started. Always the last line.
     Abandoned {
         #[cfg_attr(feature = "ts", ts(as = "f64"))]
@@ -156,6 +164,16 @@ impl RunLogWriter {
         let line = RunLogLine::Note {
             at: now_ms(),
             text: text.to_string(),
+        };
+        self.write(&line).await;
+    }
+
+    /// What the run itself cost, beside the session total its CLI reported.
+    pub async fn cost(&mut self, run_usd: f64, session_usd: f64) {
+        let line = RunLogLine::Cost {
+            at: now_ms(),
+            run_usd,
+            session_usd,
         };
         self.write(&line).await;
     }

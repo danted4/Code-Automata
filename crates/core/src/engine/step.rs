@@ -1726,6 +1726,22 @@ mod tests {
     }
 
     #[test]
+    fn a_session_counts_what_each_run_added_never_less_than_nothing() {
+        let mut u = crate::task::TaskUsage::default();
+        assert!(
+            (u.session_cost("s1", 1.0) - 1.0).abs() < 1e-9,
+            "a new session from 0"
+        );
+        assert!((u.session_cost("s1", 1.5) - 0.5).abs() < 1e-9);
+        // A run that ended at a limit reports 0: it adds nothing and keeps the last total.
+        assert_eq!(u.session_cost("s1", 0.0), 0.0);
+        assert!((u.session_cost("s1", 1.75) - 0.25).abs() < 1e-9);
+        assert!((u.session_cost("s2", 0.3) - 0.3).abs() < 1e-9);
+        u.keep_sessions(&["s2"]);
+        assert_eq!(u.sessions.keys().collect::<Vec<_>>(), ["s2"]);
+    }
+
+    #[test]
     fn a_check_out_of_time_goes_to_the_user_and_runs_again_without_rework() {
         let s = settings();
         let mut t = in_review(&["qa-1"]);

@@ -216,6 +216,26 @@ describe('eventRow and logRows', () => {
     expect(logRows(noted).at(-1)).toEqual({ type: 'note', text: 'removed after the run: x' });
     expect(logEnded(noted)).toBe(logEnded(lines));
   });
+
+  it("shows a resumed run's own cost beside the session total its CLI reported", () => {
+    const resumed: RunLogLine[] = [
+      {
+        line: 'event',
+        at: 1,
+        seq: 1,
+        event: { type: 'finished', outcome: outcome({ kind: 'completed', costUsd: 7.74 }) },
+      },
+      { line: 'cost', at: 2, runUsd: 0.21, sessionUsd: 7.74 },
+    ];
+    expect(logRows(resumed)).toEqual([
+      {
+        type: 'finished',
+        ok: true,
+        label: 'Completed',
+        detail: '$0.21 (session so far $7.74)',
+      },
+    ]);
+  });
 });
 
 describe('lastSeq', () => {

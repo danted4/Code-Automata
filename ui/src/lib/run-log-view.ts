@@ -158,14 +158,23 @@ export function summarizeInput(input: JsonValue, max = 140): string {
   return oneLine(json, max);
 }
 
-function finishedRow(outcome: Outcome): DisplayRow {
+/** What a resumed run cost itself, when its CLI reported the session's running total. */
+export type RunCost = { runUsd: number; sessionUsd: number };
+
+function dollars(usd: number): string {
+  return `$${usd.toFixed(usd < 0.01 ? 4 : 2)}`;
+}
+
+function finishedRow(outcome: Outcome, cost?: RunCost): DisplayRow {
   const problem = outcomeProblem(outcome);
   const parts: string[] = [];
   if (typeof outcome.turns === 'number') {
     parts.push(`${outcome.turns} turn${outcome.turns === 1 ? '' : 's'}`);
   }
-  if (typeof outcome.costUsd === 'number') {
-    parts.push(`$${outcome.costUsd.toFixed(outcome.costUsd < 0.01 ? 4 : 2)}`);
+  if (cost) {
+    parts.push(`${dollars(cost.runUsd)} (session so far ${dollars(cost.sessionUsd)})`);
+  } else if (typeof outcome.costUsd === 'number') {
+    parts.push(dollars(outcome.costUsd));
   }
   return {
     type: 'finished',
@@ -175,8 +184,11 @@ function finishedRow(outcome: Outcome): DisplayRow {
   };
 }
 
-/** The display row for one agent event; null for events the viewer hides (session ids). */
-export function eventRow(event: AgentEvent): DisplayRow | null {
+/**
+ * The display row for one agent event; null for events the viewer hides (session ids). `cost`,
+ * from the log's cost line, replaces a resumed run's session total with its own cost.
+ */
+export function eventRow(event: AgentEvent, cost?: RunCost): DisplayRow | null {
   switch (event.type) {
     case 'session':
       return null;
@@ -191,16 +203,18 @@ export function eventRow(event: AgentEvent): DisplayRow | null {
     case 'stderr':
       return { type: 'stderr', line: event.line };
     case 'finished':
-      return finishedRow(event.outcome);
+      return finishedRow(event.outcome, cost);
   }
 }
 
 /** The display rows for a replayed log. The start line is shown by the run list, not here. */
 export function logRows(lines: RunLogLine[]): DisplayRow[] {
   const rows: DisplayRow[] = [];
+  const costLine = lines.find((l) => l.line === 'cost');
+  const cost = costLine?.line === 'cost' ? costLine : undefined;
   for (const line of lines) {
     if (line.line === 'event') {
-      const row = eventRow(line.event);
+      const row = eventRow(line.event, cost);
       if (row) rows.push(row);
     } else if (line.line === 'abandoned') {
       rows.push({ type: 'abandoned', reason: line.reason });

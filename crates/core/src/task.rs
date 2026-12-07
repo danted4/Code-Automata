@@ -968,7 +968,7 @@ impl Usage {
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskUsage {
     #[serde(default)]
@@ -977,11 +977,30 @@ pub struct TaskUsage {
     pub dev: Usage,
     #[serde(default)]
     pub qa: Usage,
+    /// The last counted total of each session a later run may resume, by session id. A CLI that
+    /// resumes a session (Claude Code) reports the session's running total, so a resumed run
+    /// counts only what it added. Absent in task files from before 3.3.8.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sessions: BTreeMap<String, f64>,
 }
 
 impl TaskUsage {
     pub fn is_empty(&self) -> bool {
         *self == TaskUsage::default()
+    }
+
+    /// Count `total`, the running total `session` reported, against what was counted for it
+    /// before; returns the run's own cost. A session seen for the first time starts from 0, and
+    /// a total below the last one (a run that ended at a limit reports 0) adds nothing.
+    pub fn session_cost(&mut self, session: &str, total: f64) -> f64 {
+        let before = self.sessions.get(session).copied().unwrap_or(0.0);
+        self.sessions.insert(session.to_string(), total.max(before));
+        (total - before).max(0.0)
+    }
+
+    /// Forget the totals of every session but these: the ones a later run may still resume.
+    pub fn keep_sessions(&mut self, keep: &[&str]) {
+        self.sessions.retain(|id, _| keep.contains(&id.as_str()));
     }
 
     /// The usage of a run of `kind` (subtask generation counts as planning).
