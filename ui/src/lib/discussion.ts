@@ -32,10 +32,14 @@ export type DiscussionState =
 export function discussionState(task: Task): DiscussionState {
   const p = task.planning;
   if (task.phase !== 'planning' || p.stage === 'approved') return { kind: 'moved_on' };
-  if (p.stage === 'decided')
-    return isWorking(task) ? { kind: 'writing_plan' } : { kind: 'plan_stopped' };
+  const writing = (): DiscussionState =>
+    isWorking(task) ? { kind: 'writing_plan' } : { kind: 'plan_stopped' };
+  if (p.stage === 'decided') return writing();
   if (p.stage === 'plan_ready') {
-    return task.requirePlanApproval ? { kind: 'plan_ready' } : { kind: 'moved_on' };
+    // As the card and the engine see it: a plan waits for review with approval on or a hold
+    // (a replan), unless a revision of it is under way.
+    if (p.revision) return writing();
+    return task.requirePlanApproval || p.hold ? { kind: 'plan_ready' } : { kind: 'moved_on' };
   }
   const inDiscussion =
     p.stage === 'discussing' || (p.stage === 'not_started' && task.requirePlanApproval);
@@ -47,24 +51,62 @@ export function discussionState(task: Task): DiscussionState {
   return { kind: 'your_turn', question: p.discussion?.question ?? null };
 }
 
+/**
+ * Whether a halt the dialog would show is only the moment between two steps: the engine clears a
+ * step's run, writes the transcript, and only then starts the next run, so `decided` or a sent
+ * reply with no run is usually that gap, not a stop. A real halt keeps its run (paused, failed,
+ * rate-limited). The dialog shows the gap as still working until it has held a while.
+ */
+export function inStepGap(task: Task, state: DiscussionState): boolean {
+  return !task.run && (state.kind === 'stopped' || state.kind === 'plan_stopped');
+}
+
+/** What the dialog shows for a state while it may still be the gap between steps. */
+export function whileSettling(state: DiscussionState): DiscussionState {
+  if (state.kind === 'plan_stopped') return { kind: 'writing_plan' };
+  if (state.kind === 'stopped') return { kind: 'thinking' };
+  return state;
+}
+
+/** How long a run-less halt must hold before the dialog calls it one. */
+export const STEP_GAP_MS = 1500;
+
+/** The footer's sentence once the task went on without the dialog. */
+export function movedOnText(task: Task): string {
+  if (task.phase === 'planning' && task.planning.stage === 'plan_ready') {
+    return 'The plan was written without a review; the task goes on to development.';
+  }
+  if (task.phase === 'planning' && task.planning.stage === 'approved') {
+    return 'The plan is approved; the task goes on to its subtasks.';
+  }
+  return 'The discussion is over and the task has moved on.';
+}
+
 /** Whether the discussion has ended, so no reply goes in any more. */
 export function discussionEnded(state: DiscussionState): boolean {
   return !['thinking', 'your_turn', 'stopped'].includes(state.kind);
 }
 
-/** Why a run is not going, for the dialog's footer: "paused", "rate-limited, resumes at 16:05". */
-export function haltText(status: TaskStatus): string {
+/**
+ * Why a run is not going, as the footer's sentence about `subject` ("Writing the plan", "The
+ * planner"): "… is paused.", "… failed: boom.", "… is rate-limited, resumes at 16:05.".
+ */
+export function haltText(subject: string, status: TaskStatus): string {
   switch (status.kind) {
     case 'paused':
-      return 'paused';
+      return `${subject} is paused.`;
     case 'interrupted':
-      return 'interrupted (the app closed mid-step)';
-    case 'failed':
-      return status.error ? `failed: ${status.error}` : 'failed';
-    case 'rate_limited':
-      return `rate-limited, ${rateLimitText(status.resumesAt, status.estimated).toLowerCase()}`;
+      return `${subject} was interrupted (the app closed mid-step).`;
+    case 'failed': {
+      const error = status.error.trim().replace(/[.\s]+$/, '');
+      return error ? `${subject} failed: ${error}.` : `${subject} failed.`;
+    }
+    case 'rate_limited': {
+      const when = rateLimitText(status.resumesAt, status.estimated);
+      return `${subject} is rate-limited, ${when.charAt(0).toLowerCase()}${when.slice(1)}.`;
+    }
     default:
-      return 'not running';
+      return `${subject} is not running.`;
   }
 }
 

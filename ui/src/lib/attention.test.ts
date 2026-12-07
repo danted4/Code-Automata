@@ -67,5 +67,10 @@ describe('attention', () => {
     // Another task's dialog, or another dialog of this task, does not hide it.
     expect(attentionToast(thinking, asked, { taskId: 'other', view: 'discussion' })).not.toBeNull();
     expect(attentionToast(thinking, asked, { taskId: asked.id, view: 'details' })).not.toBeNull();
+    // The discussion dialog offers the written plan itself.
+    const writing = task({ planning: { stage: 'decided' } });
+    const ready = task({ planning: { stage: 'plan_ready', plan: 'p' } });
+    expect(attentionToast(writing, ready, { taskId: ready.id, view: 'discussion' })).toBeNull();
+    expect(attentionToast(writing, ready, { taskId: ready.id, view: 'details' })).not.toBeNull();
   });
 });

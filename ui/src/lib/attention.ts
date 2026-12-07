@@ -61,5 +61,9 @@ export function attentionToast(
   const now = attention(next);
   if (!now || attention(previous) === now) return null;
   if (onScreen?.taskId === next.id && onScreen.view === ATTENTION_VIEW[now]) return null;
+  // The discussion dialog itself offers the plan once it is written.
+  if (onScreen?.taskId === next.id && now === 'plan_approval' && onScreen.view === 'discussion') {
+    return null;
+  }
   return { title: ATTENTION_TEXT[now], description: next.title };
 }

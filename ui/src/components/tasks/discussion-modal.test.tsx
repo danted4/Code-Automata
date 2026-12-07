@@ -227,6 +227,43 @@ describe('DiscussionModal', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 
+  it('says the plan is being written, without a reply box, while the plan step runs', async () => {
+    const running = {
+      id: 'r',
+      kind: 'plan' as const,
+      state: 'running' as const,
+      attempt: 1,
+      startedAt: 0,
+      updatedAt: 0,
+    };
+    open(task({ planning: { stage: 'decided', discussion: { turns: 3 } }, run: running }));
+    await screen.findByTestId('discussion-writing-plan');
+    expect(screen.queryByTestId('discussion-reply')).toBeNull();
+    expect(screen.queryByTestId('discussion-stopped-action')).toBeNull();
+  });
+
+  it('shows a halted plan step with the card action as a button, at once when its run is kept', async () => {
+    const paused = {
+      id: 'r',
+      kind: 'plan' as const,
+      state: 'paused' as const,
+      attempt: 1,
+      startedAt: 0,
+      updatedAt: 0,
+    };
+    open(task({ planning: { stage: 'decided', discussion: { turns: 3 } }, run: paused }));
+    expect((await screen.findByTestId('discussion-stopped')).textContent).toBe(
+      'Writing the plan is paused.'
+    );
+    expect(screen.getByTestId('discussion-stopped-action').textContent).toBe('Resume');
+  });
+
+  it('shows the gap between steps as still writing, not as stopped', async () => {
+    open(task({ planning: { stage: 'decided', discussion: { turns: 3 } } }));
+    await screen.findByTestId('discussion-writing-plan');
+    expect(screen.queryByTestId('discussion-stopped-action')).toBeNull();
+  });
+
   it('opens the plan review from the end of the discussion', async () => {
     const user = userEvent.setup();
     open(task({ planning: { stage: 'plan_ready', plan: '# Plan' } }));

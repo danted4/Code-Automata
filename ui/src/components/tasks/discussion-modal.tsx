@@ -24,10 +24,14 @@ import type { DecisionNode } from '@/lib/api/types/DecisionNode';
 import type { DiscussionEntry } from '@/lib/api/types/DiscussionEntry';
 import {
   NODE_STATUS_LABELS,
+  STEP_GAP_MS,
   discussionEnded,
   discussionState,
   draftKey,
   haltText,
+  inStepGap,
+  movedOnText,
+  whileSettling,
   loadDraft,
   quickReply,
   replyOptions,
@@ -88,7 +92,16 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
     reload();
   }, [reload, updatedAt]);
 
-  const state = task ? discussionState(task) : null;
+  const raw = task ? discussionState(task) : null;
+  // A halt that may only be the moment between two steps shows as still working until it holds.
+  const gapKey = task && raw && inStepGap(task, raw) ? `${task.id}:${task.updatedAt}` : null;
+  const [heldGap, setHeldGap] = useState<string | null>(null);
+  useEffect(() => {
+    if (!gapKey) return;
+    const timer = setTimeout(() => setHeldGap(gapKey), STEP_GAP_MS);
+    return () => clearTimeout(timer);
+  }, [gapKey]);
+  const state = raw && gapKey && heldGap !== gapKey ? whileSettling(raw) : raw;
   const thinking = state?.kind === 'thinking';
   // The newest message sits just above the reply box: a new one scrolls the log to its end.
   useLayoutEffect(() => {
@@ -267,9 +280,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
               {state.kind === 'moved_on' && (
                 <div className="flex items-center justify-between gap-3">
                   <p className="text-sm" style={secondary} data-testid="discussion-moved-on">
-                    {task.phase === 'planning'
-                      ? 'The plan was written without a review; the task goes on to development.'
-                      : 'The discussion is over and the task has moved on.'}
+                    {movedOnText(task)}
                   </p>
                   <Button
                     variant="outline"
@@ -287,9 +298,15 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
               )}
               {(state.kind === 'stopped' || state.kind === 'plan_stopped') && action && (
                 <div className="flex items-center justify-between gap-3">
-                  <p className="text-sm" style={secondary} data-testid="discussion-stopped">
-                    {state.kind === 'plan_stopped' ? 'Writing the plan' : 'The planner'} is{' '}
-                    {haltText(status)}.
+                  <p
+                    className="text-sm line-clamp-3"
+                    style={secondary}
+                    data-testid="discussion-stopped"
+                  >
+                    {haltText(
+                      state.kind === 'plan_stopped' ? 'Writing the plan' : 'The planner',
+                      status
+                    )}
                   </p>
                   {isCommand(action) && (
                     <Button

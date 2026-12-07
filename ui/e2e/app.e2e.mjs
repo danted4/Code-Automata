@@ -95,7 +95,7 @@ test('2. plan approval: a planning discussion with a reopen, then revise and app
   // The plan takes a moment, so the dialog's "Writing the plan…" can be seen.
   const slowPlan = {
     whenPrompt: '# Planning: implementation plan',
-    steps: [{ sleepMs: 1500 }, structured({ plan: PLAN })],
+    steps: [{ sleepMs: 3000 }, structured({ plan: PLAN })],
   };
   server = await startServer(rules(1, [slowPlan]));
   await openProject(repo.path);
