@@ -44,7 +44,6 @@ import {
   reworkLabel,
   statusBadge,
   taskStatus,
-  type PrimaryAction,
 } from '@/lib/task-view';
 import {
   actionHint,
@@ -59,20 +58,13 @@ import {
 } from '@/lib/task-detail-view';
 import { useSyncStore } from '@/store/project-sync';
 import { act, useTask } from '@/store/task-store';
+import { isCommand, runTaskAction } from '@/store/task-actions';
 import { EditTaskModal } from './edit-task-modal';
 import type { TaskModalProps } from './modal-props';
 import { PlanMarkdown } from './plan-markdown';
 import { RunLog } from './run-log';
 import { DenialsNote, FindingsList } from './findings-list';
 import { verdictText } from '@/lib/findings';
-
-const COMMANDS: Partial<Record<Exclude<PrimaryAction, null>, (id: string) => Promise<Task>>> = {
-  pause: api.tasks.pause,
-  resume: api.tasks.resume,
-  retry: api.tasks.resume,
-  resume_now: api.tasks.resume,
-  start: api.tasks.start,
-};
 
 const TABS: { id: DetailTab; label: string }[] = [
   { id: 'plan', label: 'Plan' },
@@ -98,13 +90,13 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const badge = statusBadge(status);
   const rework = reworkLabel(task, reworkLimit);
   const hint = actionHint(action);
-  const command = action ? COMMANDS[action] : undefined;
+  const command = isCommand(action);
   const subtaskCount = task.subtasks?.length ?? 0;
 
   const runAction = async () => {
-    if (!command || !action) return;
+    if (!command) return;
     setBusy(true);
-    await act(() => command(task.id));
+    await runTaskAction(task.id, action);
     setBusy(false);
   };
 

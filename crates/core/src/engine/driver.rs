@@ -1413,7 +1413,7 @@ async fn execute(
             AgentEvent::Finished { outcome: o } => {
                 // Counted before the event is logged and sent, so a viewer watching live sees
                 // the run's own cost too.
-                record_finished(ctx, kind, o).await;
+                record_finished(ctx, provider, kind, o).await;
                 for p in &o.left_running {
                     events_log
                         .note(&format!("Stopped after the run, left running by it: {p}"))
@@ -1485,9 +1485,14 @@ async fn execute(
 /// Claude Code (and the mock, which plays it) reports a resumed session's running total, so only
 /// what the run added counts, and that goes on the outcome (`own_cost_usd`) for the run log. Any
 /// other CLI's cost is the run's own, counted as it comes.
-async fn record_finished(ctx: &Ctx<'_>, kind: RunKind, outcome: &mut Outcome) {
+async fn record_finished(
+    ctx: &Ctx<'_>,
+    provider: crate::task::Provider,
+    kind: RunKind,
+    outcome: &mut Outcome,
+) {
     let finished = matches!(outcome.kind, OutcomeKind::Completed);
-    let running_total = agent::reports_session_total(ctx.agent.provider);
+    let running_total = agent::reports_session_total(provider);
     let reported = outcome.cost_usd.filter(|c| c.is_finite() && *c >= 0.0);
     let session = outcome.session_id.clone();
     let denials = outcome.denials.clone();

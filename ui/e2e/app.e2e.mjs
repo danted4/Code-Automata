@@ -9,6 +9,7 @@ import path from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import {
   BASE,
+  PLAN,
   ab,
   card,
   cardAction,
@@ -91,7 +92,12 @@ test('1. open a project, create a task, run it to review, mark it done', async (
 
 test('2. plan approval: a planning discussion with a reopen, then revise and approve', async () => {
   const repo = makeRepo();
-  server = await startServer(rules(1));
+  // The plan takes a moment, so the dialog's "Writing the plan…" can be seen.
+  const slowPlan = {
+    whenPrompt: '# Planning: implementation plan',
+    steps: [{ sleepMs: 1500 }, structured({ plan: PLAN })],
+  };
+  server = await startServer(rules(1, [slowPlan]));
   await openProject(repo.path);
   await createTask('Planned', { approval: true });
 
@@ -131,15 +137,16 @@ test('2. plan approval: a planning discussion with a reopen, then revise and app
   // A free-text reply, as a discussion.
   fill('discussion-reply', 'hello, but say why the file names matter');
   click('discussion-send');
-  await until('the end of the discussion', () => exists('discussion-over'));
+  // After the last answer the dialog says the plan is being written, then offers it.
+  await until('the plan being written', () => exists('discussion-writing-plan'));
+  assert.ok(!exists('discussion-reply'), 'no reply box once the discussion is over');
   const log = js(`document.querySelector('[data-testid="discussion-log"]').innerText`);
   assert.ok(log.includes('say why the file names matter') && log.includes('Decided'), log);
-  closeDialog();
-  await until('the board', () => !exists('discussion-modal'));
-
-  await untilCard('Planned', 'plan ready', (c) => c.status === 'needs_plan_review');
-  cardAction('Planned', 'review_plan');
+  await until('the plan ready', () => exists('discussion-review-plan'));
+  assert.equal(card('Planned').status, 'needs_plan_review');
+  click('discussion-review-plan');
   await until('the plan', () => exists('plan-content'));
+  assert.ok(!exists('discussion-modal'), 'the plan review took the dialog over');
   // The plan's diagram is drawn (Mermaid loads on first use).
   await until('the diagram', () =>
     js(`!!document.querySelector('[data-testid="mermaid-diagram"] svg')`)

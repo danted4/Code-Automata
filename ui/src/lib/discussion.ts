@@ -8,7 +8,7 @@ import type { DecisionNode } from '@/lib/api/types/DecisionNode';
 import type { NodeStatus } from '@/lib/api/types/NodeStatus';
 import type { Task } from '@/lib/api/types/Task';
 import type { TurnQuestion } from '@/lib/api/types/TurnQuestion';
-import { isWorking } from '@/lib/task-view';
+import { isWorking, rateLimitText, type TaskStatus } from '@/lib/task-view';
 
 /** Where the discussion stands for the user. */
 export type DiscussionState =
@@ -16,22 +16,56 @@ export type DiscussionState =
   | { kind: 'thinking' }
   /** The planner asked; the user's reply is awaited. */
   | { kind: 'your_turn'; question: TurnQuestion | null }
-  /** The discussion is over: decided (the plan follows) or the task moved on. */
-  | { kind: 'over' }
   /** The task is halted (paused, failed, rate-limited) or not started. */
-  | { kind: 'stopped' };
+  | { kind: 'stopped' }
+  /** The discussion is decided and the planner is writing the plan. */
+  | { kind: 'writing_plan' }
+  /** The plan is written and waits for the user's review. */
+  | { kind: 'plan_ready' }
+  /** The discussion is decided but the plan step is halted (paused, failed, rate-limited). */
+  | { kind: 'plan_stopped' }
+  /** The task went on without a plan review (approval switched off) or left planning. */
+  | { kind: 'moved_on' }
+  /** There is no discussion to show (planning without plan approval, not started). */
+  | { kind: 'over' };
 
 export function discussionState(task: Task): DiscussionState {
   const p = task.planning;
+  if (task.phase !== 'planning' || p.stage === 'approved') return { kind: 'moved_on' };
+  if (p.stage === 'decided')
+    return isWorking(task) ? { kind: 'writing_plan' } : { kind: 'plan_stopped' };
+  if (p.stage === 'plan_ready') {
+    return task.requirePlanApproval ? { kind: 'plan_ready' } : { kind: 'moved_on' };
+  }
   const inDiscussion =
-    task.phase === 'planning' &&
-    (p.stage === 'discussing' || (p.stage === 'not_started' && task.requirePlanApproval));
+    p.stage === 'discussing' || (p.stage === 'not_started' && task.requirePlanApproval);
   if (!inDiscussion) return { kind: 'over' };
   if (isWorking(task)) return { kind: 'thinking' };
   if (task.run) return { kind: 'stopped' };
   if (p.stage === 'not_started') return { kind: 'stopped' };
   if (p.discussion?.pending) return { kind: 'stopped' };
   return { kind: 'your_turn', question: p.discussion?.question ?? null };
+}
+
+/** Whether the discussion has ended, so no reply goes in any more. */
+export function discussionEnded(state: DiscussionState): boolean {
+  return !['thinking', 'your_turn', 'stopped'].includes(state.kind);
+}
+
+/** Why a run is not going, for the dialog's footer: "paused", "rate-limited, resumes at 16:05". */
+export function haltText(status: TaskStatus): string {
+  switch (status.kind) {
+    case 'paused':
+      return 'paused';
+    case 'interrupted':
+      return 'interrupted (the app closed mid-step)';
+    case 'failed':
+      return status.error ? `failed: ${status.error}` : 'failed';
+    case 'rate_limited':
+      return `rate-limited, ${rateLimitText(status.resumesAt, status.estimated).toLowerCase()}`;
+    default:
+      return 'not running';
+  }
 }
 
 export const NODE_STATUS_LABELS: Record<NodeStatus, string> = {

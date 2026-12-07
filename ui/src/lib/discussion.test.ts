@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { Run } from '@/lib/api/types/Run';
 import type { Task } from '@/lib/api/types/Task';
 import {
+  discussionEnded,
   discussionState,
   draftKey,
+  haltText,
   loadDraft,
   quickReply,
   replyOptions,
@@ -56,8 +58,48 @@ describe('discussionState', () => {
     expect(discussionState({ ...asked, run: { ...running, state: 'paused' } }).kind).toBe(
       'stopped'
     );
-    expect(discussionState(task({ planning: { stage: 'plan_ready' } })).kind).toBe('over');
     expect(discussionState(task({ planning: { stage: 'not_started' } })).kind).toBe('stopped');
+    // A reply waiting for its turn with nothing running: stopped (Start continues it).
+    const pending = task({
+      planning: { stage: 'discussing', discussion: { turns: 1, pending: 'cursor' } },
+    });
+    expect(discussionState(pending).kind).toBe('stopped');
+    for (const state of ['failed', 'rate_limited', 'interrupted'] as const) {
+      expect(discussionState({ ...asked, run: { ...running, state } }).kind).toBe('stopped');
+    }
+  });
+
+  it('follows the plan after the last answer: writing it, ready, halted, or moved on', () => {
+    const decided = task({ planning: { stage: 'decided', discussion: { turns: 3 } } });
+    expect(discussionState({ ...decided, run: running }).kind).toBe('writing_plan');
+    expect(discussionState({ ...decided, run: { ...running, state: 'rate_limited' } }).kind).toBe(
+      'plan_stopped'
+    );
+    expect(discussionState(decided).kind).toBe('plan_stopped');
+    expect(discussionState(task({ planning: { stage: 'plan_ready' } })).kind).toBe('plan_ready');
+    // Approval switched off: the plan goes on without review.
+    expect(
+      discussionState(task({ requirePlanApproval: false, planning: { stage: 'plan_ready' } })).kind
+    ).toBe('moved_on');
+    expect(discussionState(task({ phase: 'in_progress' })).kind).toBe('moved_on');
+    expect(discussionState(task({ planning: { stage: 'approved' } })).kind).toBe('moved_on');
+    // The plan step sent missed decisions back: the user's turn again.
+    const missed = task({
+      planning: { stage: 'discussing', discussion: { turns: 4, question } },
+    });
+    expect(discussionState(missed).kind).toBe('your_turn');
+  });
+
+  it('takes replies only while the discussion runs, and says why a run is halted', () => {
+    expect(discussionEnded({ kind: 'your_turn', question: null })).toBe(false);
+    expect(discussionEnded({ kind: 'stopped' })).toBe(false);
+    expect(discussionEnded({ kind: 'writing_plan' })).toBe(true);
+    expect(discussionEnded({ kind: 'plan_ready' })).toBe(true);
+    expect(haltText({ kind: 'paused' })).toBe('paused');
+    expect(haltText({ kind: 'failed', error: 'boom' })).toBe('failed: boom');
+    expect(
+      haltText({ kind: 'rate_limited', resumesAt: Date.now(), estimated: false, error: '' })
+    ).toMatch(/^rate-limited, resumes at /);
   });
 });
 

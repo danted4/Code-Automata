@@ -13,7 +13,6 @@ import { GitBranch, Info, Loader2, Trash2 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { api } from '@/lib/api';
 import type { Task } from '@/lib/api/types/Task';
 import { hasWorktrees } from '@/lib/review-summary';
 import {
@@ -28,7 +27,7 @@ import {
   taskStatus,
   type TaskStatus,
 } from '@/lib/task-view';
-import { act } from '@/store/task-store';
+import { runTaskAction } from '@/store/task-actions';
 import { useSyncStore } from '@/store/project-sync';
 import { useTaskViewStore, type TaskView } from '@/store/task-view-store';
 
@@ -102,14 +101,7 @@ export function TaskCard({ task }: { task: Task }) {
         return;
     }
     setBusy(true);
-    const command = {
-      pause: api.tasks.pause,
-      resume: api.tasks.resume,
-      retry: api.tasks.resume,
-      resume_now: api.tasks.resume,
-      start: api.tasks.start,
-    }[action];
-    await act(() => command(task.id));
+    await runTaskAction(task.id, action);
     setBusy(false);
   };
 
