@@ -187,8 +187,28 @@ describe('reworkLabel and progress', () => {
       sub({ id: 'dev-3' }),
       sub({ id: 'qa-1', kind: 'qa' }),
     ];
-    expect(progress(task({ subtasks }), 'dev')).toEqual({ done: 2, total: 3 });
-    expect(progress(task({ subtasks }), 'qa')).toEqual({ done: 0, total: 1 });
+    expect(progress(task({ subtasks }), 'dev')).toEqual({ done: 2, total: 3, running: null });
+    expect(progress(task({ subtasks }), 'qa')).toEqual({ done: 0, total: 1, running: null });
+  });
+
+  it('says which kind has a subtask running now, and whether its run stopped', () => {
+    const subtasks = [
+      sub({ status: 'done' }),
+      sub({ id: 'dev-2' }),
+      sub({ id: 'qa-1', kind: 'qa' }),
+    ];
+    const run = (subtaskId: string | null, kind: 'dev' | 'qa' | 'checks', state: Run['state']) =>
+      task({
+        subtasks,
+        run: { id: 'r', kind, state, subtaskId, attempt: 1, startedAt: 0, updatedAt: 0 },
+      });
+    expect(progress(run('dev-2', 'dev', 'running'), 'dev').running).toBe('working');
+    expect(progress(run('dev-2', 'dev', 'running'), 'qa').running).toBeNull();
+    expect(progress(run('dev-2', 'dev', 'rate_limited'), 'dev').running).toBe('stopped');
+    expect(progress(run('qa-1', 'qa', 'queued'), 'qa').running).toBe('working');
+    // The checks between development and QA: no subtask is running.
+    expect(progress(run(null, 'checks', 'running'), 'qa').running).toBeNull();
+    expect(progress(run(null, 'checks', 'running'), 'dev').running).toBeNull();
   });
 });
 

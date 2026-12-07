@@ -175,12 +175,24 @@ export function reworkLabel(task: Task, settingsLimit: number | null | undefined
   return `Reworking (${round}/${reworkLimit(settingsLimit)})`;
 }
 
-export type Progress = { done: number; total: number };
+/**
+ * Finished (done or skipped) over all subtasks of a kind, and whether one of them is being worked
+ * on now (`working`) or its run stopped part-way (`stopped`: paused, interrupted, failed,
+ * rate-limited). The checks between development and QA are no subtask: `running` is null then.
+ */
+export type Progress = { done: number; total: number; running: 'working' | 'stopped' | null };
 
-/** Finished (done or skipped) over all subtasks of a kind. */
 export function progress(task: Task, kind: 'dev' | 'qa'): Progress {
   const subs = (task.subtasks ?? []).filter((s) => s.kind === kind);
-  return { done: subs.filter((s) => s.status !== 'pending').length, total: subs.length };
+  const sub = current(task);
+  const state = task.run?.state;
+  const running =
+    sub && sub.kind === kind && sub.status === 'pending' && state
+      ? state === 'queued' || state === 'running' || state === 'done'
+        ? 'working'
+        : 'stopped'
+      : null;
+  return { done: subs.filter((s) => s.status !== 'pending').length, total: subs.length, running };
 }
 
 /** Whether the task has an agent or the checks working right now. */
