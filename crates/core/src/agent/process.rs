@@ -122,7 +122,9 @@ pub(crate) async fn spawn(
     let scratch = match crate::proc::Scratch::create(Some(&marker)) {
         Ok(s) => Some(s),
         Err(e) => {
-            log::warn!("no scratch folder for this run: {e}");
+            log::warn!(
+                "no scratch folder for this run: {e}; it is given the system's temporary folder,                  where its scratch files stay after it"
+            );
             None
         }
     };

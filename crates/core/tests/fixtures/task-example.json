@@ -225,7 +225,8 @@
         "round": 2,
         "subtask": "qa-1",
         "tool": "Bash",
-        "input": "node tests/_qa2.js"
+        "input": "node tests/_qa2.js",
+        "times": 2
       }
     ]
   },
