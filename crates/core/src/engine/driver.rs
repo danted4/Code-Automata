@@ -1511,6 +1511,11 @@ async fn execute(
     {
         log::warn!("task {}: could not record the run's cost: {e}", ctx.id);
     }
+    for p in &outcome.left_running {
+        events_log
+            .note(&format!("Stopped after the run, left running by it: {p}"))
+            .await;
+    }
     for d in &outcome.denials {
         events_log
             .note(&format!(
@@ -1552,6 +1557,7 @@ fn stopped_outcome() -> Outcome {
         turns: None,
         cost_usd: None,
         denials: Vec::new(),
+        left_running: Vec::new(),
     }
 }
 

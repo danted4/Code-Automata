@@ -15,7 +15,12 @@ structured: JsonValue | null, turns: number | null, costUsd: number | null,
 /**
  * Tool calls the CLI's permission check refused; absent in logs from before 3.3.8.
  */
-denials?: Array<Denial>, } & ({ "kind": "completed" } | { "kind": "agent_error", message: string, } | { "kind": "stopped" } | { "kind": "timed_out" } | { "kind": "crashed", exitCode: number | null, } | { "kind": "rate_limited", resetsAt: number | null, message: string, 
+denials?: Array<Denial>, 
+/**
+ * What the run left running outside its process group, stopped when it ended
+ * (`proc::stop_escaped`): "node serve.js (pid 4121)".
+ */
+leftRunning?: Array<string>, } & ({ "kind": "completed" } | { "kind": "agent_error", message: string, } | { "kind": "stopped" } | { "kind": "timed_out" } | { "kind": "crashed", exitCode: number | null, } | { "kind": "rate_limited", resetsAt: number | null, message: string, 
 /**
  * Whom else the limit holds back.
  */

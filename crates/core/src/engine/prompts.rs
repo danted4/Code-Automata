@@ -1029,8 +1029,9 @@ where you can (command-line tools such as a browser driver may be on the PATH). 
 something cannot be tried, look for another way in: a module import on a dev server, a \
 throwaway test, a script. You may edit files to prove a point (revert a fix and watch its test \
 fail, add a throwaway test): everything you change is discarded after your review, and fixes \
-are made in a separate dev step. Stop only the processes you started; never kill whatever holds \
-a port.\n\nReport each new problem once, as a finding: `fix` when it must be fixed, with the \
+are made in a separate dev step. Nothing a development run started is still running: start your \
+own server if you need one. Stop only the processes you started; never kill whatever holds a \
+port.\n\nReport each new problem once, as a finding: `fix` when it must be fixed, with the \
 `file`, `line` and the concrete `scenario` you confirmed (by reading the code or running \
 something; drop what you could not confirm, or make it a `note`); `person` for what only a \
 person can settle (a product choice, something needing real hardware or an account), after you \

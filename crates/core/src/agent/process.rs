@@ -95,6 +95,7 @@ impl RunningAgent {
             turns: None,
             cost_usd: None,
             denials: Vec::new(),
+            left_running: Vec::new(),
         }
     }
 }
@@ -482,6 +483,14 @@ impl Supervisor {
             (None, None) => OutcomeKind::Crashed { exit_code },
         };
         let result = result.unwrap_or_default();
+        // Whatever the run started that left its process group (a detached dev server) still
+        // carries its scratch folder's name: stop it now, before the folder goes with `self`.
+        let left_running = match &self._scratch {
+            Some(scratch) => {
+                crate::proc::stop_escaped(scratch.path(), self.child.id(), self.kill_grace).await
+            }
+            None => Vec::new(),
+        };
         let outcome = Outcome {
             kind,
             session_id: result.session_id.or(self.session_id.take()),
@@ -490,6 +499,7 @@ impl Supervisor {
             turns: result.turns,
             cost_usd: result.cost_usd,
             denials: result.denials,
+            left_running,
         };
         let mut record = serde_json::to_value(&outcome).unwrap_or_default();
         if let Some(fields) = record.as_object_mut() {

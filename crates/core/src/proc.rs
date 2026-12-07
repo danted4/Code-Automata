@@ -210,6 +210,148 @@ async fn terminate_group(pgid: u32, grace: Duration) {
     }
 }
 
+/// What a run left running outside its process group: processes of this user whose environment
+/// still names the run's scratch folder (`CODE_AUTOMATA_SCRATCH`), such as a dev server started
+/// with `setsid` or Node's `detached: true`, which outlive the group's stop. They are stopped the
+/// same way (SIGTERM, then SIGKILL after `grace`); returns what each was ("node serve.js (pid
+/// 4121)"). Members of `group`, the agent's own group already being stopped, are left to that.
+/// Windows needs none of this: the run's Job Object ends everything it started.
+pub async fn stop_escaped(
+    scratch: &std::path::Path,
+    group: Option<u32>,
+    grace: Duration,
+) -> Vec<String> {
+    #[cfg(unix)]
+    {
+        let found = escaped(scratch, group).await;
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let pids: Vec<u32> = found.iter().map(|(pid, _)| *pid).collect();
+        stop_pids(&pids, grace).await;
+        found
+            .into_iter()
+            .map(|(pid, cmd)| {
+                let cmd: String = cmd.chars().take(120).collect();
+                format!("{cmd} (pid {pid})")
+            })
+            .collect()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (scratch, group, grace);
+        Vec::new()
+    }
+}
+
+/// This user's processes, other than this one and members of `group`, whose environment holds
+/// `CODE_AUTOMATA_SCRATCH=<scratch>`, with their command lines.
+#[cfg(unix)]
+async fn escaped(scratch: &std::path::Path, group: Option<u32>) -> Vec<(u32, String)> {
+    let needle = format!("{SCRATCH_ENV}={}", scratch.display());
+    let me = std::process::id();
+    let mut found = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(dir) = std::fs::read_dir("/proc") else {
+            return found;
+        };
+        for entry in dir.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if pid == me {
+                continue;
+            }
+            // Only the user's own processes can be read; the others are skipped.
+            let Ok(env) = std::fs::read(entry.path().join("environ")) else {
+                continue;
+            };
+            if !env.split(|b| *b == 0).any(|v| v == needle.as_bytes()) {
+                continue;
+            }
+            let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+            let pgid = stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(2))
+                .and_then(|p| p.parse::<u32>().ok());
+            if group.is_some() && pgid == group {
+                continue;
+            }
+            let cmd = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+            let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+            found.push((pid, cmd.trim().to_string()));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // macOS: `ps -E` adds the environment of the user's own processes to their command.
+        let Ok(out) = command("ps")
+            .args(["-E", "-ww", "-A", "-o", "pid=,pgid=,command="])
+            .output()
+            .await
+        else {
+            return found;
+        };
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut words = line.split_whitespace();
+            let (Some(pid), Some(pgid)) = (
+                words.next().and_then(|w| w.parse::<u32>().ok()),
+                words.next().and_then(|w| w.parse::<u32>().ok()),
+            ) else {
+                continue;
+            };
+            if pid == me || group == Some(pgid) || !words.any(|w| w == needle) {
+                continue;
+            }
+            // The command alone, without the environment.
+            let cmd = command("ps")
+                .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
+                .output()
+                .await
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            found.push((pid, cmd));
+        }
+    }
+    found
+}
+
+/// SIGTERM to each, then SIGKILL to whichever still lives after `grace`.
+#[cfg(unix)]
+async fn stop_pids(pids: &[u32], grace: Duration) {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use tokio::time::Instant;
+
+    let pid = |p: &u32| i32::try_from(*p).ok().map(Pid::from_raw);
+    for p in pids.iter().filter_map(pid) {
+        let _ = kill(p, Signal::SIGTERM);
+    }
+    let deadline = Instant::now() + grace;
+    loop {
+        let alive: Vec<Pid> = pids
+            .iter()
+            .filter_map(pid)
+            .filter(|p| kill(*p, None).is_ok())
+            .collect();
+        if alive.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            for p in alive {
+                let _ = kill(p, Signal::SIGKILL);
+            }
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The shell that runs a user's command line: `sh -c` on Unix, `cmd /D /S /C` on Windows.
 pub(crate) fn shell_command(line: &str) -> Command {
     #[cfg(unix)]

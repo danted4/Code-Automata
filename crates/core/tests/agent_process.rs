@@ -322,6 +322,39 @@ async fn a_finished_agent_is_not_held_open_by_a_leftover_child() {
     );
 }
 
+/// A dev server started with `setsid` (or Node's `detached`) leaves the agent's process group, so
+/// stopping the group misses it; it still carries the run's scratch folder in its environment.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_process_that_left_the_agents_group_is_stopped_when_the_run_ends() {
+    let m = Mock::new();
+    let pid_file = m.path("escaped.pid");
+    let detached = format!(
+        "perl -MPOSIX -e 'POSIX::setsid(); open(my $f, \">\", \"{}\"); print $f $$; close $f; \
+         exec \"sleep\", \"30\"' </dev/null >/dev/null 2>&1 &",
+        pid_file.display()
+    );
+    let req = m.request(json!({ "steps": [
+        { "spawnChild": { "command": detached, "pidFile": m.path("sh.pid").to_str().unwrap() } },
+        { "sleepMs": 300 },
+        { "result": { "text": "done" } }
+    ]}));
+    let o = start(req, &Mock::bins()).await.unwrap().wait().await;
+    assert_eq!(o.kind, OutcomeKind::Completed);
+    let pid = read_pid(&pid_file);
+    assert!(
+        wait_dead(pid).await,
+        "the detached process outlived the run"
+    );
+    assert!(
+        o.left_running
+            .iter()
+            .any(|p| p.contains("sleep") && p.contains(&format!("(pid {pid})"))),
+        "{:?}",
+        o.left_running
+    );
+}
+
 #[tokio::test]
 async fn resume_continues_the_same_session() {
     let m = Mock::new();
