@@ -880,9 +880,10 @@ fn unverified_block(task: &Task) -> String {
     )
 }
 
-/// The findings earlier rounds left open, with dev's answers, for QA to rule on: on those this
-/// subtask raised, or with `None` (the engine's review) on every one. Findings raised in this
-/// round are left out, so each reviewer's first look stays its own.
+/// The most settled findings the judge is shown, newest first kept.
+const SETTLED_SHOWN: usize = 30;
+
+/// How a ruling or an answer reads in a prompt.
 fn said_text(said: crate::task::Said) -> &'static str {
     match said {
         crate::task::Said::Fixed => "fixed",
@@ -895,6 +896,10 @@ fn said_text(said: crate::task::Said) -> &'static str {
     }
 }
 
+/// The findings earlier rounds left open, with dev's answers, for QA to rule on: on those this
+/// subtask raised, or with `None` (the engine's review) on every one. The judge also gets the
+/// settled findings (so it raises none again) and the other reviewers' findings of this round (so
+/// it can close a repeat); any other reviewer's first look at this round stays its own.
 fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
     use crate::task::{FindingKind, FindingStatus};
     let round = task.review_round();
@@ -947,7 +952,9 @@ fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
                     "Rule on every finding to fix above (notes and findings for the person need no \
                      ruling): `closed` when it is fixed (check it, do not take \
                      dev's word), `open` when it is not, `dispute_accepted` when dev's reason holds, \
-                     `duplicate` (with `of`) when it repeats another.\n",
+                     `duplicate` (with `of` set to another open finding) when it repeats one; one \
+                     that repeats a settled finding is ruled `closed` when the problem is gone, \
+                     `open` when it is not.\n",
                 );
             }
         }
@@ -965,7 +972,12 @@ fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
         .collect();
     if !settled.is_empty() {
         s.push_str("\n# Settled findings\n\n");
-        for f in &settled {
+        // The newest, so a long review stays readable.
+        let skip = settled.len().saturating_sub(SETTLED_SHOWN);
+        if skip > 0 {
+            let _ = writeln!(s, "({skip} older ones not shown.)");
+        }
+        for f in settled.iter().skip(skip) {
             let how = match f.status {
                 FindingStatus::Duplicate => format!(
                     "duplicate of {}",
@@ -985,7 +997,20 @@ fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
             let last = f
                 .history
                 .last()
-                .map(|n| format!(" Round {}, {}: {}.", n.round, n.by, n.text.trim()))
+                .map(|n| {
+                    let why = n.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let why: String = why.chars().take(200).collect();
+                    if why.is_empty() {
+                        format!(" Round {}, {}: {}.", n.round, n.by, said_text(n.said))
+                    } else {
+                        format!(
+                            " Round {}, {}: {}, {why}.",
+                            n.round,
+                            n.by,
+                            said_text(n.said)
+                        )
+                    }
+                })
                 .unwrap_or_default();
             let _ = writeln!(
                 s,
@@ -994,8 +1019,8 @@ fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
             );
         }
         s.push_str(
-            "\nThese are done: do not raise one of them again unless the code changed since it \
-             was settled (then say what changed).\n",
+            "\nThese are done: do not raise one of them again unless the problem is back in the \
+             code (then rule the settled finding `open`, saying what brought it back).\n",
         );
     }
     let fresh: Vec<&crate::task::Finding> = task
@@ -1015,8 +1040,12 @@ fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
             let _ = writeln!(s, "Raised by {} in this round.\n", f.raised_by);
         }
         s.push_str(
-            "When one of these repeats an earlier finding, open or settled, rule `duplicate` on it \
-             with `of` set to the earlier one's id; rule nothing else on them.\n",
+            "Do not raise your own copy of any of these. When one repeats an earlier finding, rule \
+             `duplicate` on it with `of` set to the earlier one's id; rule nothing else on them. \
+             Before you call one a duplicate of a settled finding, check in the code that the \
+             problem is really gone: if it is still there, rule the settled finding `open` and \
+             the new one its `duplicate`; if the code changed since and this is a different \
+             problem, leave the new one as it is.\n",
         );
     }
     s
@@ -1036,8 +1065,8 @@ port.\n\nReport each new problem once, as a finding: `fix` when it must be fixed
 something; drop what you could not confirm, or make it a `note`); `person` for what only a \
 person can settle (a product choice, something needing real hardware or an account), after you \
 tried what you could; `note` for anything worth recording that needs no action. Do not report \
-again a problem already listed under the open or settled findings: rule on it instead, and do \
-not raise a new finding for one you are ruling on in this same answer.";
+again a problem already listed among the findings shown to you: rule on it instead, and do not \
+raise a new finding for one you are ruling on in this same answer.";
 
 pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
     let done: String = task
@@ -1397,7 +1426,10 @@ mod tests {
         assert!(review.contains("# New this round from the other reviewers"));
         assert!(review.contains("F-3: the limit still is not checked"));
         assert!(review.contains("rule `duplicate` on it"));
-        assert!(review.contains("open or settled findings"));
+        assert!(review.contains("among the findings shown to you"));
+        assert!(review.contains("check in the code that the problem is really gone"));
+        assert!(review.contains("Do not raise your own copy"));
+        assert!(review.contains("unless the problem is back in the code"));
         // Review runs keep their throwaway files in their scratch folder too.
         assert!(review.contains("$CODE_AUTOMATA_SCRATCH"));
         assert!(review.contains("Never drive the user's own browser"));

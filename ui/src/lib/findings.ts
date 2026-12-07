@@ -176,8 +176,10 @@ export function raisedBy(task: Task, subtaskId: string): Finding[] {
 }
 
 /**
- * A finding's status as shown: "Duplicate of F-12", with "(closed)" when the finding it repeats
- * is settled, so a repeat that went with a closed finding does not read as open work.
+ * A finding's status as shown: "Duplicate of F-12", with the settled status of the finding it
+ * repeats ("(fixed)", "(accepted)"), so a repeat that went with a settled finding does not read as
+ * open work. The engine records a repeat against the finding it repeats in the end, so its direct
+ * target is the one to read.
  */
 export function statusLabel(f: Finding, target?: Finding): string {
   if (f.status !== 'duplicate' || !f.duplicateOf) return STATUS_LABELS[f.status];
