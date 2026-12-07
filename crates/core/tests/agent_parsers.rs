@@ -395,3 +395,46 @@ fn an_older_claude_code_that_does_not_know_a_flag_says_which_and_what_to_do() {
     assert!(StreamJson::default().finish(&["boom".into()]).is_none());
     assert!(StreamJson::amp().finish(&tail).is_none());
 }
+
+#[test]
+fn refused_tool_calls_are_read_with_their_telling_input() {
+    let mut parser = StreamJson::default();
+    let line = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": "done",
+        "session_id": "s", "num_turns": 2,
+        "permission_denials": [
+            { "tool_name": "Bash", "tool_use_id": "t1",
+              "tool_input": { "command": "cat > tests/_qa2.js <<'EOF'\nconst x = 1;\nEOF",
+                              "description": "write a throwaway test" } },
+            { "tool_name": "Write", "tool_use_id": "t2", "tool_input": { "file_path": "/tmp/a.js" } },
+            { "unexpected": true }
+        ]
+    })
+    .to_string();
+    let r = parser
+        .parse(&line)
+        .into_iter()
+        .find_map(|p| match p {
+            Parsed::Result(r) => Some(r),
+            _ => None,
+        })
+        .expect("a result");
+    assert_eq!(r.denials.len(), 2, "an entry without a tool is skipped");
+    assert_eq!(r.denials[0].tool, "Bash");
+    assert_eq!(
+        r.denials[0].input,
+        "cat > tests/_qa2.js <<'EOF' const x = 1; EOF"
+    );
+    assert_eq!(r.denials[1].input, "/tmp/a.js");
+}
+
+#[test]
+fn a_live_claude_run_with_a_refused_call_reports_it() {
+    // Captured from Claude Code 2.1.337 (`--permission-mode default`, a Bash redirection), trimmed.
+    let p = parse("claude-denied", StreamJson::default());
+    let r = p.result.unwrap();
+    assert!(r.succeeded());
+    assert_eq!(r.denials.len(), 1);
+    assert_eq!(r.denials[0].tool, "Bash");
+    assert_eq!(r.denials[0].input, "echo hello > out.txt");
+}

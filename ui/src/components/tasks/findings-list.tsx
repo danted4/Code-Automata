@@ -5,7 +5,16 @@
 
 import type { ReactNode } from 'react';
 import type { Finding } from '@/lib/api/types/Finding';
-import { KIND_LABELS, SAID_LABELS, byLabel, findingPlace, statusLabel } from '@/lib/findings';
+import type { Task } from '@/lib/api/types/Task';
+import {
+  KIND_LABELS,
+  SAID_LABELS,
+  byLabel,
+  denialGroups,
+  denialHeading,
+  findingPlace,
+  statusLabel,
+} from '@/lib/findings';
 
 const secondary = { color: 'var(--color-text-secondary)' };
 const muted = { color: 'var(--color-text-muted)' };
@@ -113,5 +122,27 @@ export function FindingsList({
         />
       ))}
     </ul>
+  );
+}
+
+/** What the permission check refused the review runs; nothing when it refused nothing. */
+export function DenialsNote({ task }: { task: Task }) {
+  const groups = denialGroups(task);
+  if (groups.length === 0) return null;
+  return (
+    <div className="space-y-1.5 text-xs" data-testid="review-denials">
+      {groups.map((g) => (
+        <div key={`${g.round}-${g.subtask}`}>
+          <p style={{ color: 'var(--color-warning)' }}>{denialHeading(g)}:</p>
+          <ul className="list-disc pl-5 font-mono" style={secondary}>
+            {g.calls.map((c, i) => (
+              <li key={i} className="break-all">
+                {c}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
   );
 }

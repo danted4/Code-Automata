@@ -5,6 +5,8 @@ import type { Task } from '@/lib/api/types/Task';
 import {
   byLabel,
   costText,
+  denialGroups,
+  denialHeading,
   decisionView,
   findingPlace,
   reviewRound,
@@ -238,5 +240,30 @@ describe('statusLabel', () => {
     expect(statusLabel(repeat, closed)).toBe('Duplicate of F-2 (fixed)');
     expect(statusLabel({ ...repeat, duplicateOf: 'F-1' }, open)).toBe('Duplicate of F-1');
     expect(statusLabel(repeat)).toBe('Duplicate of F-2');
+  });
+});
+
+describe('denialGroups', () => {
+  it('groups refused calls by round and reviewer, newest round first', () => {
+    const t = task({
+      review: {
+        reworkCount: 1,
+        findings: [],
+        denials: [
+          { round: 1, subtask: 'qa-1', tool: 'Bash', input: 'node a.js' },
+          { round: 2, subtask: 'qa-review', tool: 'Bash', input: 'node b.js' },
+          { round: 2, subtask: 'qa-review', tool: 'WebFetch', input: '' },
+        ],
+      },
+    });
+    const groups = denialGroups(t);
+    expect(groups.map((g) => [g.round, g.subtask])).toEqual([
+      [2, 'qa-review'],
+      [1, 'qa-1'],
+    ]);
+    expect(groups[0].calls).toEqual(['Bash `node b.js`', 'WebFetch']);
+    expect(denialHeading(groups[0])).toBe('qa-review was refused 2 tool calls in round 2');
+    expect(denialHeading(groups[1])).toBe('qa-1 was refused 1 tool call in round 1');
+    expect(denialGroups(task())).toEqual([]);
   });
 });

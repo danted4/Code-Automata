@@ -57,7 +57,7 @@ import {
 } from '@/lib/review-summary';
 import { PHASE_LABELS } from '@/lib/task-view';
 import { verdictText } from '@/lib/findings';
-import { FindingsList } from './findings-list';
+import { DenialsNote, FindingsList } from './findings-list';
 import { useProjectStore } from '@/store/project-store';
 import { act, useTask, useTaskStore } from '@/store/task-store';
 import type { TaskModalProps } from './modal-props';
@@ -218,6 +218,15 @@ export function HumanReviewModal({ taskId, open, onOpenChange }: TaskModalProps)
                     testId="review-findings-list"
                     findings={[...summary.openFixes, ...summary.forYou, ...summary.accepted]}
                   />
+                </section>
+              )}
+
+              {(task.review?.denials?.length ?? 0) > 0 && (
+                <section className="space-y-2">
+                  <h3 className={sectionTitle} style={{ color: 'var(--color-text-primary)' }}>
+                    What review was not allowed to try
+                  </h3>
+                  <DenialsNote task={task} />
                 </section>
               )}
 

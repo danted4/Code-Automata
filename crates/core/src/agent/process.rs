@@ -94,6 +94,7 @@ impl RunningAgent {
             structured: None,
             turns: None,
             cost_usd: None,
+            denials: Vec::new(),
         }
     }
 }
@@ -488,6 +489,7 @@ impl Supervisor {
             structured: result.structured,
             turns: result.turns,
             cost_usd: result.cost_usd,
+            denials: result.denials,
         };
         let mut record = serde_json::to_value(&outcome).unwrap_or_default();
         if let Some(fields) = record.as_object_mut() {

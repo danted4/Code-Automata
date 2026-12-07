@@ -672,6 +672,26 @@ pub struct Review {
     /// development (the program may be one the change should have added) instead of asking again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checks_rerun: bool,
+    /// Tool calls the CLI's permission check refused review runs (repair turns too), at most
+    /// `DENIALS_PER_ROUND` a round: a review that could not try something says why. Absent in
+    /// task files from before 3.3.8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denials: Vec<ReviewDenial>,
+}
+
+/// The most refused tool calls kept per review round.
+pub const DENIALS_PER_ROUND: usize = 10;
+
+/// A tool call refused to a review run, as Human Review shows it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewDenial {
+    pub round: u32,
+    /// The QA subtask whose run was refused.
+    pub subtask: String,
+    pub tool: String,
+    pub input: String,
 }
 
 /// Why the rounds stopped for the user.

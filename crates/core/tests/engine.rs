@@ -1042,6 +1042,53 @@ async fn each_run_log_starts_with_the_model_and_effort_its_command_carried() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn refused_tool_calls_are_logged_and_a_reviews_are_kept_for_human_review() {
+    let env = Env::new().await;
+    let refused = |mut step: Value, command: &str| {
+        step["result"]["denials"] = json!([
+            { "tool_name": "Bash", "tool_use_id": "t", "tool_input": { "command": command } }
+        ]);
+        step
+    };
+    let agent = env.agent(
+        1,
+        vec![
+            json!({ "whenPrompt": "(qa-1)", "steps": [
+                refused(structured(qa_pass()), "node tests/_qa2.js")
+            ]}),
+            json!({ "whenPrompt": "(dev-1)", "steps": [
+                refused(dev_answer("dev-1"), "rm -rf node_modules")
+            ]}),
+        ],
+    );
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Denied", "", agent, false)
+        .await
+        .unwrap();
+    let t = run_to_end(&engine, &task.id).await;
+    assert_eq!(t.phase, Phase::HumanReview);
+    // Only the review run's refusal is kept on the task.
+    assert_eq!(t.review.denials.len(), 1, "{:?}", t.review.denials);
+    let d = &t.review.denials[0];
+    assert_eq!(
+        (d.subtask.as_str(), d.tool.as_str(), d.input.as_str()),
+        ("qa-1", "Bash", "node tests/_qa2.js")
+    );
+    assert_eq!(d.round, t.review_round());
+    // Both are in their run's log.
+    let runs = env.project.tasks_dir().join(&task.id).join("runs");
+    let logs: String = std::fs::read_dir(&runs)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".events.ndjson"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert!(logs.contains("Denied by the permission check: Bash `node tests/_qa2.js`"));
+    assert!(logs.contains("Denied by the permission check: Bash `rm -rf node_modules`"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_session_counts_only_what_each_run_added() {
     let env = Env::new().await;
     // Like Claude Code, the mock reports the session's running total.

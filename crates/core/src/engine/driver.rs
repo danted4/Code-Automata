@@ -1463,30 +1463,61 @@ async fn execute(
     let session = outcome.session_id.clone();
     let mut counted = outcome.cost_usd;
     // Bookkeeping only: a task deleted meanwhile, say, must not turn the run into a failure.
-    if let Err(e) = inner
-        .update(ctx.id, |t| {
-            // A session's runs report its running total: count only what this run added.
-            let cost = match (reported, session.as_deref()) {
-                (Some(total), Some(id)) => Some(t.usage.session_cost(id, total)),
-                _ => outcome.cost_usd,
-            };
-            // Only sessions a later run may resume keep their totals: this one (its repair
-            // turn), the run's, and the planning session.
-            let keep: Vec<String> = session
-                .iter()
-                .cloned()
-                .chain(t.run.as_ref().and_then(|r| r.session_id.clone()))
-                .chain(t.planning.discussion.session.as_ref().map(|s| s.id.clone()))
-                .collect();
-            t.usage
-                .keep_sessions(&keep.iter().map(String::as_str).collect::<Vec<_>>());
-            t.usage.for_kind(kind).add(cost, finished);
-            counted = cost;
-            Ok(())
-        })
-        .await
+    if let Err(e) =
+        inner
+            .update(ctx.id, |t| {
+                // A session's runs report its running total: count only what this run added.
+                let cost = match (reported, session.as_deref()) {
+                    (Some(total), Some(id)) => Some(t.usage.session_cost(id, total)),
+                    _ => outcome.cost_usd,
+                };
+                // Only sessions a later run may resume keep their totals: this one (its repair
+                // turn), the run's, and the planning session.
+                let keep: Vec<String> = session
+                    .iter()
+                    .cloned()
+                    .chain(t.run.as_ref().and_then(|r| r.session_id.clone()))
+                    .chain(t.planning.discussion.session.as_ref().map(|s| s.id.clone()))
+                    .collect();
+                t.usage
+                    .keep_sessions(&keep.iter().map(String::as_str).collect::<Vec<_>>());
+                t.usage.for_kind(kind).add(cost, finished);
+                counted = cost;
+                // A review run's refused tool calls stay on the task, so Human Review can say why a
+                // review could not try something.
+                if kind == RunKind::Qa && !outcome.denials.is_empty() {
+                    let round = t.review_round();
+                    let subtask = t
+                        .run
+                        .as_ref()
+                        .and_then(|r| r.subtask_id.clone())
+                        .unwrap_or_default();
+                    let held = t.review.denials.iter().filter(|d| d.round == round).count();
+                    let room = crate::task::DENIALS_PER_ROUND.saturating_sub(held);
+                    t.review
+                        .denials
+                        .extend(outcome.denials.iter().take(room).map(|d| {
+                            crate::task::ReviewDenial {
+                                round,
+                                subtask: subtask.clone(),
+                                tool: d.tool.clone(),
+                                input: d.input.clone(),
+                            }
+                        }));
+                }
+                Ok(())
+            })
+            .await
     {
         log::warn!("task {}: could not record the run's cost: {e}", ctx.id);
+    }
+    for d in &outcome.denials {
+        events_log
+            .note(&format!(
+                "Denied by the permission check: {} `{}`",
+                d.tool, d.input
+            ))
+            .await;
     }
     if let (Some(total), Some(own)) = (reported, counted)
         && (total - own).abs() > f64::EPSILON
@@ -1520,6 +1551,7 @@ fn stopped_outcome() -> Outcome {
         structured: None,
         turns: None,
         cost_usd: None,
+        denials: Vec::new(),
     }
 }
 

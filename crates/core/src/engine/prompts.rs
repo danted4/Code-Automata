@@ -108,16 +108,23 @@ fn edit_tool(provider: Option<crate::task::Provider>) -> &'static str {
     }
 }
 
+/// Where an agent's own throwaway files go: one rule for development and review runs alike, so
+/// they cannot drift apart. Every agent run gets the folder (`proc::Scratch`).
+const SCRATCH_RULE: &str = "Keep your own scratch files (copies, notes, throwaway scripts and \
+tests) in the folder named by `CODE_AUTOMATA_SCRATCH` (`$CODE_AUTOMATA_SCRATCH`, or \
+`%CODE_AUTOMATA_SCRATCH%` on Windows), never in /tmp or anywhere else outside the worktree; a \
+throwaway script there loads the worktree's packages by their absolute path. The folder is \
+removed when this run ends, so nothing there survives a pause or a follow-up turn. A large tool \
+download, such as the browsers of a test driver, goes in that tool's own cache (Playwright's \
+default one), where the next run finds it again. Never drive the user's own browser.";
+
 /// How every dev subtask works, whatever the plan says.
 fn dev_rules(ctx: &PromptContext<'_>) -> String {
     format!(
         "\n# How to work\n\n\
          - Change files with {}, never with shell heredocs, `sed` or scripts that rewrite files: \
          a text replacement that does not match changes nothing and says nothing.\n\
-         - Keep your own scratch files (copies, notes, throwaway scripts) in the folder named by \
-         `CODE_AUTOMATA_SCRATCH` (`$CODE_AUTOMATA_SCRATCH`, or `%CODE_AUTOMATA_SCRATCH%` on \
-         Windows), never elsewhere outside the worktree. It is removed when this run ends, so \
-         nothing there survives a pause or a follow-up turn.\n\
+         - {SCRATCH_RULE}\n\
          - Read the whole function you change, not only the lines you touch, and question the \
          code beside your change too.\n\
          - For each new call that can fail, decide what the user sees when it does, and test that \
@@ -1044,7 +1051,7 @@ pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
     format!(
         "You are a QA reviewer. Verify the work below; you do not fix it.\n\n{}\n\
          # Approved plan\n\n{}\n\n# Dev work done\n\n{}\n{}{}{}{}\n\
-         # Your check: {} ({})\n\n{}\n\n{QA_RULES}{}{}",
+         # Your check: {} ({})\n\n{}\n\n{QA_RULES}\n\n{SCRATCH_RULE}{}{}",
         task_header(task, ctx),
         task.planning.plan.as_deref().unwrap_or("(no plan)"),
         if done.is_empty() {
@@ -1090,7 +1097,7 @@ pub fn qa_review(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> S
     format!(
         "You are a code reviewer. You get the task, not the plan.\n\n{}\n{}{}{}\n\
          # Your check: Engine code review ({ENGINE_REVIEW_ID})\n\n\
-         {}\n\n{method}\n\n{QA_RULES}\n\n\
+         {}\n\n{method}\n\n{QA_RULES}\n\n{SCRATCH_RULE}\n\n\
          If findings to fix remain open after your review, also give a `recommendation`: \
          another round (few left, and rounds are closing them) or a replan (many left, or the \
          same ones keep coming back), and why.{}{}",
@@ -1390,7 +1397,11 @@ mod tests {
         assert!(review.contains("F-3: the limit still is not checked"));
         assert!(review.contains("rule `duplicate` on it"));
         assert!(review.contains("open or settled findings"));
+        // Review runs keep their throwaway files in their scratch folder too.
+        assert!(review.contains("$CODE_AUTOMATA_SCRATCH"));
+        assert!(review.contains("Never drive the user's own browser"));
         let other = qa(&t, &t.subtasks[2], &PromptContext::default());
+        assert!(other.contains("$CODE_AUTOMATA_SCRATCH"));
         assert!(!other.contains("# Settled findings"), "only the judge");
         assert!(!other.contains("# New this round"));
     }

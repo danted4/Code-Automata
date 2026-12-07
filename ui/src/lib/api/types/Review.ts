@@ -2,6 +2,7 @@
 import type { Checks } from "./Checks";
 import type { Decision } from "./Decision";
 import type { Finding } from "./Finding";
+import type { ReviewDenial } from "./ReviewDenial";
 
 export type Review = { 
 /**
@@ -33,4 +34,10 @@ checksFailure?: string | null,
  * The user ran checks that could not run again: if they still cannot, the next round goes to
  * development (the program may be one the change should have added) instead of asking again.
  */
-checksRerun?: boolean, };
+checksRerun?: boolean, 
+/**
+ * Tool calls the CLI's permission check refused review runs (repair turns too), at most
+ * `DENIALS_PER_ROUND` a round: a review that could not try something says why. Absent in
+ * task files from before 3.3.8.
+ */
+denials?: Array<ReviewDenial>, };

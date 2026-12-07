@@ -63,7 +63,7 @@ import { EditTaskModal } from './edit-task-modal';
 import type { TaskModalProps } from './modal-props';
 import { PlanMarkdown } from './plan-markdown';
 import { RunLog } from './run-log';
-import { FindingsList } from './findings-list';
+import { DenialsNote, FindingsList } from './findings-list';
 import { verdictText } from '@/lib/findings';
 
 const COMMANDS: Partial<Record<Exclude<PrimaryAction, null>, (id: string) => Promise<Task>>> = {
@@ -719,6 +719,7 @@ function ReviewTab({ task }: { task: Task }) {
           Findings
         </h3>
         <FindingsList findings={review.findings ?? []} empty="No findings so far." />
+        <DenialsNote task={task} />
       </section>
     </div>
   );

@@ -21,6 +21,7 @@ fn outcome(text: &str, structured: Option<serde_json::Value>) -> Outcome {
         structured,
         turns: None,
         cost_usd: None,
+        denials: Vec::new(),
     }
 }
 

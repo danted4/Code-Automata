@@ -196,3 +196,29 @@ export function verdictText(task: Task, subtaskId: string): string | null {
   if (toFix === 0) return `${raised.length} noted`;
   return `${toFix} to fix${raised.length > toFix ? `, ${raised.length - toFix} noted` : ''}`;
 }
+
+/** The tool calls refused to one review run's subtask in one round. */
+export type DenialGroup = { round: number; subtask: string; calls: string[] };
+
+/**
+ * What the CLI's permission check refused the review runs, newest round first, one line per
+ * call ("Bash `node tests/_qa2.js`"): why a review could not try something.
+ */
+export function denialGroups(task: Task): DenialGroup[] {
+  const groups: DenialGroup[] = [];
+  for (const d of task.review?.denials ?? []) {
+    let g = groups.find((x) => x.round === d.round && x.subtask === d.subtask);
+    if (!g) {
+      g = { round: d.round, subtask: d.subtask, calls: [] };
+      groups.push(g);
+    }
+    g.calls.push(d.input ? `${d.tool} \`${d.input}\`` : d.tool);
+  }
+  return groups.sort((a, b) => b.round - a.round);
+}
+
+/** One group's heading: "qa-1 was refused 2 tool calls in round 2". */
+export function denialHeading(g: DenialGroup): string {
+  const n = g.calls.length;
+  return `${g.subtask} was refused ${n} tool call${n === 1 ? '' : 's'} in round ${g.round}`;
+}

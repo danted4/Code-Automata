@@ -163,6 +163,7 @@ impl LineParser for CursorParser {
                     turns: None,
                     cost_usd: None,
                     rate_limit,
+                    denials: Vec::new(),
                 }));
             }
             _ => {}

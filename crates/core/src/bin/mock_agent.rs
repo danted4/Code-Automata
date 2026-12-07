@@ -31,7 +31,7 @@
 //! | `{"sleepMs": n}` | pause |
 //! | `{"spawnChild": {"command", "pidFile"}}` | start `command` with `sh -c` (`cmd /C` on Windows), inheriting stdout, and write its pid |
 //! | `{"spawnChild": {"sleepMs", "pidFile"}}` | start a copy of this binary that sleeps for `sleepMs` (inheriting stdout) and write its pid; every platform |
-//! | `{"result": {"subtype", "text", "isError", "structured", "costUsd"}}` | the final result line (`costUsd`, default 0, is reported as Claude Code reports it: the session's running total) |
+//! | `{"result": {"subtype", "text", "isError", "structured", "costUsd"}}` | the final result line (`costUsd`, default 0, is reported as Claude Code reports it: the session's running total; `denials` is passed through as `permission_denials`) |
 //! | `{"rateLimit": {"inSecs": n, "type", "text"}}` | Claude's usage-limit ending: a rejected `rate_limit_event` of `type` (default `five_hour`) resetting in `n` seconds (no `inSecs`: no reset time) and an error result saying `text` (default "You've hit your session limit") |
 //! | `{"exit": n}` | exit now with code n |
 //! | `{"hang": true}` | never finish |
@@ -267,6 +267,7 @@ fn run() -> i32 {
                 "session_id": session_id,
                 "num_turns": steps.len(),
                 "total_cost_usd": result.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0),
+                "permission_denials": result.get("denials").cloned().unwrap_or_else(|| json!([])),
             }));
         } else if let Some(limit) = step.get("rateLimit") {
             let resets_at = limit.get("inSecs").and_then(Value::as_i64).map(|secs| {

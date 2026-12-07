@@ -193,6 +193,9 @@ pub struct Outcome {
     pub structured: Option<Value>,
     pub turns: Option<u32>,
     pub cost_usd: Option<f64>,
+    /// Tool calls the CLI's permission check refused; absent in logs from before 3.3.8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denials: Vec<Denial>,
 }
 
 impl Outcome {
@@ -315,6 +318,18 @@ pub struct ResultInfo {
     pub cost_usd: Option<f64>,
     /// The run ended because the CLI's usage limit was reached (see `limits`).
     pub rate_limit: Option<limits::RateLimit>,
+    /// Tool calls the CLI's permission check refused (Claude Code reports them).
+    pub denials: Vec<Denial>,
+}
+
+/// A tool call the CLI's permission check refused (Claude Code's `permission_denials`): the tool
+/// and its telling input (a command, a path), cut short.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Denial {
+    pub tool: String,
+    pub input: String,
 }
 
 impl ResultInfo {
