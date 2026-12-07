@@ -876,68 +876,141 @@ fn unverified_block(task: &Task) -> String {
 /// The findings earlier rounds left open, with dev's answers, for QA to rule on: on those this
 /// subtask raised, or with `None` (the engine's review) on every one. Findings raised in this
 /// round are left out, so each reviewer's first look stays its own.
+fn said_text(said: crate::task::Said) -> &'static str {
+    match said {
+        crate::task::Said::Fixed => "fixed",
+        crate::task::Said::Disputed => "disputed",
+        crate::task::Said::Open => "still open",
+        crate::task::Said::Closed => "closed",
+        crate::task::Said::DisputeAccepted => "dispute accepted",
+        crate::task::Said::Duplicate => "duplicate",
+        crate::task::Said::Accepted => "accepted by the user",
+    }
+}
+
 fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
+    use crate::task::{FindingKind, FindingStatus};
     let round = task.review_round();
+    let judge_id = super::step::judge(task);
+    // The judge (the engine's review, or without one the last QA subtask) rules on all.
+    let raised_by = raised_by.filter(|me| judge_id != Some(me));
     let open: Vec<&crate::task::Finding> = task
         .review
         .findings
         .iter()
-        .filter(|f| f.status == crate::task::FindingStatus::Open && f.round < round)
+        .filter(|f| f.status == FindingStatus::Open && f.round < round)
         .collect();
-    if open.is_empty() {
-        return String::new();
-    }
-    let mut s = String::from("\n# Open findings from earlier rounds\n\n");
-    for f in &open {
-        s.push_str(&super::step::finding_text(f));
-        let _ = writeln!(s, "Raised by {} in round {}.", f.raised_by, f.round);
-        for n in &f.history {
-            let said = match n.said {
-                crate::task::Said::Fixed => "fixed",
-                crate::task::Said::Disputed => "disputed",
-                crate::task::Said::Open => "still open",
-                crate::task::Said::Closed => "closed",
-                crate::task::Said::DisputeAccepted => "dispute accepted",
-                crate::task::Said::Duplicate => "duplicate",
-                crate::task::Said::Accepted => "accepted by the user",
-            };
-            let _ = writeln!(
-                s,
-                "- Round {}, {}: {said}. {}",
-                n.round,
-                n.by,
-                n.text.trim()
-            );
-        }
-        s.push('\n');
-    }
-    // The judge (the engine's review, or without one the last QA subtask) rules on all.
-    let raised_by = raised_by.filter(|me| super::step::judge(task) != Some(me));
-    match raised_by {
-        Some(me) => {
-            let mine: Vec<&str> = open
-                .iter()
-                .filter(|f| f.raised_by == me && f.kind == crate::task::FindingKind::Fix)
-                .map(|f| f.id.as_str())
-                .collect();
-            if !mine.is_empty() {
+    let mut s = String::new();
+    if !open.is_empty() {
+        s.push_str("\n# Open findings from earlier rounds\n\n");
+        for f in &open {
+            s.push_str(&super::step::finding_text(f));
+            let _ = writeln!(s, "Raised by {} in round {}.", f.raised_by, f.round);
+            for n in &f.history {
                 let _ = writeln!(
                     s,
-                    "Rule on each finding to fix that you raised ({}): `closed` when it is fixed (check it, \
-                     do not take dev's word), `open` when it is not, `dispute_accepted` when dev's \
-                     reason holds. You may rule on the others too.",
-                    mine.join(", ")
+                    "- Round {}, {}: {}. {}",
+                    n.round,
+                    n.by,
+                    said_text(n.said),
+                    n.text.trim()
+                );
+            }
+            s.push('\n');
+        }
+        match raised_by {
+            Some(me) => {
+                let mine: Vec<&str> = open
+                    .iter()
+                    .filter(|f| f.raised_by == me && f.kind == FindingKind::Fix)
+                    .map(|f| f.id.as_str())
+                    .collect();
+                if !mine.is_empty() {
+                    let _ = writeln!(
+                        s,
+                        "Rule on each finding to fix that you raised ({}): `closed` when it is fixed (check it, \
+                         do not take dev's word), `open` when it is not, `dispute_accepted` when dev's \
+                         reason holds. You may rule on the others too.",
+                        mine.join(", ")
+                    );
+                }
+            }
+            None => {
+                s.push_str(
+                    "Rule on every finding to fix above (notes and findings for the person need no \
+                     ruling): `closed` when it is fixed (check it, do not take \
+                     dev's word), `open` when it is not, `dispute_accepted` when dev's reason holds, \
+                     `duplicate` (with `of`) when it repeats another.\n",
                 );
             }
         }
-        None => {
-            s.push_str(
-                "Rule on every finding to fix above (notes and findings for the person need no \
-                 ruling): `closed` when it is fixed (check it, do not take \
-                 dev's word), `open` when it is not, `dispute_accepted` when dev's reason holds, \
-                 `duplicate` (with `of`) when it repeats another.\n",
+    }
+    if raised_by.is_some() {
+        return s;
+    }
+    // The judge also sees what is settled, so it does not raise it again, and this round's new
+    // findings from the other reviewers, so it can close a repeat.
+    let settled: Vec<&crate::task::Finding> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| f.status != FindingStatus::Open)
+        .collect();
+    if !settled.is_empty() {
+        s.push_str("\n# Settled findings\n\n");
+        for f in &settled {
+            let how = match f.status {
+                FindingStatus::Duplicate => format!(
+                    "duplicate of {}",
+                    f.duplicate_of.as_deref().unwrap_or("another")
+                ),
+                FindingStatus::Accepted => "accepted by the user".to_string(),
+                _ => "closed".to_string(),
+            };
+            let place = f
+                .file
+                .as_deref()
+                .map(|file| match f.line {
+                    Some(line) => format!(" ({file}:{line})"),
+                    None => format!(" ({file})"),
+                })
+                .unwrap_or_default();
+            let last = f
+                .history
+                .last()
+                .map(|n| format!(" Round {}, {}: {}.", n.round, n.by, n.text.trim()))
+                .unwrap_or_default();
+            let _ = writeln!(
+                s,
+                "- {}: {}{place}, raised by {} in round {}; {how}.{last}",
+                f.id, f.title, f.raised_by, f.round
             );
         }
+        s.push_str(
+            "\nThese are done: do not raise one of them again unless the code changed since it \
+             was settled (then say what changed).\n",
+        );
+    }
+    let fresh: Vec<&crate::task::Finding> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| {
+            f.status == FindingStatus::Open
+                && f.round == round
+                && Some(f.raised_by.as_str()) != judge_id
+        })
+        .collect();
+    if !fresh.is_empty() {
+        s.push_str("\n# New this round from the other reviewers\n\n");
+        for f in &fresh {
+            s.push_str(&super::step::finding_text(f));
+            let _ = writeln!(s, "Raised by {} in this round.\n", f.raised_by);
+        }
+        s.push_str(
+            "When one of these repeats an earlier finding, open or settled, rule `duplicate` on it \
+             with `of` set to the earlier one's id; rule nothing else on them.\n",
+        );
     }
     s
 }
@@ -955,7 +1028,8 @@ a port.\n\nReport each new problem once, as a finding: `fix` when it must be fix
 something; drop what you could not confirm, or make it a `note`); `person` for what only a \
 person can settle (a product choice, something needing real hardware or an account), after you \
 tried what you could; `note` for anything worth recording that needs no action. Do not report \
-again a problem already listed under the open findings: rule on it instead.";
+again a problem already listed under the open or settled findings: rule on it instead, and do \
+not raise a new finding for one you are ruling on in this same answer.";
 
 pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
     let done: String = task
@@ -1291,6 +1365,34 @@ mod tests {
         t.review.granted = true;
         let granted = qa_review(&t, &Settings::default(), &PromptContext::default());
         assert!(granted.contains("the one extra round the user allowed"));
+
+        // The judge also sees what is settled and the other reviewers' new findings this round.
+        let qa_id = t.subtasks[2].id.clone();
+        let settled = Finding {
+            id: "F-2".into(),
+            title: "the limit is not checked".into(),
+            status: FindingStatus::Closed,
+            ..t.review.findings[0].clone()
+        };
+        let fresh = Finding {
+            id: "F-3".into(),
+            title: "the limit still is not checked".into(),
+            round: t.review_round(),
+            raised_by: qa_id,
+            ..t.review.findings[0].clone()
+        };
+        t.review.findings.extend([settled, fresh]);
+        let review = qa_review(&t, &Settings::default(), &PromptContext::default());
+        assert!(review.contains("# Settled findings"), "{review}");
+        assert!(review.contains("- F-2: the limit is not checked (src/api.rs:4)"));
+        assert!(review.contains("do not raise one of them again"));
+        assert!(review.contains("# New this round from the other reviewers"));
+        assert!(review.contains("F-3: the limit still is not checked"));
+        assert!(review.contains("rule `duplicate` on it"));
+        assert!(review.contains("open or settled findings"));
+        let other = qa(&t, &t.subtasks[2], &PromptContext::default());
+        assert!(!other.contains("# Settled findings"), "only the judge");
+        assert!(!other.contains("# New this round"));
     }
 
     #[test]

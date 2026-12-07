@@ -515,7 +515,7 @@ impl AgentOutput for QaOut {
                 "rulings": { "type": "array", "items": {
                     "type": "object",
                     "properties": {
-                        "id": { "type": "string", "description": "An earlier finding's id, F-<n>" },
+                        "id": { "type": "string", "description": "An earlier finding's id, F-<n> (or, for the reviewer told so, one from another reviewer this round that repeats an earlier finding)" },
                         "status": { "type": "string", "enum": ["open", "closed", "dispute_accepted", "duplicate"] },
                         "of": { "type": ["string", "null"], "description": "For a duplicate: the id it repeats" },
                         "why": { "type": "string" }
@@ -529,7 +529,7 @@ impl AgentOutput for QaOut {
         })
     }
     fn example() -> &'static str {
-        r#"{"summary":"The endpoint works but ignores the cursor.","findings":[{"kind":"fix","title":"GET /items ignores the cursor","file":"src/api.rs","line":40,"scenario":"GET /items?cursor=abc returns the first page again; it should return the page after abc."}],"rulings":[{"id":"F-1","status":"closed","why":"The handler now checks the token (src/auth.rs:12) and the new test passes."}]}"#
+        r#"{"summary":"The endpoint works but ignores the cursor.","findings":[{"kind":"fix","title":"GET /items ignores the cursor","file":"src/api.rs","line":40,"scenario":"GET /items?cursor=abc returns the first page again; it should return the page after abc."}],"rulings":[{"id":"F-1","status":"closed","why":"The handler now checks the token (src/auth.rs:12) and the new test passes."},{"id":"F-4","status":"duplicate","of":"F-2","why":"Same missing page size check as F-2."}]}"#
     }
     fn validate(&self) -> Result<(), String> {
         if self.summary.trim().is_empty() {

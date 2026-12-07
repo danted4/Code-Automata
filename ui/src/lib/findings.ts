@@ -164,10 +164,26 @@ export function roundRequest(
   return { accept, sendsBack };
 }
 
-/** What a QA subtask raised in its latest run: the findings it raised in the current round. */
+/**
+ * What a QA subtask raised in its latest run: the findings it raised in the current round, less
+ * those the judge closed as repeats of earlier ones.
+ */
 export function raisedBy(task: Task, subtaskId: string): Finding[] {
   const round = reviewRound(task);
-  return findings(task).filter((f) => f.raisedBy === subtaskId && f.round === round);
+  return findings(task).filter(
+    (f) => f.raisedBy === subtaskId && f.round === round && f.status !== 'duplicate'
+  );
+}
+
+/**
+ * A finding's status as shown: "Duplicate of F-12", with "(closed)" when the finding it repeats
+ * is settled, so a repeat that went with a closed finding does not read as open work.
+ */
+export function statusLabel(f: Finding, target?: Finding): string {
+  if (f.status !== 'duplicate' || !f.duplicateOf) return STATUS_LABELS[f.status];
+  const settled =
+    target && target.status !== 'open' ? ` (${STATUS_LABELS[target.status].toLowerCase()})` : '';
+  return `${STATUS_LABELS[f.status]} of ${f.duplicateOf}${settled}`;
 }
 
 /** The QA subtask's one-line result: what it raised, or that it found nothing new. */

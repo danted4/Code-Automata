@@ -5,7 +5,7 @@
 
 import type { ReactNode } from 'react';
 import type { Finding } from '@/lib/api/types/Finding';
-import { KIND_LABELS, SAID_LABELS, STATUS_LABELS, byLabel, findingPlace } from '@/lib/findings';
+import { KIND_LABELS, SAID_LABELS, byLabel, findingPlace, statusLabel } from '@/lib/findings';
 
 const secondary = { color: 'var(--color-text-secondary)' };
 const muted = { color: 'var(--color-text-muted)' };
@@ -23,7 +23,16 @@ function statusColor(f: Finding): string {
   }
 }
 
-export function FindingItem({ finding: f, children }: { finding: Finding; children?: ReactNode }) {
+export function FindingItem({
+  finding: f,
+  target,
+  children,
+}: {
+  finding: Finding;
+  /** The finding this one is a duplicate of, when known. */
+  target?: Finding;
+  children?: ReactNode;
+}) {
   const place = findingPlace(f);
   return (
     <li
@@ -44,8 +53,7 @@ export function FindingItem({ finding: f, children }: { finding: Finding; childr
           {KIND_LABELS[f.kind]}
         </span>
         <span className="font-medium" style={{ color: statusColor(f) }}>
-          {STATUS_LABELS[f.status]}
-          {f.duplicateOf ? ` of ${f.duplicateOf}` : ''}
+          {statusLabel(f, target)}
         </span>
         <span style={{ color: 'var(--color-text-primary)' }}>{f.title}</span>
         {place && (
@@ -98,7 +106,11 @@ export function FindingsList({
   return (
     <ul className="space-y-2" data-testid={testId}>
       {findings.map((f) => (
-        <FindingItem key={f.id} finding={f} />
+        <FindingItem
+          key={f.id}
+          finding={f}
+          target={f.duplicateOf ? findings.find((t) => t.id === f.duplicateOf) : undefined}
+        />
       ))}
     </ul>
   );

@@ -346,7 +346,8 @@ pub trait LineParser: Send + std::fmt::Debug {
 
 /// The model and the mode (effort) a run's command line actually carries, as its log records
 /// them. Amp takes either only for a new thread, a model winning over a mode; Cursor and Gemini
-/// take no mode.
+/// take no mode. The mock (tests only) is logged as asked, though its command carries neither,
+/// so tests can check what a run asked for.
 pub fn passed_model_and_mode(req: &RunRequest) -> (Option<&str>, Option<&str>) {
     let model = req.agent.model.as_deref();
     let mode = req.agent.mode.as_deref();

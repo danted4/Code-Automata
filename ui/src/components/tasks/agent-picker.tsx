@@ -291,6 +291,7 @@ export function AgentPicker({ state, value, onChange, lockedReason }: AgentPicke
                 {modeLabel(value.provider)}
               </Label>
               <ModeField
+                key={value.provider}
                 id="agent-mode"
                 provider={value.provider}
                 value={value.mode}
@@ -549,6 +550,7 @@ export function PhaseAgentPicker({
                   )}
                   {takesMode(draft.provider) && (
                     <ModeField
+                      key={draft.provider}
                       id={`agent-mode-${phase}`}
                       provider={draft.provider}
                       value={draft.mode}

@@ -10,6 +10,7 @@ import {
   reviewRound,
   reworkLimit,
   roundRequest,
+  statusLabel,
   verdictText,
 } from './findings';
 
@@ -98,6 +99,8 @@ describe('findings', () => {
           finding({ id: 'F-3', kind: 'note', raisedBy: 'qa-3' }),
           // Raised in an earlier round: not this run's.
           finding({ id: 'F-4', raisedBy: 'qa-3', round: 0 }),
+          // Closed by the judge as a repeat of an earlier one: not counted as raised.
+          finding({ id: 'F-5', raisedBy: 'qa-2', status: 'duplicate', duplicateOf: 'F-4' }),
         ],
       },
     });
@@ -223,5 +226,17 @@ describe('decisionView', () => {
     // The same failure twice is a decision, but "one more round" is a real round.
     expect(stopped('checks_stuck').reason).toMatch(/failed the same way/);
     expect(stopped('checks_stuck').rerunChecks).toBe(false);
+  });
+});
+
+describe('statusLabel', () => {
+  it('names a duplicate with what it repeats, and says when that one is settled', () => {
+    const open = finding({ id: 'F-1' });
+    const closed = finding({ id: 'F-2', status: 'closed' });
+    expect(statusLabel(open)).toBe('Open');
+    const repeat = finding({ id: 'F-3', status: 'duplicate', duplicateOf: 'F-2' });
+    expect(statusLabel(repeat, closed)).toBe('Duplicate of F-2 (fixed)');
+    expect(statusLabel({ ...repeat, duplicateOf: 'F-1' }, open)).toBe('Duplicate of F-1');
+    expect(statusLabel(repeat)).toBe('Duplicate of F-2');
   });
 });
