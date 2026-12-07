@@ -590,7 +590,8 @@ test('15. MCP settings no longer allowed are reported', async () => {
     },
   });
   server = await startServer(rules(1));
-  await openProject(repo.path);
+  // The toast goes on its own after a few seconds: look for it before anything else.
+  await openProject(repo.path, { skeleton: false });
   await until(
     'the MCP toast',
     () =>

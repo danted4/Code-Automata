@@ -271,7 +271,11 @@ export async function until(what, probe, accept = Boolean, timeoutMs = 45_000) {
 }
 
 /** Open the app with `project` already chosen (the open-project dialog has its own test). */
-export async function openProject(project) {
+/**
+ * Open `project` on the board. `skeleton: false` returns before the start-up skeleton has gone,
+ * for a scenario that must catch something shown at load first (a toast that goes on its own).
+ */
+export async function openProject(project, { skeleton = true } = {}) {
   ab('open', `${BASE}/`);
   // Start clean (theme included), whatever an earlier or aborted run left behind.
   js('localStorage.clear() || true');
@@ -281,7 +285,7 @@ export async function openProject(project) {
   ab('open', `${BASE}/`);
   await until('the board', () => exists('kanban-column-planning'));
   // The start-up skeleton goes once the first task list is in (lib/boot.ts).
-  await until('the start-up skeleton gone', () => !exists('boot'));
+  if (skeleton) await until('the start-up skeleton gone', () => !exists('boot'));
 }
 
 /** What the board shows for the card titled `title`, or null. */
