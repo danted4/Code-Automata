@@ -918,10 +918,10 @@ fn is_repeat(task: &Task, sub_id: &str, is_judge: bool, round: u32, id: &str) ->
             .is_some_and(|f| f.round >= round && f.raised_by != sub_id)
 }
 
-/// Where a `duplicate` ruling on `id` may go, or None when it cannot be recorded. A repeat goes
-/// into any earlier finding, followed to the one it repeats in the end; any other finding only
-/// into another open finding that is not itself one, so an earlier finding cannot vanish into a
-/// closed, accepted or circular one. Either way the target is a finding to fix, or of the same
+/// Where a `duplicate` ruling on `id` may go, or None when it cannot be recorded. Either way the
+/// target is followed to the finding it repeats in the end, so the order of an answer's
+/// duplicates does not matter. A repeat goes into any earlier finding; any other finding only
+/// into an open one, so an earlier finding cannot vanish into a closed, accepted or circular one. Either way the target is a finding to fix, or of the same
 /// kind.
 fn duplicate_target(task: &Task, id: &str, repeat: bool, of: Option<&str>) -> Option<String> {
     let kind = task.finding(id).map(|f| f.kind);
@@ -932,9 +932,9 @@ fn duplicate_target(task: &Task, id: &str, repeat: bool, of: Option<&str>) -> Op
             .filter(|root| root != id)
             .filter(|root| task.finding(root).is_some_and(fits))
     } else {
-        (of != id)
-            .then(|| task.finding(of))
-            .flatten()
+        repeat_root(task, of)
+            .filter(|root| root != id)
+            .and_then(|root| task.finding(&root))
             .filter(|t| t.status == FindingStatus::Open && fits(t))
             .map(|t| t.id.clone())
     }
@@ -1500,6 +1500,42 @@ mod tests {
             applied.finding("F-2").unwrap().status,
             FindingStatus::Duplicate
         );
+    }
+
+    #[test]
+    fn duplicates_of_duplicates_land_on_the_open_finding_in_either_order() {
+        let s = settings();
+        let mut base = in_review(&["qa-1", "qa-review"]);
+        answer(
+            &mut base,
+            "qa-1",
+            &[
+                (FindingKind::Fix, "a"),
+                (FindingKind::Fix, "b"),
+                (FindingKind::Fix, "c"),
+            ],
+            &[],
+        );
+        answer(&mut base, "qa-review", &[], &[]);
+        apply_rework(&mut base, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut base, "c2");
+        answer(&mut base, "qa-1", &[], &[]);
+        let one = ("F-2", RulingStatus::Duplicate, Some("F-3"));
+        let two = ("F-1", RulingStatus::Duplicate, Some("F-2"));
+        for rulings in [[one, two], [two, one]] {
+            let mut t = base.clone();
+            answer(&mut t, "qa-review", &[], &rulings);
+            assert_eq!(
+                t.finding("F-2").unwrap().duplicate_of.as_deref(),
+                Some("F-3")
+            );
+            assert_eq!(t.finding("F-1").unwrap().status, FindingStatus::Duplicate);
+            assert_eq!(
+                t.open_fixes().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+                ["F-3"]
+            );
+            t.validate().unwrap();
+        }
     }
 
     #[test]
