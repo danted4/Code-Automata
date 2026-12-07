@@ -1,4 +1,7 @@
-import { createBrowserRouter, Link, Outlet } from 'react-router';
+import { useEffect } from 'react';
+import { createBrowserRouter, Link, Outlet, useLocation } from 'react-router';
+import { bootReady } from '@/lib/boot';
+import { useProjectStore } from '@/store/project-store';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { BrandBar } from '@/components/layout/brand';
 import { CommunityLinks } from '@/components/layout/community-links';
@@ -15,6 +18,12 @@ import WorktreesPage from '@/routes/worktrees';
 
 function Layout() {
   useProjectSync();
+  const projectPath = useProjectStore((s) => s.projectPath);
+  const { pathname } = useLocation();
+  // The start-up skeleton is the board's: another page, or the project picker, shows at once.
+  useEffect(() => {
+    if (pathname !== '/' || projectPath === null) bootReady();
+  }, [pathname, projectPath]);
   const collapsed = useSidebarStore((s) => s.collapsed);
   const toggled = useSidebarStore((s) => s.toggled);
   const sidebarWidth = useSidebarWidth();

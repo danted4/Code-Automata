@@ -280,6 +280,8 @@ export async function openProject(project) {
   );
   ab('open', `${BASE}/`);
   await until('the board', () => exists('kanban-column-planning'));
+  // The start-up skeleton goes once the first task list is in (lib/boot.ts).
+  await until('the start-up skeleton gone', () => !exists('boot'));
 }
 
 /** What the board shows for the card titled `title`, or null. */

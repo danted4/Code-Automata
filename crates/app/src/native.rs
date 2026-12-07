@@ -4,7 +4,7 @@
 //! Paths the page sends are checked against the projects the server has open (`paths.rs`).
 
 use serde::Serialize;
-use tauri::{AppHandle, State, Theme};
+use tauri::{AppHandle, Manager, State, Theme};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -149,11 +149,29 @@ pub async fn reveal_folder(
 }
 
 /// The window's title bar and frame drawn light or dark as the page's theme is. Without it they
-/// follow the system's setting: a light title bar over a dark theme on Windows.
+/// follow the system's setting: a light title bar over a dark theme on Windows. The theme's
+/// `background` (`#rrggbb`), with the light or dark, is kept for the next launch, so the window
+/// opens in it rather than white (`window_theme`).
 #[tauri::command]
-pub fn set_window_theme(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+pub fn set_window_theme(
+    window: tauri::WebviewWindow,
+    dark: bool,
+    background: Option<String>,
+) -> Result<(), String> {
     let theme = if dark { Theme::Dark } else { Theme::Light };
     window
         .set_theme(Some(theme))
-        .map_err(|e| format!("could not set the window's theme: {e}"))
+        .map_err(|e| format!("could not set the window's theme: {e}"))?;
+    if let Some(background) = background.filter(|b| crate::window_theme::rgb(b).is_some())
+        && let Some(file) = crate::window_theme::file(window.app_handle())
+    {
+        let look = crate::window_theme::WindowTheme { background, dark };
+        // A look that cannot be kept only means a plain first frame next time.
+        if crate::window_theme::load_from(&file) != look
+            && let Err(e) = crate::window_theme::save_to(&file, &look)
+        {
+            log::warn!("could not keep the window's colors: {e}");
+        }
+    }
+    Ok(())
 }
