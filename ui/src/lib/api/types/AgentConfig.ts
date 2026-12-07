@@ -8,7 +8,8 @@ export type AgentConfig = { provider: Provider,
  */
 model?: string | null, 
 /**
- * Provider mode, such as Amp's `low`; `None` uses the provider's default.
+ * Claude Code's and Codex's effort (`high`), or Amp's mode (`low`); `None` uses the
+ * provider's default.
  */
 mode?: string | null, 
 /**

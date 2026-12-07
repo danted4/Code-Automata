@@ -93,7 +93,8 @@ pub struct AgentConfig {
     /// Provider model id; `None` uses the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Provider mode, such as Amp's `low`; `None` uses the provider's default.
+    /// Claude Code's and Codex's effort (`high`), or Amp's mode (`low`); `None` uses the
+    /// provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Anything else a provider takes, passed through to its adapter.

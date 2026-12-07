@@ -10,7 +10,7 @@ export type RunLogInfo = {
 /**
  * The log's name, used to fetch its events.
  */
-name: string, runId: string, attempt: number, label: string, kind: RunKind, subtaskId?: string | null, provider: Provider, startedAt: number, 
+name: string, runId: string, attempt: number, label: string, kind: RunKind, subtaskId?: string | null, provider: Provider, model?: string | null, mode?: string | null, startedAt: number, 
 /**
  * How the agent's run ended. Absent while it runs, and also when the log stops without an
  * ending because the app quit or crashed mid-run; the task's `run` tells the two apart.

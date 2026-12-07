@@ -1357,6 +1357,8 @@ async fn execute(
             kind: task.run.as_ref().map_or(RunKind::Dev, |r| r.kind),
             subtask_id: task.run.as_ref().and_then(|r| r.subtask_id.clone()),
             provider,
+            model: ctx.agent.model.clone(),
+            mode: ctx.agent.mode.clone(),
         },
     )
     .await;

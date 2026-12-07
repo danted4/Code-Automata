@@ -8,6 +8,7 @@
 //!   from the project's allowlist (`--strict-mcp-config`, plus `--mcp-config <file>` when it names
 //!   any), so the user's personal hooks, plugins and account connectors stay out of task agents.
 //!   Login is unaffected: it is read from the keychain, not from settings.
+//! * **Effort.** `agent.mode` is passed as `--effort <level>` (`low` … `max`), on resumed runs too.
 //! * **Read-only** (planning): built-in tools are cut to `Read,Grep,Glob`.
 //! * **Review** (QA): editing tools are disallowed (`Edit,Write,NotebookEdit`); the shell stays, so
 //!   tests can run.
@@ -62,6 +63,10 @@ pub fn command(req: &RunRequest, bins: &super::Binaries) -> Result<CommandSpec> 
     };
     if let Some(model) = &req.agent.model {
         args.extend(["--model".into(), model.clone()]);
+    }
+    // Every run sets its own effort, a resumed one too, so a changed level takes effect at once.
+    if let Some(effort) = &req.agent.mode {
+        args.extend(["--effort".into(), effort.clone()]);
     }
     if let Some(turns) = req.max_turns {
         args.extend(["--max-turns".into(), turns.to_string()]);

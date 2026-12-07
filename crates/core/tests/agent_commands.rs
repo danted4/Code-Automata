@@ -81,6 +81,7 @@ fn claude_new_run() {
     assert_eq!(value_after(&spec, "--max-turns"), Some("12"));
     assert!(!has(&spec, "--tools"), "dev runs keep all tools");
     assert!(!has(&spec, "--resume"));
+    assert!(!has(&spec, "--effort"), "no effort set, the CLI decides");
 
     let id = value_after(&spec, "--session-id").unwrap();
     assert_eq!(
@@ -114,6 +115,23 @@ fn claude_resume_read_only_with_schema() {
     assert_eq!(
         spec.session_id.as_deref(),
         Some("5b0c1d2e-3f40-4a51-b627-38394a5b6c7d")
+    );
+}
+
+#[test]
+fn claude_effort_is_passed_on_new_and_resumed_runs() {
+    let mut agent = AgentConfig::new(Provider::Claude);
+    agent.mode = Some("high".into());
+    let spec = build(&request(agent.clone()));
+    assert_eq!(value_after(&spec, "--effort"), Some("high"));
+
+    let mut req = request(agent);
+    req.resume = Some("5b0c1d2e-3f40-4a51-b627-38394a5b6c7d".into());
+    let spec = build(&req);
+    assert_eq!(
+        value_after(&spec, "--effort"),
+        Some("high"),
+        "a resumed run sets its effort again"
     );
 }
 

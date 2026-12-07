@@ -13,7 +13,13 @@ import {
   agentLockedReason,
   defaultProvider,
   formFromTask,
+  freshDraft,
+  modeHint,
+  modeLabel,
+  modeOptions,
+  modelHint,
   readiness,
+  takesMode,
   taskChanges,
 } from './agent-form';
 
@@ -106,10 +112,14 @@ describe('agentFromDraft', () => {
     });
   });
 
-  it('drops mode for providers that ignore it', () => {
+  it('drops mode for providers that ignore it and keeps the effort of Claude Code', () => {
     expect(agentFromDraft({ provider: 'cursor', model: 'gpt-5', mode: 'low' })).toEqual({
       provider: 'cursor',
       model: 'gpt-5',
+    });
+    expect(agentFromDraft({ provider: 'claude', model: '', mode: 'high' })).toEqual({
+      provider: 'claude',
+      mode: 'high',
     });
   });
 
@@ -123,6 +133,45 @@ describe('agentFromDraft', () => {
 
   it('is null without a provider', () => {
     expect(agentFromDraft({ provider: null, model: 'x', mode: '' })).toBeNull();
+  });
+});
+
+describe('effort and mode', () => {
+  it('offers each CLI its own levels, and none to Cursor and Gemini', () => {
+    expect(modeOptions('claude')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(modeOptions('codex')).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh']);
+    expect(modeOptions('amp')).toEqual(['low', 'medium', 'high', 'ultra']);
+    expect(takesMode('cursor')).toBe(false);
+    expect(takesMode('gemini')).toBe(false);
+    expect(modeOptions('cursor')).toEqual([]);
+    expect(modeLabel('claude')).toBe('Effort');
+    expect(modeLabel('amp')).toBe('Mode');
+  });
+
+  it('keeps a saved value the list does not know', () => {
+    expect(modeOptions('codex', 'turbo')).toEqual([
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'turbo',
+    ]);
+    expect(modeOptions('codex', 'high')).toHaveLength(5);
+  });
+
+  it('starts a newly chosen CLI at high where it takes a level', () => {
+    expect(freshDraft('claude')).toEqual({ provider: 'claude', model: '', mode: 'high' });
+    expect(freshDraft('codex').mode).toBe('high');
+    expect(freshDraft('amp').mode).toBe('high');
+    expect(freshDraft('cursor').mode).toBe('');
+  });
+
+  it('notes the catches: Amp ignores its mode with a model, Cursor puts effort in the model', () => {
+    expect(modeHint('amp')).toMatch(/no model is set/);
+    expect(modeHint('codex')).toBeNull();
+    expect(modelHint('cursor')).toMatch(/part of the model/);
+    expect(modelHint('claude')).toBeNull();
   });
 });
 
@@ -243,6 +292,7 @@ describe('per-phase agents', () => {
       'claude-opus-5-5',
       'claude-fable-5-2',
     ]);
+    expect([d.planning.mode, d.dev.mode, d.qa.mode]).toEqual(['high', 'high', 'high']);
     // Another first ready CLI: the same agent everywhere, its default model.
     const other = defaultDrafts([claudeInfo(false), mockInfo], null)!;
     expect(other).toEqual(sameDrafts({ provider: 'mock', model: '', mode: '' }));
@@ -265,5 +315,27 @@ describe('per-phase agents', () => {
     store.set('code-automata-last-agents', '{"same":1}');
     expect(loadLastDrafts(storage)).toBeNull();
     expect(loadLastDrafts(null)).toBeNull();
+  });
+
+  it('reads an empty effort in a choice saved before 3.3.8 as high, once', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    };
+    const old = {
+      same: false,
+      planning: { provider: 'claude', model: 'claude-fable-5-2', mode: '' },
+      dev: { provider: 'codex', model: '', mode: 'low' },
+      qa: { provider: 'cursor', model: '', mode: '' },
+    };
+    store.set('code-automata-last-agents', JSON.stringify(old));
+    const read = loadLastDrafts(storage)!;
+    expect(read.planning.mode).toBe('high');
+    expect(read.dev.mode).toBe('low');
+    expect(read.qa.mode).toBe('');
+    // Saved again (3.3.8 on), a deliberate "Default" stays empty.
+    saveLastDrafts(storage, { ...read, planning: { ...read.planning, mode: '' } });
+    expect(loadLastDrafts(storage)!.planning.mode).toBe('');
   });
 });

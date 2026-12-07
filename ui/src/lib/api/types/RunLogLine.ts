@@ -11,7 +11,12 @@ export type RunLogLine = { "line": "start", at: number, runId: string, attempt: 
  * `run` for the step itself, `triage` for the check before resuming an interrupted
  * subtask; either with `-repair` for a turn that fixes an unreadable answer.
  */
-label: string, kind: RunKind, subtaskId?: string | null, provider: Provider, } | { "line": "event", at: number, 
+label: string, kind: RunKind, subtaskId?: string | null, provider: Provider, 
+/**
+ * The model and the effort (or Amp's mode) the run asked for; absent when the CLI chose,
+ * and in logs from before 3.3.8.
+ */
+model?: string | null, mode?: string | null, } | { "line": "event", at: number, 
 /**
  * 1-based position among this log's events; the live event carries the same number.
  * Logs written before `seq` existed read as 0 (3.0 has no users yet; kept so old logs
