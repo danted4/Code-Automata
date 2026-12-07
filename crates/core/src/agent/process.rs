@@ -94,6 +94,7 @@ impl RunningAgent {
             structured: None,
             turns: None,
             cost_usd: None,
+            own_cost_usd: None,
             denials: Vec::new(),
             left_running: Vec::new(),
         }
@@ -498,6 +499,7 @@ impl Supervisor {
             structured: result.structured,
             turns: result.turns,
             cost_usd: result.cost_usd,
+            own_cost_usd: None,
             denials: result.denials,
             left_running,
         };

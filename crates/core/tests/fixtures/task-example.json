@@ -219,7 +219,15 @@
     ],
     "granted": true,
     "checksFailure": "9a3f1c2e5b7d4a60",
-    "checksRerun": true
+    "checksRerun": true,
+    "denials": [
+      {
+        "round": 2,
+        "subtask": "qa-1",
+        "tool": "Bash",
+        "input": "node tests/_qa2.js"
+      }
+    ]
   },
   "usage": {
     "planning": {
@@ -236,6 +244,9 @@
       "costUsd": 0.75,
       "runs": 2,
       "runsWithoutCost": 0
+    },
+    "sessions": {
+      "5b0c1d2e-3f40-4a51-b627-38394a5b6c7d": 1.25
     }
   },
   "learnings": [

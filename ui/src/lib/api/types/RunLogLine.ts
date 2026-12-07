@@ -23,4 +23,4 @@ model?: string | null, mode?: string | null, } | { "line": "event", at: number,
  * Logs written before `seq` existed read as 0 (3.0 has no users yet; kept so old logs
  * still replay rather than vanish).
  */
-seq: number, event: AgentEvent, } | { "line": "note", at: number, text: string, } | { "line": "cost", at: number, runUsd: number, sessionUsd: number, } | { "line": "abandoned", at: number, reason: string, };
+seq: number, event: AgentEvent, } | { "line": "note", at: number, text: string, } | { "line": "abandoned", at: number, reason: string, };

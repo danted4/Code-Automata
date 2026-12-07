@@ -1152,10 +1152,7 @@ async fn a_resumed_session_counts_only_what_each_run_added() {
         .filter(|e| e.file_name().to_string_lossy().ends_with(".events.ndjson"))
         .map(|e| std::fs::read_to_string(e.path()).unwrap())
         .collect();
-    assert!(
-        logs.contains(r#""line":"cost","at""#) && logs.contains(r#""runUsd":0.5,"sessionUsd":1.5"#),
-        "{logs}"
-    );
+    assert!(logs.contains(r#""costUsd":1.5,"ownCostUsd":0.5"#), "{logs}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

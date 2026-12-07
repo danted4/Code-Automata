@@ -223,10 +223,19 @@ describe('eventRow and logRows', () => {
         line: 'event',
         at: 1,
         seq: 1,
-        event: { type: 'finished', outcome: outcome({ kind: 'completed', costUsd: 7.74 }) },
+        event: {
+          type: 'finished',
+          outcome: outcome({ kind: 'completed', costUsd: 7.74, ownCostUsd: 0.21 }),
+        },
       },
-      { line: 'cost', at: 2, runUsd: 0.21, sessionUsd: 7.74 },
     ];
+    // Live, the same finished event carries it.
+    expect(
+      eventRow({
+        type: 'finished',
+        outcome: outcome({ kind: 'completed', costUsd: 7.74, ownCostUsd: 0.21 }),
+      })
+    ).toMatchObject({ detail: '$0.21 (session so far $7.74)' });
     expect(logRows(resumed)).toEqual([
       {
         type: 'finished',

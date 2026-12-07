@@ -607,3 +607,21 @@ fn a_run_logs_the_model_and_mode_its_command_carries() {
     resumed.resume = Some("5b0c1d2e-3f40-4a51-b627-38394a5b6c7d".into());
     assert_eq!(passed_model_and_mode(&resumed), (None, Some("max")));
 }
+
+#[test]
+fn only_claude_code_reports_a_running_session_total() {
+    use ca_core::agent::reports_session_total;
+    assert!(reports_session_total(Provider::Claude));
+    assert!(
+        reports_session_total(Provider::Mock),
+        "it plays Claude Code"
+    );
+    for p in [
+        Provider::Codex,
+        Provider::Cursor,
+        Provider::Gemini,
+        Provider::Amp,
+    ] {
+        assert!(!reports_session_total(p), "{p:?} would be counted per run");
+    }
+}

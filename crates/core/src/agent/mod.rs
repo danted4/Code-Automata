@@ -192,7 +192,12 @@ pub struct Outcome {
     /// The schema-validated answer, for providers with structured output.
     pub structured: Option<Value>,
     pub turns: Option<u32>,
+    /// The cost the CLI reported: for Claude Code, the session's running total.
     pub cost_usd: Option<f64>,
+    /// What the run itself cost, when that differs from `cost_usd` (a resumed Claude Code
+    /// session); set by the engine as it counts the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_cost_usd: Option<f64>,
     /// Tool calls the CLI's permission check refused; absent in logs from before 3.3.8.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denials: Vec<Denial>,
@@ -376,6 +381,13 @@ pub fn passed_model_and_mode(req: &RunRequest) -> (Option<&str>, Option<&str>) {
         Provider::Cursor | Provider::Gemini => (model, None),
         _ => (model, mode),
     }
+}
+
+/// Whether the CLI's reported cost is a resumed session's running total, not the run's own:
+/// Claude Code's is (its cost ledger is restored on `--resume`), and the mock plays Claude Code.
+/// Every other CLI reports none today; one that starts to is counted per run.
+pub fn reports_session_total(provider: Provider) -> bool {
+    matches!(provider, Provider::Claude | Provider::Mock)
 }
 
 /// Build the command for `req` and its parser.

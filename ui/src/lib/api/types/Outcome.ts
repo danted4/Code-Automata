@@ -11,7 +11,16 @@ finalText: string,
 /**
  * The schema-validated answer, for providers with structured output.
  */
-structured: JsonValue | null, turns: number | null, costUsd: number | null, 
+structured: JsonValue | null, turns: number | null, 
+/**
+ * The cost the CLI reported: for Claude Code, the session's running total.
+ */
+costUsd: number | null, 
+/**
+ * What the run itself cost, when that differs from `cost_usd` (a resumed Claude Code
+ * session); set by the engine as it counts the run.
+ */
+ownCostUsd?: number | null, 
 /**
  * Tool calls the CLI's permission check refused; absent in logs from before 3.3.8.
  */

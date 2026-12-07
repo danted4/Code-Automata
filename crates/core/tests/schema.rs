@@ -55,6 +55,12 @@ async fn example_file_loads_with_every_field() {
     assert_eq!(task.review_round(), 2);
     assert_eq!(task.next_finding_id(), "F-5");
     assert_eq!(task.usage.dev.runs_without_cost, 1);
+    assert_eq!(
+        task.usage.sessions.len(),
+        1,
+        "the last total of a resumable session"
+    );
+    assert_eq!(task.review.denials[0].subtask, "qa-1");
     assert_eq!(task.learnings.len(), 2);
     assert!(task.learnings[0].written && !task.learnings[1].keep);
     assert!(!task.review.checks["api"].passed);
