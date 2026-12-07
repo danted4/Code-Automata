@@ -158,14 +158,21 @@ export function summarizeInput(input: JsonValue, max = 140): string {
   return oneLine(json, max);
 }
 
+function dollars(usd: number): string {
+  return `$${usd.toFixed(usd < 0.01 ? 4 : 2)}`;
+}
+
 function finishedRow(outcome: Outcome): DisplayRow {
   const problem = outcomeProblem(outcome);
   const parts: string[] = [];
   if (typeof outcome.turns === 'number') {
     parts.push(`${outcome.turns} turn${outcome.turns === 1 ? '' : 's'}`);
   }
-  if (typeof outcome.costUsd === 'number') {
-    parts.push(`$${outcome.costUsd.toFixed(outcome.costUsd < 0.01 ? 4 : 2)}`);
+  // A resumed Claude Code session reports its running total; the engine adds the run's own.
+  if (typeof outcome.ownCostUsd === 'number' && typeof outcome.costUsd === 'number') {
+    parts.push(`${dollars(outcome.ownCostUsd)} (session so far ${dollars(outcome.costUsd)})`);
+  } else if (typeof outcome.costUsd === 'number') {
+    parts.push(dollars(outcome.costUsd));
   }
   return {
     type: 'finished',

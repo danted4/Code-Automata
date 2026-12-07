@@ -16,18 +16,51 @@ export type AgentDraft = { provider: Provider | null; model: string; mode: strin
 
 export const EMPTY_AGENT_DRAFT: AgentDraft = { provider: null, model: '', mode: '' };
 
-/** Providers that take a `mode` (Amp's mode, Codex's reasoning effort); the others ignore it. */
-const MODE_PROVIDERS: Provider[] = ['amp', 'codex'];
+/**
+ * The values each provider's `mode` takes: Claude Code's and Codex's effort, Amp's mode. Cursor's
+ * effort is part of its model id and Gemini takes none, so they have no mode.
+ */
+const MODE_OPTIONS: Partial<Record<Provider, string[]>> = {
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+  amp: ['low', 'medium', 'high', 'ultra'],
+};
+
+/** A new choice's mode where the provider takes one: never `xhigh` or `max`. */
+export const DEFAULT_MODE = 'high';
 
 export function takesMode(provider: Provider | null): boolean {
-  return provider !== null && MODE_PROVIDERS.includes(provider);
+  return provider !== null && MODE_OPTIONS[provider] !== undefined;
 }
 
-/** A suggested mode for the provider, shown as a placeholder. */
-export function suggestedMode(provider: Provider | null): string | null {
-  if (provider === 'amp') return 'low';
-  if (provider === 'codex') return 'medium';
-  return null;
+/** The values offered for the provider's mode, plus `current` when it is not one of them. */
+export function modeOptions(provider: Provider | null, current = ''): string[] {
+  const options = (provider && MODE_OPTIONS[provider]) || [];
+  return current && !options.includes(current) ? [...options, current] : options;
+}
+
+/** What the mode is called for the provider: effort for Claude Code and Codex, Amp's mode. */
+export function modeLabel(provider: Provider | null): string {
+  return provider === 'amp' ? 'Mode' : 'Effort';
+}
+
+/** A note under the mode select, where the provider's mode has a catch. */
+export function modeHint(provider: Provider | null): string | null {
+  return provider === 'amp'
+    ? 'Used only when no model is set. A resumed Amp thread keeps the mode it started with.'
+    : null;
+}
+
+/** A note under the model select, where the model also decides the effort. */
+export function modelHint(provider: Provider | null): string | null {
+  return provider === 'cursor'
+    ? "Cursor's effort is part of the model (for example -high or -thinking)."
+    : null;
+}
+
+/** A fresh draft for a newly chosen provider: no model, the default mode where it takes one. */
+export function freshDraft(provider: Provider): AgentDraft {
+  return { provider, model: '', mode: takesMode(provider) ? DEFAULT_MODE : '' };
 }
 
 export type Readiness = { ready: boolean; label: string };
@@ -185,31 +218,46 @@ export function defaultDrafts(
   if (!provider) return null;
   if (provider === 'claude') {
     const draft = (phase: AgentPhase): AgentDraft => ({
-      provider,
+      ...freshDraft(provider),
       model: CLAUDE_RECOMMENDED[phase],
-      mode: '',
     });
     return { same: false, planning: draft('planning'), dev: draft('dev'), qa: draft('qa') };
   }
-  return sameDrafts({ provider, model: '', mode: '' });
+  return sameDrafts(freshDraft(provider));
 }
 
 const LAST_KEY = 'code-automata-last-agents';
+
+/**
+ * The version of the saved last choice. Before 2 (3.3.8) Claude Code had no mode at all and
+ * Codex's and Amp's were rarely typed, so an empty mode there was never a choice: it reads as
+ * the default.
+ */
+const LAST_VERSION = 2;
 
 /** The last choice made in the new-task form, kept in this browser. */
 export function loadLastDrafts(storage: Pick<Storage, 'getItem'> | null): PhaseDrafts | null {
   try {
     const raw = storage?.getItem(LAST_KEY);
     if (!raw) return null;
-    const value = JSON.parse(raw) as PhaseDrafts;
+    const { v, ...value } = JSON.parse(raw) as PhaseDrafts & { v?: number };
     const ok = (d: unknown): d is AgentDraft =>
       typeof d === 'object' &&
       d !== null &&
       typeof (d as AgentDraft).model === 'string' &&
       typeof (d as AgentDraft).mode === 'string';
-    return typeof value.same === 'boolean' && AGENT_PHASES.every((ph) => ok(value[ph]))
-      ? value
-      : null;
+    if (typeof value.same !== 'boolean' || !AGENT_PHASES.every((ph) => ok(value[ph]))) {
+      return null;
+    }
+    if ((v ?? 1) >= LAST_VERSION) return value;
+    const upgrade = (d: AgentDraft): AgentDraft =>
+      d.mode === '' && takesMode(d.provider) ? { ...d, mode: DEFAULT_MODE } : d;
+    return {
+      same: value.same,
+      planning: upgrade(value.planning),
+      dev: upgrade(value.dev),
+      qa: upgrade(value.qa),
+    };
   } catch {
     return null;
   }
@@ -217,7 +265,7 @@ export function loadLastDrafts(storage: Pick<Storage, 'getItem'> | null): PhaseD
 
 export function saveLastDrafts(storage: Pick<Storage, 'setItem'> | null, drafts: PhaseDrafts) {
   try {
-    storage?.setItem(LAST_KEY, JSON.stringify(drafts));
+    storage?.setItem(LAST_KEY, JSON.stringify({ ...drafts, v: LAST_VERSION }));
   } catch {
     // Storage full or off: the next form starts from the defaults.
   }

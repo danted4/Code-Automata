@@ -23,6 +23,7 @@ mod server;
 mod smoke;
 mod terminals;
 mod update;
+mod window_theme;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -113,8 +114,18 @@ fn main() {
 
             let handle = app.handle().clone();
             let links = app.handle().clone();
+            // The theme the page last used, so the window opens in its colors, not white.
+            let look = window_theme::file(app.handle())
+                .map(|f| window_theme::load_from(&f))
+                .unwrap_or_default();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Code-Automata")
+                .background_color(look.color())
+                .theme(Some(if look.dark {
+                    tauri::Theme::Dark
+                } else {
+                    tauri::Theme::Light
+                }))
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(960.0, 640.0)
                 .initialization_script(script)

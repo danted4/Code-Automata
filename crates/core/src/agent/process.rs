@@ -94,6 +94,9 @@ impl RunningAgent {
             structured: None,
             turns: None,
             cost_usd: None,
+            own_cost_usd: None,
+            denials: Vec::new(),
+            left_running: Vec::new(),
         }
     }
 }
@@ -119,7 +122,9 @@ pub(crate) async fn spawn(
     let scratch = match crate::proc::Scratch::create(Some(&marker)) {
         Ok(s) => Some(s),
         Err(e) => {
-            log::warn!("no scratch folder for this run: {e}");
+            log::warn!(
+                "no scratch folder for this run: {e}; it is given the system's temporary folder,                  where its scratch files stay after it"
+            );
             None
         }
     };
@@ -144,8 +149,13 @@ pub(crate) async fn spawn(
             }
         }
     }
-    if let Some(s) = &scratch {
-        s.apply(&mut cmd);
+    match &scratch {
+        Some(s) => s.apply(&mut cmd),
+        // The prompts name the variable: without a folder of its own the run gets the system's
+        // temporary folder, so `$CODE_AUTOMATA_SCRATCH/x.js` is never `/x.js`.
+        None => {
+            cmd.env(crate::proc::SCRATCH_ENV, std::env::temp_dir());
+        }
     }
     for key in &spec.env_remove {
         cmd.env_remove(key);
@@ -189,6 +199,7 @@ pub(crate) async fn spawn(
         total_timeout: req.total_timeout,
         result_grace: req.result_grace,
         kill_grace: req.kill_grace,
+        cwd: req.cwd.clone(),
         session_id: spec.session_id.clone(),
         reaped: false,
         _files: files,
@@ -269,6 +280,8 @@ struct Supervisor {
     total_timeout: Option<Duration>,
     result_grace: Duration,
     kill_grace: Duration,
+    /// The run's working folder: what it left running is stopped only inside it.
+    cwd: std::path::PathBuf,
     session_id: Option<String>,
     /// The agent process has been waited for (its pid and process group id may be reused).
     reaped: bool,
@@ -481,6 +494,20 @@ impl Supervisor {
             (None, None) => OutcomeKind::Crashed { exit_code },
         };
         let result = result.unwrap_or_default();
+        // Whatever the run started that left its process group (a detached dev server) still
+        // carries its scratch folder's name: stop it now, before the folder goes with `self`.
+        let left_running = match &self._scratch {
+            Some(scratch) => {
+                crate::proc::stop_escaped(
+                    scratch.path(),
+                    self.child.id(),
+                    &self.cwd,
+                    self.kill_grace,
+                )
+                .await
+            }
+            None => Vec::new(),
+        };
         let outcome = Outcome {
             kind,
             session_id: result.session_id.or(self.session_id.take()),
@@ -488,6 +515,9 @@ impl Supervisor {
             structured: result.structured,
             turns: result.turns,
             cost_usd: result.cost_usd,
+            own_cost_usd: None,
+            denials: result.denials,
+            left_running,
         };
         let mut record = serde_json::to_value(&outcome).unwrap_or_default();
         if let Some(fields) = record.as_object_mut() {

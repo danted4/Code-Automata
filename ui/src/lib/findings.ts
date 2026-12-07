@@ -164,10 +164,28 @@ export function roundRequest(
   return { accept, sendsBack };
 }
 
-/** What a QA subtask raised in its latest run: the findings it raised in the current round. */
+/**
+ * What a QA subtask raised in its latest run: the findings it raised in the current round, less
+ * those the judge closed as repeats of earlier ones.
+ */
 export function raisedBy(task: Task, subtaskId: string): Finding[] {
   const round = reviewRound(task);
-  return findings(task).filter((f) => f.raisedBy === subtaskId && f.round === round);
+  return findings(task).filter(
+    (f) => f.raisedBy === subtaskId && f.round === round && f.status !== 'duplicate'
+  );
+}
+
+/**
+ * A finding's status as shown: "Duplicate of F-12", with the settled status of the finding it
+ * repeats ("(fixed)", "(accepted)"), so a repeat that went with a settled finding does not read as
+ * open work. The engine records a repeat against the finding it repeats in the end, so its direct
+ * target is the one to read.
+ */
+export function statusLabel(f: Finding, target?: Finding): string {
+  if (f.status !== 'duplicate' || !f.duplicateOf) return STATUS_LABELS[f.status];
+  const settled =
+    target && target.status !== 'open' ? ` (${STATUS_LABELS[target.status].toLowerCase()})` : '';
+  return `${STATUS_LABELS[f.status]} of ${f.duplicateOf}${settled}`;
 }
 
 /** The QA subtask's one-line result: what it raised, or that it found nothing new. */
@@ -179,4 +197,35 @@ export function verdictText(task: Task, subtaskId: string): string | null {
   if (raised.length === 0) return 'Nothing new';
   if (toFix === 0) return `${raised.length} noted`;
   return `${toFix} to fix${raised.length > toFix ? `, ${raised.length - toFix} noted` : ''}`;
+}
+
+/** The tool calls refused to one review run's subtask in one round; `times` counts repeats. */
+export type DenialGroup = { round: number; subtask: string; calls: string[]; times: number };
+
+/**
+ * What the CLI's permission check refused the review runs, newest round first, one line per
+ * call ("Bash `node tests/_qa2.js` (3 times)"): why a review could not try something. With
+ * `round`, that round's only.
+ */
+export function denialGroups(task: Task, round?: number): DenialGroup[] {
+  const groups: DenialGroup[] = [];
+  for (const d of task.review?.denials ?? []) {
+    if (round !== undefined && d.round !== round) continue;
+    let g = groups.find((x) => x.round === d.round && x.subtask === d.subtask);
+    if (!g) {
+      g = { round: d.round, subtask: d.subtask, calls: [], times: 0 };
+      groups.push(g);
+    }
+    const times = d.times ?? 1;
+    const call = d.input ? `${d.tool} \`${d.input}\`` : d.tool;
+    g.calls.push(times > 1 ? `${call} (${times} times)` : call);
+    g.times += times;
+  }
+  return groups.sort((a, b) => b.round - a.round);
+}
+
+/** One group's heading: "Engine review was refused 2 tool calls in round 2". */
+export function denialHeading(g: DenialGroup): string {
+  const n = g.times;
+  return `${byLabel(g.subtask)} was refused ${n} tool call${n === 1 ? '' : 's'} in round ${g.round}`;
 }

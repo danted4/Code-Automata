@@ -20,9 +20,13 @@ import {
   type AgentDraft,
   type AgentPhase,
   type PhaseDrafts,
+  freshDraft,
+  modeHint,
+  modeLabel,
+  modeOptions,
+  modelHint,
   readiness,
   sameDrafts,
-  suggestedMode,
   takesMode,
 } from '@/lib/agent-form';
 import type { ModelList } from '@/lib/api/types/ModelList';
@@ -139,8 +143,6 @@ export function AgentPicker({ state, value, onChange, lockedReason }: AgentPicke
   const selected = list.find((r) => r.provider === value.provider);
   const notReady =
     !locked && selected && (!selected.preflight || !readiness(selected.preflight).ready);
-  const mode = suggestedMode(value.provider);
-
   return (
     <div className="space-y-3" data-testid="agent-picker">
       <Label>Agent</Label>
@@ -187,7 +189,7 @@ export function AgentPicker({ state, value, onChange, lockedReason }: AgentPicke
       ) : (
         <RadioGroup
           value={value.provider ?? ''}
-          onValueChange={(v) => onChange({ provider: v as Provider, model: '', mode: '' })}
+          onValueChange={(v) => onChange(freshDraft(v as Provider))}
           disabled={locked}
           className="gap-2"
         >
@@ -277,23 +279,30 @@ export function AgentPicker({ state, value, onChange, lockedReason }: AgentPicke
               disabled={locked}
               onChange={(model) => onChange({ ...value, model })}
             />
+            {modelHint(value.provider) && (
+              <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
+                {modelHint(value.provider)}
+              </p>
+            )}
           </div>
           {takesMode(value.provider) && (
             <div className="space-y-1.5">
               <Label htmlFor="agent-mode" className="text-xs">
-                Mode (optional)
+                {modeLabel(value.provider)}
               </Label>
-              <Input
+              <ModeField
+                key={value.provider}
                 id="agent-mode"
-                data-testid="agent-mode"
-                placeholder={mode ? `e.g. ${mode}` : 'Provider default'}
+                provider={value.provider}
                 value={value.mode}
                 disabled={locked}
-                onChange={(e) => onChange({ ...value, mode: e.target.value })}
+                onChange={(mode) => onChange({ ...value, mode })}
               />
-              <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-                Used only when no model is set.
-              </p>
+              {modeHint(value.provider) && (
+                <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
+                  {modeHint(value.provider)}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -332,6 +341,69 @@ function useModels(provider: Provider | null): ModelList | null {
 }
 
 const OTHER = '__other__';
+
+/**
+ * The provider's effort (or Amp's mode): "Default" (the CLI decides) or one of its levels. A
+ * value the list does not know, saved on the task earlier, is kept and shown as it is.
+ */
+export function ModeField({
+  id,
+  provider,
+  value,
+  disabled,
+  named,
+  onChange,
+}: {
+  id: string;
+  provider: Provider | null;
+  value: string;
+  disabled?: boolean;
+  /** Name the field in each option ("Effort: high"), where no label sits above it. */
+  named?: boolean;
+  onChange: (mode: string) => void;
+}) {
+  const label = modeLabel(provider);
+  const levels = modeOptions(provider);
+  const known = value === '' || levels.includes(value);
+  const [typing, setTyping] = useState(false);
+  const other = typing || !known;
+  const text = (t: string) => (named ? `${label}: ${t}` : t);
+  return (
+    <div className="space-y-1.5">
+      <NativeSelect
+        id={id}
+        data-testid={id}
+        aria-label={label}
+        className={selectClass}
+        value={other ? OTHER : value}
+        disabled={disabled}
+        onChange={(e) => {
+          const v = e.target.value;
+          setTyping(v === OTHER);
+          onChange(v === OTHER ? value : v);
+        }}
+      >
+        <option value="">{text('Default (the CLI decides)')}</option>
+        {levels.map((m) => (
+          <option key={m} value={m}>
+            {text(m)}
+          </option>
+        ))}
+        <option value={OTHER}>{text('Other…')}</option>
+      </NativeSelect>
+      {other && (
+        <Input
+          data-testid={`${id}-other`}
+          aria-label={`${label}, as the CLI takes it`}
+          placeholder={`${label}, as the CLI takes it`}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+    </div>
+  );
+}
 
 const selectClass = 'w-full min-w-0';
 
@@ -449,7 +521,6 @@ export function PhaseAgentPicker({
             const draft = value[phase];
             const info = providers.find((p) => p.provider === draft.provider);
             const ready = info ? readiness(info.preflight) : null;
-            const mode = suggestedMode(draft.provider);
             return (
               <div
                 key={phase}
@@ -463,9 +534,7 @@ export function PhaseAgentPicker({
                     className={selectClass}
                     value={draft.provider ?? ''}
                     disabled={locked}
-                    onChange={(e) =>
-                      setPhase(phase, { provider: e.target.value as Provider, model: '', mode: '' })
-                    }
+                    onChange={(e) => setPhase(phase, freshDraft(e.target.value as Provider))}
                   >
                     {providers.map((p) => (
                       <option key={p.provider} value={p.provider}>
@@ -480,13 +549,24 @@ export function PhaseAgentPicker({
                     </p>
                   )}
                   {takesMode(draft.provider) && (
-                    <Input
-                      data-testid={`agent-mode-${phase}`}
-                      placeholder={mode ? `Mode, e.g. ${mode}` : 'Mode'}
+                    <ModeField
+                      key={draft.provider}
+                      id={`agent-mode-${phase}`}
+                      provider={draft.provider}
                       value={draft.mode}
                       disabled={locked}
-                      onChange={(e) => setPhase(phase, { ...draft, mode: e.target.value })}
+                      named
+                      onChange={(mode) => setPhase(phase, { ...draft, mode })}
                     />
+                  )}
+                  {(modeHint(draft.provider) ?? modelHint(draft.provider)) && (
+                    <p
+                      className="text-xs"
+                      style={{ color: 'var(--color-text-muted)' }}
+                      data-testid={`agent-hint-${phase}`}
+                    >
+                      {modeHint(draft.provider) ?? modelHint(draft.provider)}
+                    </p>
                   )}
                 </div>
                 <ModelField

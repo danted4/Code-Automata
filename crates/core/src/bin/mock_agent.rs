@@ -29,9 +29,10 @@
 //! | `{"write": {"path", "content"}}` | write a file under the cwd (refused with `--read-only`) |
 //! | `{"stderr": "…"}` | a line on stderr |
 //! | `{"sleepMs": n}` | pause |
+//! | `{"waitFile": {"path", "ms"}}` | wait until the file exists, at most `ms` (default 5000) |
 //! | `{"spawnChild": {"command", "pidFile"}}` | start `command` with `sh -c` (`cmd /C` on Windows), inheriting stdout, and write its pid |
 //! | `{"spawnChild": {"sleepMs", "pidFile"}}` | start a copy of this binary that sleeps for `sleepMs` (inheriting stdout) and write its pid; every platform |
-//! | `{"result": {"subtype", "text", "isError", "structured"}}` | the final result line |
+//! | `{"result": {"subtype", "text", "isError", "structured", "costUsd"}}` | the final result line (`costUsd`, default 0, is reported as Claude Code reports it: the session's running total; `denials` is passed through as `permission_denials`) |
 //! | `{"rateLimit": {"inSecs": n, "type", "text"}}` | Claude's usage-limit ending: a rejected `rate_limit_event` of `type` (default `five_hour`) resetting in `n` seconds (no `inSecs`: no reset time) and an error result saying `text` (default "You've hit your session limit") |
 //! | `{"exit": n}` | exit now with code n |
 //! | `{"hang": true}` | never finish |
@@ -232,6 +233,16 @@ fn run() -> i32 {
             }
         } else if let Some(line) = step.get("stderr").and_then(Value::as_str) {
             eprintln!("{line}");
+        } else if let Some(wait) = step.get("waitFile") {
+            // Until a file exists (a child writing its pid), at most `ms` (default 5000).
+            let path = wait.get("path").and_then(Value::as_str).unwrap_or("");
+            let limit = wait.get("ms").and_then(Value::as_u64).unwrap_or(5000);
+            let start = std::time::Instant::now();
+            while !std::path::Path::new(path).exists()
+                && start.elapsed() < Duration::from_millis(limit)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         } else if let Some(ms) = step.get("sleepMs").and_then(Value::as_u64) {
             std::thread::sleep(Duration::from_millis(ms));
         } else if let Some(child) = step.get("spawnChild") {
@@ -266,7 +277,8 @@ fn run() -> i32 {
                 "structured_output": result.get("structured").cloned().unwrap_or(Value::Null),
                 "session_id": session_id,
                 "num_turns": steps.len(),
-                "total_cost_usd": 0.0,
+                "total_cost_usd": result.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0),
+                "permission_denials": result.get("denials").cloned().unwrap_or_else(|| json!([])),
             }));
         } else if let Some(limit) = step.get("rateLimit") {
             let resets_at = limit.get("inSecs").and_then(Value::as_i64).map(|secs| {

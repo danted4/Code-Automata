@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Preflight } from '@/lib/api/types/Preflight';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
 import type { PhaseDrafts } from '@/lib/agent-form';
-import { PhaseAgentPicker } from './agent-picker';
+import { ModeField, PhaseAgentPicker } from './agent-picker';
 
 const mocks = vi.hoisted(() => ({
   choose: vi.fn(),
@@ -74,5 +74,28 @@ describe('PhaseAgentPicker', () => {
     fireEvent.click(screen.getByTestId('cli-other-node-use-codex'));
     await waitFor(() => expect(replace).toHaveBeenCalledWith(chosen));
     expect(mocks.choose).toHaveBeenCalledWith('codex', other.path);
+  });
+});
+
+describe('ModeField', () => {
+  it('offers the levels, Default and Other, and keeps a saved level the list lacks', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <ModeField id="m" provider="codex" value="high" named onChange={onChange} />
+    );
+    const select = screen.getByTestId('m') as HTMLSelectElement;
+    const labels = Array.from(select.options).map((o) => o.text);
+    expect(labels[0]).toBe('Effort: Default (the CLI decides)');
+    expect(labels).toContain('Effort: xhigh');
+    expect(labels.at(-1)).toBe('Effort: Other…');
+    expect(select.value).toBe('high');
+    fireEvent.change(select, { target: { value: 'low' } });
+    expect(onChange).toHaveBeenCalledWith('low');
+
+    // A level a newer CLI added, saved earlier: shown in the typed field, not lost.
+    rerender(<ModeField id="m" provider="codex" value="turbo" onChange={onChange} />);
+    expect((screen.getByTestId('m-other') as HTMLInputElement).value).toBe('turbo');
+    fireEvent.change(screen.getByTestId('m-other'), { target: { value: 'turbo2' } });
+    expect(onChange).toHaveBeenLastCalledWith('turbo2');
   });
 });

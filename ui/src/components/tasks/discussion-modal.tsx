@@ -24,8 +24,14 @@ import type { DecisionNode } from '@/lib/api/types/DecisionNode';
 import type { DiscussionEntry } from '@/lib/api/types/DiscussionEntry';
 import {
   NODE_STATUS_LABELS,
+  STEP_GAP_MS,
+  discussionEnded,
   discussionState,
   draftKey,
+  haltText,
+  inStepGap,
+  movedOnText,
+  whileSettling,
   loadDraft,
   quickReply,
   replyOptions,
@@ -37,6 +43,7 @@ import { costText } from '@/lib/findings';
 import { ACTION_LABELS, agentLines, primaryAction, taskStatus } from '@/lib/task-view';
 import { useProjectStore } from '@/store/project-store';
 import { act, useTask } from '@/store/task-store';
+import { isCommand, runTaskAction } from '@/store/task-actions';
 import { useTaskViewStore } from '@/store/task-view-store';
 import type { TaskModalProps } from './modal-props';
 import { PlanMarkdown } from './plan-markdown';
@@ -61,6 +68,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const [draft, setDraft] = useState(() => loadDraft(storage(), key));
   const [entries, setEntries] = useState<DiscussionEntry[]>([]);
   const [sending, setSending] = useState(false);
+  const [acting, setActing] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // Whether the log is scrolled to its end (then it stays there as its content grows).
@@ -84,7 +92,16 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
     reload();
   }, [reload, updatedAt]);
 
-  const state = task ? discussionState(task) : null;
+  const raw = task ? discussionState(task) : null;
+  // A halt that may only be the moment between two steps shows as still working until it holds.
+  const gapKey = task && raw && inStepGap(task, raw) ? `${task.id}:${task.updatedAt}` : null;
+  const [heldGap, setHeldGap] = useState<string | null>(null);
+  useEffect(() => {
+    if (!gapKey) return;
+    const timer = setTimeout(() => setHeldGap(gapKey), STEP_GAP_MS);
+    return () => clearTimeout(timer);
+  }, [gapKey]);
+  const state = raw && gapKey && heldGap !== gapKey ? whileSettling(raw) : raw;
   const thinking = state?.kind === 'thinking';
   // The newest message sits just above the reply box: a new one scrolls the log to its end.
   useLayoutEffect(() => {
@@ -171,7 +188,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
                 {cost ? ` · ${cost} so far` : ''}
               </DialogDescription>
             </div>
-            {state.kind !== 'over' && (
+            {!discussionEnded(state) && (
               <Button
                 variant="outline"
                 size="sm"
@@ -220,6 +237,11 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
                     <Loader2 className="h-4 w-4 animate-spin" /> Thinking…
                   </p>
                 )}
+                {state?.kind === 'writing_plan' && (
+                  <p className="flex items-center gap-2 text-sm" style={secondary}>
+                    <Loader2 className="h-4 w-4 animate-spin" /> Writing the plan…
+                  </p>
+                )}
               </div>
             </div>
 
@@ -228,26 +250,86 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
               style={{ borderColor: 'var(--color-border)' }}
               data-testid="discussion-footer"
             >
-              {state.kind === 'over' && (
-                <p className="text-sm" style={secondary} data-testid="discussion-over">
-                  The discussion is over.{' '}
-                  {task.planning.stage === 'plan_ready' && (
-                    <button
-                      type="button"
-                      className="underline"
-                      style={{ color: 'var(--color-primary)' }}
-                      onClick={() => show(task.id, 'plan')}
-                    >
-                      Review the plan
-                    </button>
-                  )}
+              {state.kind === 'writing_plan' && (
+                <p
+                  className="flex items-center gap-2 text-sm"
+                  style={secondary}
+                  data-testid="discussion-writing-plan"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin" /> The discussion is over. Writing the
+                  plan…
                 </p>
               )}
-              {state.kind === 'stopped' && action && (
-                <p className="text-sm" style={secondary} data-testid="discussion-stopped">
-                  The planner is not running ({status.kind.replace('_', ' ')}). Use the card&rsquo;s
-                  &ldquo;{ACTION_LABELS[action]}&rdquo; to continue.
+              {state.kind === 'plan_ready' && (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm" style={secondary} data-testid="discussion-over">
+                    The discussion is over and the plan is written.
+                  </p>
+                  <Button
+                    data-testid="discussion-review-plan"
+                    onClick={() => show(task.id, 'plan')}
+                    style={{
+                      background: 'var(--color-primary)',
+                      color: 'var(--color-primary-text)',
+                    }}
+                  >
+                    Review the plan
+                  </Button>
+                </div>
+              )}
+              {state.kind === 'moved_on' && (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm" style={secondary} data-testid="discussion-moved-on">
+                    {movedOnText(task)}
+                  </p>
+                  <Button
+                    variant="outline"
+                    onClick={() => onOpenChange(false)}
+                    data-testid="discussion-close"
+                  >
+                    Close
+                  </Button>
+                </div>
+              )}
+              {state.kind === 'over' && (
+                <p className="text-sm" style={secondary} data-testid="discussion-over">
+                  The discussion is over.
                 </p>
+              )}
+              {(state.kind === 'stopped' || state.kind === 'plan_stopped') && action && (
+                <div className="flex items-center justify-between gap-3">
+                  <p
+                    className="text-sm line-clamp-3"
+                    style={secondary}
+                    data-testid="discussion-stopped"
+                  >
+                    {haltText(
+                      state.kind === 'plan_stopped' ? 'Writing the plan' : 'The planner',
+                      status
+                    )}
+                  </p>
+                  {isCommand(action) && (
+                    <Button
+                      data-testid="discussion-stopped-action"
+                      disabled={acting}
+                      onClick={async () => {
+                        setActing(true);
+                        await runTaskAction(task.id, action);
+                        setActing(false);
+                      }}
+                      style={{
+                        background: 'var(--color-primary)',
+                        color: 'var(--color-primary-text)',
+                      }}
+                    >
+                      {acting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        ACTION_LABELS[action]
+                      )}
+                    </Button>
+                  )}
+                </div>
               )}
               {question && (
                 <div className="space-y-1" data-testid="discussion-question">
@@ -278,7 +360,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
                   )}
                 </div>
               )}
-              {state.kind !== 'over' && (
+              {!discussionEnded(state) && (
                 <div className="flex items-center gap-2">
                   <Textarea
                     ref={box}

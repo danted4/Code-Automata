@@ -17,6 +17,7 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
 import { api, errorMessage } from '@/lib/api';
+import { bootReady } from '@/lib/boot';
 import type { SkippedFile } from '@/lib/api/types/SkippedFile';
 import type { Task } from '@/lib/api/types/Task';
 import { useProjectStore } from '@/store/project-store';
@@ -85,6 +86,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     if (!project) {
       retry = null;
       set({ tasks: [], skipped: [], loading: false, error: null });
+      bootReady();
       return Promise.resolve();
     }
     set({ loading: true });
@@ -105,9 +107,13 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           loading: false,
           error: null,
         });
+        // The board has its tasks: the start-up skeleton goes.
+        bootReady();
       } catch (e) {
         if (useProjectStore.getState().projectPath !== project) return;
         set({ loading: false, error: errorMessage(e) });
+        // The board's own message about it must show, not the skeleton.
+        bootReady();
         // The stream may stay open, so nothing else would ask again.
         const wait = RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)];
         retry = { attempt: attempt + 1, timer: setTimeout(() => void get().load(), wait) };

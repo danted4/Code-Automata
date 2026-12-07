@@ -76,14 +76,14 @@ describe('native', () => {
     expect(seen).toEqual([{ seq: 3, event: { phase: 'installing', version: '3.1.1' } }]);
   });
 
-  it('sends the theme as dark or not for the title bar', async () => {
+  it('sends the theme as dark or not, with its background for the next launch', async () => {
     const { call, calls } = fakeInvoke({ set_window_theme: null });
     const api = tauriNative(call);
-    await api.setWindowTheme('dark');
-    await api.setWindowTheme('light');
+    await api.setWindowTheme('dark', '#0f172a');
+    await api.setWindowTheme('light', '#ffffff');
     expect(calls).toEqual([
-      ['set_window_theme', { dark: true }],
-      ['set_window_theme', { dark: false }],
+      ['set_window_theme', { dark: true, background: '#0f172a' }],
+      ['set_window_theme', { dark: false, background: '#ffffff' }],
     ]);
   });
 

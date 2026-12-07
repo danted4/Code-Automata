@@ -13,13 +13,13 @@ import { GitBranch, Info, Loader2, Trash2 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { api } from '@/lib/api';
 import type { Task } from '@/lib/api/types/Task';
 import { hasWorktrees } from '@/lib/review-summary';
 import {
   ACTION_LABELS,
   primaryAction,
   progress,
+  type Progress,
   PROVIDER_LABELS,
   rateLimitText,
   repoChips,
@@ -28,7 +28,7 @@ import {
   taskStatus,
   type TaskStatus,
 } from '@/lib/task-view';
-import { act } from '@/store/task-store';
+import { runTaskAction } from '@/store/task-actions';
 import { useSyncStore } from '@/store/project-sync';
 import { useTaskViewStore, type TaskView } from '@/store/task-view-store';
 
@@ -48,25 +48,50 @@ function viewFor(status: TaskStatus): TaskView {
   }
 }
 
-function ProgressRow({ label, done, total }: { label: string; done: number; total: number }) {
+/**
+ * One continuous bar: finished subtasks solid from the left, then the running subtask's slice
+ * (one subtask wide), faded, pulsing while it is worked on and still when its run stopped, then
+ * the empty track. The done count pulses with the slice.
+ */
+export function ProgressRow({ label, done, total, running }: { label: string } & Progress) {
   if (total === 0) return null;
-  const pct = Math.round((done / total) * 100);
+  const pct = (done / total) * 100;
+  const slice = running ? 100 / total : 0;
+  const working = running === 'working';
   return (
-    <div className="space-y-1">
+    <div
+      className="space-y-1"
+      data-testid={`progress-${label.toLowerCase()}`}
+      data-running={running ?? ''}
+    >
       <div
         className="flex justify-between text-xs"
         style={{ color: 'var(--color-text-secondary)' }}
       >
         <span>{label}</span>
         <span>
-          {done}/{total}
+          <span className={working ? 'progress-count-pulse' : undefined}>{done}</span>/{total}
         </span>
       </div>
-      <div className="h-1.5 rounded-full" style={{ background: 'var(--color-border)' }}>
+      <div
+        className="relative h-1.5 overflow-hidden rounded-full"
+        style={{ background: 'var(--color-border)' }}
+      >
         <div
-          className="h-1.5 rounded-full transition-all"
+          className="absolute inset-y-0 left-0 transition-all"
           style={{ width: `${pct}%`, background: 'var(--color-primary)' }}
         />
+        {running && (
+          <div
+            className={`absolute inset-y-0 transition-all ${working ? 'progress-slice-pulse' : ''}`}
+            style={{
+              left: `${pct}%`,
+              width: `${slice}%`,
+              background: 'var(--color-primary)',
+              opacity: working ? undefined : 0.4,
+            }}
+          />
+        )}
       </div>
     </div>
   );
@@ -102,14 +127,7 @@ export function TaskCard({ task }: { task: Task }) {
         return;
     }
     setBusy(true);
-    const command = {
-      pause: api.tasks.pause,
-      resume: api.tasks.resume,
-      retry: api.tasks.resume,
-      resume_now: api.tasks.resume,
-      start: api.tasks.start,
-    }[action];
-    await act(() => command(task.id));
+    await runTaskAction(task.id, action);
     setBusy(false);
   };
 
@@ -259,8 +277,8 @@ export function TaskCard({ task }: { task: Task }) {
               {rework}
             </Badge>
           )}
-          <ProgressRow label="Development" done={dev.done} total={dev.total} />
-          <ProgressRow label="QA" done={qa.done} total={qa.total} />
+          <ProgressRow label="Development" {...dev} />
+          <ProgressRow label="QA" {...qa} />
           <div className="flex gap-2">
             {action && (
               <Button

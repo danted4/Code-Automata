@@ -213,6 +213,7 @@ impl LineParser for CodexParser {
                     turns: None,
                     cost_usd: None,
                     rate_limit: None,
+                    denials: Vec::new(),
                 }));
             }
             Some("turn.failed") => {

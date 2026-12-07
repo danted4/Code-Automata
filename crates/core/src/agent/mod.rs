@@ -192,7 +192,19 @@ pub struct Outcome {
     /// The schema-validated answer, for providers with structured output.
     pub structured: Option<Value>,
     pub turns: Option<u32>,
+    /// The cost the CLI reported: for Claude Code, the session's running total.
     pub cost_usd: Option<f64>,
+    /// What the run itself cost, when that differs from `cost_usd` (a resumed Claude Code
+    /// session); set by the engine as it counts the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_cost_usd: Option<f64>,
+    /// Tool calls the CLI's permission check refused; absent in logs from before 3.3.8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denials: Vec<Denial>,
+    /// What the run left running outside its process group, stopped when it ended
+    /// (`proc::stop_escaped`): "node serve.js (pid 4121)".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_running: Vec<String>,
 }
 
 impl Outcome {
@@ -315,6 +327,18 @@ pub struct ResultInfo {
     pub cost_usd: Option<f64>,
     /// The run ended because the CLI's usage limit was reached (see `limits`).
     pub rate_limit: Option<limits::RateLimit>,
+    /// Tool calls the CLI's permission check refused (Claude Code reports them).
+    pub denials: Vec<Denial>,
+}
+
+/// A tool call the CLI's permission check refused (Claude Code's `permission_denials`): the tool
+/// and its telling input (a command, a path), cut short.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Denial {
+    pub tool: String,
+    pub input: String,
 }
 
 impl ResultInfo {
@@ -342,6 +366,28 @@ pub trait LineParser: Send + std::fmt::Debug {
     fn finish(&mut self, _stderr_tail: &[String]) -> Option<ResultInfo> {
         None
     }
+}
+
+/// The model and the mode (effort) a run's command line actually carries, as its log records
+/// them. Amp takes either only for a new thread, a model winning over a mode; Cursor and Gemini
+/// take no mode. The mock (tests only) is logged as asked, though its command carries neither,
+/// so tests can check what a run asked for.
+pub fn passed_model_and_mode(req: &RunRequest) -> (Option<&str>, Option<&str>) {
+    let model = req.agent.model.as_deref();
+    let mode = req.agent.mode.as_deref();
+    match req.agent.provider {
+        Provider::Amp if req.resume.is_some() => (None, None),
+        Provider::Amp if model.is_some() => (model, None),
+        Provider::Cursor | Provider::Gemini => (model, None),
+        _ => (model, mode),
+    }
+}
+
+/// Whether the CLI's reported cost is a resumed session's running total, not the run's own:
+/// Claude Code's is (its cost ledger is restored on `--resume`), and the mock plays Claude Code.
+/// Every other CLI reports none today; one that starts to is counted per run.
+pub fn reports_session_total(provider: Provider) -> bool {
+    matches!(provider, Provider::Claude | Provider::Mock)
 }
 
 /// Build the command for `req` and its parser.

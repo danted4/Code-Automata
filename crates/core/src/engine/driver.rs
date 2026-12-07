@@ -1318,6 +1318,12 @@ async fn execute(
             }
         }
     }
+    // What the command line carries, from the same request, for the log's start line.
+    let (passed_model, passed_mode) = agent::passed_model_and_mode(&req);
+    let (passed_model, passed_mode) = (
+        passed_model.map(String::from),
+        passed_mode.map(String::from),
+    );
     req.idle_timeout = Some(ctx.settings.timeouts.idle());
     req.tool_timeout = Some(ctx.settings.timeouts.tool());
     req.total_timeout = Some(ctx.settings.timeouts.total());
@@ -1357,6 +1363,8 @@ async fn execute(
             kind: task.run.as_ref().map_or(RunKind::Dev, |r| r.kind),
             subtask_id: task.run.as_ref().and_then(|r| r.subtask_id.clone()),
             provider,
+            model: passed_model,
+            mode: passed_mode,
         },
     )
     .await;
@@ -1395,13 +1403,32 @@ async fn execute(
     .await?;
 
     let mut outcome = None;
-    while let Some(event) = agent.next_event().await {
-        match &event {
+    let kind = task.run.as_ref().map_or(RunKind::Dev, |r| r.kind);
+    while let Some(mut event) = agent.next_event().await {
+        match &mut event {
             AgentEvent::Session { id } if ctx.record_session => {
                 let id = id.clone();
                 update_run(ctx, |r| r.session_id = Some(id)).await?;
             }
-            AgentEvent::Finished { outcome: o } => outcome = Some((**o).clone()),
+            AgentEvent::Finished { outcome: o } => {
+                // Counted before the event is logged and sent, so a viewer watching live sees
+                // the run's own cost too.
+                record_finished(ctx, provider, kind, o).await;
+                for p in &o.left_running {
+                    events_log
+                        .note(&format!("Stopped after the run, left running by it: {p}"))
+                        .await;
+                }
+                for d in &o.denials {
+                    events_log
+                        .note(&format!(
+                            "Denied by the permission check: {} `{}`",
+                            d.tool, d.input
+                        ))
+                        .await;
+                }
+                outcome = Some((**o).clone());
+            }
             _ => {}
         }
         let seq = events_log.event(&event).await;
@@ -1448,21 +1475,86 @@ async fn execute(
         }
     }
     let outcome = outcome.unwrap_or_else(stopped_outcome);
-    // What the run cost, by phase (only some CLIs report it).
-    let kind = task.run.as_ref().map_or(RunKind::Dev, |r| r.kind);
-    let cost = outcome.cost_usd;
+    Ok(outcome)
+}
+
+/// Count a finished run in the task's usage (its cost, by phase) and keep a review run's refused
+/// tool calls, in one update. Bookkeeping only: a task deleted meanwhile, say, must not turn the
+/// run into a failure.
+///
+/// Claude Code (and the mock, which plays it) reports a resumed session's running total, so only
+/// what the run added counts, and that goes on the outcome (`own_cost_usd`) for the run log. Any
+/// other CLI's cost is the run's own, counted as it comes.
+async fn record_finished(
+    ctx: &Ctx<'_>,
+    provider: crate::task::Provider,
+    kind: RunKind,
+    outcome: &mut Outcome,
+) {
     let finished = matches!(outcome.kind, OutcomeKind::Completed);
-    // Bookkeeping only: a task deleted meanwhile, say, must not turn the run into a failure.
-    if let Err(e) = inner
+    let running_total = agent::reports_session_total(provider);
+    let reported = outcome.cost_usd.filter(|c| c.is_finite() && *c >= 0.0);
+    let session = outcome.session_id.clone();
+    let denials = outcome.denials.clone();
+    let mut own = None;
+    let result = ctx
+        .inner
         .update(ctx.id, |t| {
+            let cost = match (reported, session.as_deref()) {
+                (Some(total), Some(id)) if running_total => {
+                    let before = t.usage.sessions.get(id).copied().unwrap_or(0.0);
+                    if total > 0.0 && total < before {
+                        log::warn!(
+                            "task {}: session {id} reported ${total:.4}, below the ${before:.4} \
+                             counted for it before; nothing added",
+                            ctx.id
+                        );
+                    }
+                    let added = t.usage.session_cost(id, total);
+                    own = Some(added);
+                    Some(added)
+                }
+                _ => outcome.cost_usd,
+            };
+            // Only sessions a later run may resume keep their totals: this one (its repair
+            // turn), the run's, and the planning session.
+            let keep: Vec<String> = session
+                .iter()
+                .cloned()
+                .chain(t.run.as_ref().and_then(|r| r.session_id.clone()))
+                .chain(t.planning.discussion.session.as_ref().map(|s| s.id.clone()))
+                .collect();
+            t.usage
+                .keep_sessions(&keep.iter().map(String::as_str).collect::<Vec<_>>());
             t.usage.for_kind(kind).add(cost, finished);
+            // A review run's refused tool calls stay on the task, so Human Review can say why a
+            // review could not try something.
+            if kind == RunKind::Qa && !denials.is_empty() {
+                let round = t.review_round();
+                let subtask = t
+                    .run
+                    .as_ref()
+                    .and_then(|r| r.subtask_id.clone())
+                    .unwrap_or_default();
+                t.review.keep_denials(
+                    round,
+                    &subtask,
+                    denials.iter().map(|d| (d.tool.as_str(), d.input.as_str())),
+                );
+            }
             Ok(())
         })
-        .await
-    {
-        log::warn!("task {}: could not record the run's cost: {e}", ctx.id);
+        .await;
+    match result {
+        Ok(_) => {
+            if let (Some(total), Some(own)) = (reported, own)
+                && (total - own).abs() > f64::EPSILON
+            {
+                outcome.own_cost_usd = Some(own);
+            }
+        }
+        Err(e) => log::warn!("task {}: could not record the run's cost: {e}", ctx.id),
     }
-    Ok(outcome)
 }
 
 async fn update_run(ctx: &Ctx<'_>, change: impl FnOnce(&mut Run)) -> Result<()> {
@@ -1489,6 +1581,9 @@ fn stopped_outcome() -> Outcome {
         structured: None,
         turns: None,
         cost_usd: None,
+        own_cost_usd: None,
+        denials: Vec::new(),
+        left_running: Vec::new(),
     }
 }
 

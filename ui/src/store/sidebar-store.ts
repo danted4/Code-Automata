@@ -6,10 +6,9 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
-/** The open sidebar's width in pixels (Tailwind `w-64`). */
-export const SIDEBAR_OPEN_WIDTH = 256;
-/** The closed rail's width in pixels: room for a 36px icon button with 10px either side. */
-export const SIDEBAR_CLOSED_WIDTH = 56;
+import { SIDEBAR_CLOSED_WIDTH, SIDEBAR_OPEN_WIDTH } from '@/lib/layout-sizes';
+
+export { SIDEBAR_CLOSED_WIDTH, SIDEBAR_OPEN_WIDTH };
 
 export function sidebarWidth(collapsed: boolean): number {
   return collapsed ? SIDEBAR_CLOSED_WIDTH : SIDEBAR_OPEN_WIDTH;

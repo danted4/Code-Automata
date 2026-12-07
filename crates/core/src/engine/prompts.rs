@@ -108,16 +108,37 @@ fn edit_tool(provider: Option<crate::task::Provider>) -> &'static str {
     }
 }
 
+/// Where an agent's own throwaway files go, the same for development and review runs, so the two
+/// cannot drift apart. Every agent run gets the folder (`proc::Scratch`).
+const SCRATCH_RULE: &str = "Keep your own scratch files (copies, notes, throwaway scripts) in the \
+folder named by `CODE_AUTOMATA_SCRATCH` (`$CODE_AUTOMATA_SCRATCH`, or `%CODE_AUTOMATA_SCRATCH%` \
+on Windows), never in /tmp or anywhere else outside the worktree; a throwaway script there loads \
+the worktree's packages by their absolute path. The folder is removed when this run ends, so \
+nothing there survives a pause or a follow-up turn.";
+
+/// Tools that download much, and the browser: for development and review runs alike.
+const TOOLS_RULE: &str = "A large tool download, such as the browsers of a test driver, goes in \
+that tool's own cache (Playwright's default one), where the next run finds it again. Do not \
+attach to the user's own running browser (their open session and profile); a test driver or a \
+browser server that starts its own instance is fine.";
+
+/// A review run's throwaway tests: in the worktree, where the project's test runner finds them
+/// and everything is discarded after the review (a dev run's would be committed).
+const REVIEW_TESTS_RULE: &str = "A throwaway test the project's test runner must find goes in the \
+worktree, where everything you change is discarded after your review.";
+
 /// How every dev subtask works, whatever the plan says.
 fn dev_rules(ctx: &PromptContext<'_>) -> String {
     format!(
         "\n# How to work\n\n\
          - Change files with {}, never with shell heredocs, `sed` or scripts that rewrite files: \
          a text replacement that does not match changes nothing and says nothing.\n\
-         - Keep your own scratch files (copies, notes, throwaway scripts) in the folder named by \
-         `CODE_AUTOMATA_SCRATCH` (`$CODE_AUTOMATA_SCRATCH`, or `%CODE_AUTOMATA_SCRATCH%` on \
-         Windows), never elsewhere outside the worktree. It is removed when this run ends, so \
-         nothing there survives a pause or a follow-up turn.\n\
+         - {SCRATCH_RULE} {TOOLS_RULE}\n\
+         - Before you answer, stop every server, watcher or other background process you started \
+         in this run (by the pid you got when you started it); if one must keep running, say \
+         which and why in the handoff. Whatever a run leaves running in the worktree is stopped \
+         when it ends, also when it is paused or resumed, so start what you need again rather \
+         than trusting a server from an earlier run.\n\
          - Read the whole function you change, not only the lines you touch, and question the \
          code beside your change too.\n\
          - For each new call that can fail, decide what the user sees when it does, and test that \
@@ -873,71 +894,173 @@ fn unverified_block(task: &Task) -> String {
     )
 }
 
+/// The most settled findings the judge is shown, newest first kept.
+const SETTLED_SHOWN: usize = 30;
+
+/// How a ruling or an answer reads in a prompt.
+fn said_text(said: crate::task::Said) -> &'static str {
+    match said {
+        crate::task::Said::Fixed => "fixed",
+        crate::task::Said::Disputed => "disputed",
+        crate::task::Said::Open => "still open",
+        crate::task::Said::Closed => "closed",
+        crate::task::Said::DisputeAccepted => "dispute accepted",
+        crate::task::Said::Duplicate => "duplicate",
+        crate::task::Said::Accepted => "accepted by the user",
+    }
+}
+
 /// The findings earlier rounds left open, with dev's answers, for QA to rule on: on those this
-/// subtask raised, or with `None` (the engine's review) on every one. Findings raised in this
-/// round are left out, so each reviewer's first look stays its own.
+/// subtask raised, or with `None` (the engine's review) on every one. The judge also gets the
+/// settled findings (so it raises none again) and the other reviewers' findings of this round (so
+/// it can close a repeat); any other reviewer's first look at this round stays its own.
 fn ledger_block(task: &Task, raised_by: Option<&str>) -> String {
+    use crate::task::{FindingKind, FindingStatus};
     let round = task.review_round();
+    let judge_id = super::step::judge(task);
+    // The judge (the engine's review, or without one the last QA subtask) rules on all.
+    let raised_by = raised_by.filter(|me| judge_id != Some(me));
     let open: Vec<&crate::task::Finding> = task
         .review
         .findings
         .iter()
-        .filter(|f| f.status == crate::task::FindingStatus::Open && f.round < round)
+        .filter(|f| f.status == FindingStatus::Open && f.round < round)
         .collect();
-    if open.is_empty() {
-        return String::new();
-    }
-    let mut s = String::from("\n# Open findings from earlier rounds\n\n");
-    for f in &open {
-        s.push_str(&super::step::finding_text(f));
-        let _ = writeln!(s, "Raised by {} in round {}.", f.raised_by, f.round);
-        for n in &f.history {
-            let said = match n.said {
-                crate::task::Said::Fixed => "fixed",
-                crate::task::Said::Disputed => "disputed",
-                crate::task::Said::Open => "still open",
-                crate::task::Said::Closed => "closed",
-                crate::task::Said::DisputeAccepted => "dispute accepted",
-                crate::task::Said::Duplicate => "duplicate",
-                crate::task::Said::Accepted => "accepted by the user",
-            };
-            let _ = writeln!(
-                s,
-                "- Round {}, {}: {said}. {}",
-                n.round,
-                n.by,
-                n.text.trim()
-            );
-        }
-        s.push('\n');
-    }
-    // The judge (the engine's review, or without one the last QA subtask) rules on all.
-    let raised_by = raised_by.filter(|me| super::step::judge(task) != Some(me));
-    match raised_by {
-        Some(me) => {
-            let mine: Vec<&str> = open
-                .iter()
-                .filter(|f| f.raised_by == me && f.kind == crate::task::FindingKind::Fix)
-                .map(|f| f.id.as_str())
-                .collect();
-            if !mine.is_empty() {
+    let mut s = String::new();
+    if !open.is_empty() {
+        s.push_str("\n# Open findings from earlier rounds\n\n");
+        for f in &open {
+            s.push_str(&super::step::finding_text(f));
+            let _ = writeln!(s, "Raised by {} in round {}.", f.raised_by, f.round);
+            for n in &f.history {
                 let _ = writeln!(
                     s,
-                    "Rule on each finding to fix that you raised ({}): `closed` when it is fixed (check it, \
-                     do not take dev's word), `open` when it is not, `dispute_accepted` when dev's \
-                     reason holds. You may rule on the others too.",
-                    mine.join(", ")
+                    "- Round {}, {}: {}. {}",
+                    n.round,
+                    n.by,
+                    said_text(n.said),
+                    n.text.trim()
+                );
+            }
+            s.push('\n');
+        }
+        match raised_by {
+            Some(me) => {
+                let mine: Vec<&str> = open
+                    .iter()
+                    .filter(|f| f.raised_by == me && f.kind == FindingKind::Fix)
+                    .map(|f| f.id.as_str())
+                    .collect();
+                if !mine.is_empty() {
+                    let _ = writeln!(
+                        s,
+                        "Rule on each finding to fix that you raised ({}): `closed` when it is fixed (check it, \
+                         do not take dev's word), `open` when it is not, `dispute_accepted` when dev's \
+                         reason holds. You may rule on the others too.",
+                        mine.join(", ")
+                    );
+                }
+            }
+            None => {
+                s.push_str(
+                    "Rule on every finding to fix above (notes and findings for the person need no \
+                     ruling): `closed` when it is fixed (check it, do not take \
+                     dev's word), `open` when it is not, `dispute_accepted` when dev's reason holds, \
+                     `duplicate` (with `of` set to another open finding) when it repeats one; one \
+                     that repeats a settled finding is ruled `closed` when the problem is gone, \
+                     `open` when it is not.\n",
                 );
             }
         }
-        None => {
-            s.push_str(
-                "Rule on every finding to fix above (notes and findings for the person need no \
-                 ruling): `closed` when it is fixed (check it, do not take \
-                 dev's word), `open` when it is not, `dispute_accepted` when dev's reason holds, \
-                 `duplicate` (with `of`) when it repeats another.\n",
+    }
+    if raised_by.is_some() {
+        return s;
+    }
+    // The judge also sees what is settled, so it does not raise it again, and this round's new
+    // findings from the other reviewers, so it can close a repeat.
+    let settled: Vec<&crate::task::Finding> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| f.status != FindingStatus::Open)
+        .collect();
+    if !settled.is_empty() {
+        s.push_str("\n# Settled findings\n\n");
+        // The newest, so a long review stays readable.
+        let skip = settled.len().saturating_sub(SETTLED_SHOWN);
+        if skip > 0 {
+            let _ = writeln!(s, "({skip} older ones not shown.)");
+        }
+        for f in settled.iter().skip(skip) {
+            let how = match f.status {
+                FindingStatus::Duplicate => format!(
+                    "duplicate of {}",
+                    f.duplicate_of.as_deref().unwrap_or("another")
+                ),
+                FindingStatus::Accepted => "accepted by the user".to_string(),
+                _ => "closed".to_string(),
+            };
+            let place = f
+                .file
+                .as_deref()
+                .map(|file| match f.line {
+                    Some(line) => format!(" ({file}:{line})"),
+                    None => format!(" ({file})"),
+                })
+                .unwrap_or_default();
+            let last = f
+                .history
+                .last()
+                .map(|n| {
+                    let why = n.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let why: String = why.chars().take(200).collect();
+                    if why.is_empty() {
+                        format!(" Round {}, {}: {}.", n.round, n.by, said_text(n.said))
+                    } else {
+                        format!(
+                            " Round {}, {}: {}, {why}.",
+                            n.round,
+                            n.by,
+                            said_text(n.said)
+                        )
+                    }
+                })
+                .unwrap_or_default();
+            let _ = writeln!(
+                s,
+                "- {}: {}{place}, raised by {} in round {}; {how}.{last}",
+                f.id, f.title, f.raised_by, f.round
             );
         }
+        s.push_str(
+            "\nThese are done: do not raise one of them again unless the problem is back in the \
+             code (then rule the settled finding `open`, saying what brought it back).\n",
+        );
+    }
+    let fresh: Vec<&crate::task::Finding> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| {
+            f.status == FindingStatus::Open
+                && f.round == round
+                && Some(f.raised_by.as_str()) != judge_id
+        })
+        .collect();
+    if !fresh.is_empty() {
+        s.push_str("\n# New this round from the other reviewers\n\n");
+        for f in &fresh {
+            s.push_str(&super::step::finding_text(f));
+            let _ = writeln!(s, "Raised by {} in this round.\n", f.raised_by);
+        }
+        s.push_str(
+            "Do not raise your own copy of any of these. When one repeats an earlier finding, rule \
+             `duplicate` on it with `of` set to the earlier one's id; rule nothing else on them. \
+             Before you call one a duplicate of a settled finding, check in the code that the \
+             problem is really gone: if it is still there, rule the settled finding `open` and \
+             the new one its `duplicate`; if the code changed since and this is a different \
+             problem, leave the new one as it is.\n",
+        );
     }
     s
 }
@@ -949,13 +1072,16 @@ where you can (command-line tools such as a browser driver may be on the PATH). 
 something cannot be tried, look for another way in: a module import on a dev server, a \
 throwaway test, a script. You may edit files to prove a point (revert a fix and watch its test \
 fail, add a throwaway test): everything you change is discarded after your review, and fixes \
-are made in a separate dev step. Stop only the processes you started; never kill whatever holds \
-a port.\n\nReport each new problem once, as a finding: `fix` when it must be fixed, with the \
+are made in a separate dev step. A development run's servers are normally stopped when it ends: \
+start your own if you need one, and stop it, with anything else you started, before you answer. \
+If its port is still taken, find out what holds it (it may be an old build of this task) before \
+you trust it; never kill a process you did not start.\n\nReport each new problem once, as a finding: `fix` when it must be fixed, with the \
 `file`, `line` and the concrete `scenario` you confirmed (by reading the code or running \
 something; drop what you could not confirm, or make it a `note`); `person` for what only a \
 person can settle (a product choice, something needing real hardware or an account), after you \
 tried what you could; `note` for anything worth recording that needs no action. Do not report \
-again a problem already listed under the open findings: rule on it instead.";
+again a problem already listed among the findings shown to you: rule on it instead, and do not \
+raise a new finding for one you are ruling on in this same answer.";
 
 pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
     let done: String = task
@@ -970,7 +1096,8 @@ pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
     format!(
         "You are a QA reviewer. Verify the work below; you do not fix it.\n\n{}\n\
          # Approved plan\n\n{}\n\n# Dev work done\n\n{}\n{}{}{}{}\n\
-         # Your check: {} ({})\n\n{}\n\n{QA_RULES}{}{}",
+         # Your check: {} ({})\n\n{}\n\n{QA_RULES}\n\n{SCRATCH_RULE} {REVIEW_TESTS_RULE} \
+         {TOOLS_RULE}{}{}",
         task_header(task, ctx),
         task.planning.plan.as_deref().unwrap_or("(no plan)"),
         if done.is_empty() {
@@ -1016,7 +1143,7 @@ pub fn qa_review(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> S
     format!(
         "You are a code reviewer. You get the task, not the plan.\n\n{}\n{}{}{}\n\
          # Your check: Engine code review ({ENGINE_REVIEW_ID})\n\n\
-         {}\n\n{method}\n\n{QA_RULES}\n\n\
+         {}\n\n{method}\n\n{QA_RULES}\n\n{SCRATCH_RULE} {REVIEW_TESTS_RULE} {TOOLS_RULE}\n\n\
          If findings to fix remain open after your review, also give a `recommendation`: \
          another round (few left, and rounds are closing them) or a replan (many left, or the \
          same ones keep coming back), and why.{}{}",
@@ -1229,6 +1356,9 @@ mod tests {
         let claude = dev(&t, &t.subtasks[1], None, &ctx(Provider::Claude));
         assert!(claude.contains("Change files with the Edit and Write tools"));
         assert!(claude.contains("$CODE_AUTOMATA_SCRATCH"));
+        assert!(
+            claude.contains("stop every server, watcher or other background process you started")
+        );
         assert!(claude.contains("fails on the old code"));
         assert!(claude.contains("`unverified`"));
         assert!(dev(&t, &t.subtasks[1], None, &ctx(Provider::Codex)).contains("apply_patch"));
@@ -1291,6 +1421,47 @@ mod tests {
         t.review.granted = true;
         let granted = qa_review(&t, &Settings::default(), &PromptContext::default());
         assert!(granted.contains("the one extra round the user allowed"));
+
+        // The judge also sees what is settled and the other reviewers' new findings this round.
+        let qa_id = t.subtasks[2].id.clone();
+        let settled = Finding {
+            id: "F-2".into(),
+            title: "the limit is not checked".into(),
+            status: FindingStatus::Closed,
+            ..t.review.findings[0].clone()
+        };
+        let fresh = Finding {
+            id: "F-3".into(),
+            title: "the limit still is not checked".into(),
+            round: t.review_round(),
+            raised_by: qa_id,
+            ..t.review.findings[0].clone()
+        };
+        t.review.findings.extend([settled, fresh]);
+        let review = qa_review(&t, &Settings::default(), &PromptContext::default());
+        assert!(review.contains("# Settled findings"), "{review}");
+        assert!(review.contains("- F-2: the limit is not checked (src/api.rs:4)"));
+        assert!(review.contains("do not raise one of them again"));
+        assert!(review.contains("# New this round from the other reviewers"));
+        assert!(review.contains("F-3: the limit still is not checked"));
+        assert!(review.contains("rule `duplicate` on it"));
+        assert!(review.contains("among the findings shown to you"));
+        assert!(review.contains("check in the code that the problem is really gone"));
+        assert!(review.contains("Do not raise your own copy"));
+        assert!(review.contains("unless the problem is back in the code"));
+        // Review runs keep their throwaway files in their scratch folder too.
+        assert!(review.contains("$CODE_AUTOMATA_SCRATCH"));
+        assert!(review.contains("Do not attach to the user's own running browser"));
+        assert!(review.contains("stop it, with anything else you started, before you answer"));
+        assert!(
+            review.contains(
+                "throwaway test the project's test runner must find goes in the worktree"
+            )
+        );
+        let other = qa(&t, &t.subtasks[2], &PromptContext::default());
+        assert!(other.contains("$CODE_AUTOMATA_SCRATCH"));
+        assert!(!other.contains("# Settled findings"), "only the judge");
+        assert!(!other.contains("# New this round"));
     }
 
     #[test]

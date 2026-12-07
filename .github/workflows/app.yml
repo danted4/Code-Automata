@@ -4,6 +4,8 @@
 name: App
 
 on:
+  # By hand too, for when GitHub drops a run (path filters see only a push's own changes).
+  workflow_dispatch:
   push:
     branches: [main]
     paths:

@@ -253,13 +253,60 @@ pub fn check_rulings(task: &Task, sub_id: &str, out: &QaOut) -> std::result::Res
         .map(|f| f.id.as_str())
         .filter(|id| !out.rulings.iter().any(|r| r.id == *id))
         .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
+    // A duplicate the engine could not record would leave its finding unruled. Judged on the
+    // ledger as the answer's other rulings leave it, as apply_qa_answer records them.
+    let mut after = task.clone();
+    let others = QaOut {
+        summary: out.summary.clone(),
+        findings: Vec::new(),
+        rulings: out
+            .rulings
+            .iter()
+            .filter(|r| r.status != RulingStatus::Duplicate)
+            .cloned()
+            .collect(),
+        recommendation: None,
+        learnings: Vec::new(),
+    };
+    let _ = apply_qa_answer(&mut after, sub_id, others);
+    let task = &after;
+    let round = task.review_round();
+    let is_judge = judge(task) == Some(sub_id);
+    let unusable: Vec<String> = out
+        .rulings
+        .iter()
+        .filter(|r| r.status == RulingStatus::Duplicate)
+        .filter(|r| {
+            task.finding(&r.id).is_some_and(|f| {
+                f.status != FindingStatus::Accepted
+                    && (f.round < round || is_repeat(task, sub_id, is_judge, round, &r.id))
+            })
+        })
+        .filter(|r| {
+            let repeat = is_repeat(task, sub_id, is_judge, round, &r.id);
+            duplicate_target(task, &r.id, repeat, r.of.as_deref()).is_none()
+        })
+        .map(|r| format!("{} (of {})", r.id, r.of.as_deref().unwrap_or("nothing")))
+        .collect();
+    let mut problems = Vec::new();
+    if !missing.is_empty() {
+        problems.push(format!(
             "rule on {} too, in `rulings` (closed, open, dispute_accepted, or duplicate with `of`)",
             missing.join(", ")
-        ))
+        ));
+    }
+    if !unusable.is_empty() {
+        problems.push(format!(
+            "these duplicates cannot be recorded: {}. An earlier finding is a duplicate only of \
+             another open finding of the same kind or to fix; when it repeats a settled one, rule it \
+             `closed` (or `open` if the problem is still there)",
+            unusable.join(", ")
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
     }
 }
 
@@ -326,6 +373,34 @@ pub fn rework_feedback(task: &Task, cause: ReworkCause) -> String {
             );
             for f in task.open_fixes() {
                 s.push_str(&finding_text(f));
+                // What reviewers saw of it later, merged into it as repeats: often what the last
+                // fix missed.
+                for d in task.review.findings.iter().filter(|d| {
+                    d.status == FindingStatus::Duplicate
+                        && d.duplicate_of.as_deref() == Some(f.id.as_str())
+                }) {
+                    let place = d
+                        .file
+                        .as_deref()
+                        .map(|file| match d.line {
+                            Some(line) => format!(" ({file}:{line})"),
+                            None => format!(" ({file})"),
+                        })
+                        .unwrap_or_default();
+                    let scenario = d.scenario.trim();
+                    s.push_str(&format!(
+                        "\nSeen again in round {} ({}, {}): {}{place}{}\n",
+                        d.round,
+                        d.raised_by,
+                        d.id,
+                        d.title.trim(),
+                        if scenario.is_empty() {
+                            String::new()
+                        } else {
+                            format!(". {scenario}")
+                        }
+                    ));
+                }
                 s.push('\n');
             }
             s.push_str(
@@ -759,32 +834,34 @@ pub fn apply_accept_all(task: &mut Task, note: &str) -> Result<()> {
 
 /// Record a QA answer: its rulings on earlier findings (one "still open" keeps a finding open),
 /// its new findings under fresh ids, and its verdict. Rulings on unknown findings, or on findings
-/// raised in this round, are ignored.
+/// raised in this round, are ignored, except the judge's `duplicate` on a finding another
+/// reviewer raised this round: a repeat of an earlier finding, open or settled, goes with it.
 pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> {
     let round = task.review_round();
-    for r in out.rulings {
+    let is_judge = judge(task) == Some(sub_id);
+    // The other rulings first, so a duplicate's target is judged as they leave it, whatever
+    // order the answer gives (check_rulings judges it the same way).
+    let mut rulings = out.rulings;
+    rulings.sort_by_key(|r| r.status == RulingStatus::Duplicate);
+    for r in rulings {
         let said = match r.status {
             RulingStatus::Open => Said::Open,
             RulingStatus::Closed => Said::Closed,
             RulingStatus::DisputeAccepted => Said::DisputeAccepted,
             RulingStatus::Duplicate => Said::Duplicate,
         };
-        // A duplicate only of another open finding that is not itself one (to fix, or of the same
-        // kind): a finding cannot vanish into a closed, accepted or circular one.
-        let kind = task.finding(&r.id).map(|f| f.kind);
-        let of = r.of.filter(|of| {
-            *of != r.id
-                && task.finding(of).is_some_and(|t| {
-                    t.status == FindingStatus::Open
-                        && (t.kind == FindingKind::Fix || Some(t.kind) == kind)
-                })
-        });
+        let repeat = said == Said::Duplicate && is_repeat(task, sub_id, is_judge, round, &r.id);
+        let of = if said == Said::Duplicate {
+            duplicate_target(task, &r.id, repeat, r.of.as_deref())
+        } else {
+            None
+        };
         let Some(f) = task.finding_mut(&r.id) else {
             continue;
         };
         // Only earlier rounds' findings are shown for a ruling; this round's are each reviewer's
-        // own first look.
-        if f.round >= round
+        // own first look (but for the judge's repeats).
+        if (f.round >= round && !repeat)
             || f.status == FindingStatus::Accepted
             || (said == Said::Duplicate && of.is_none())
         {
@@ -802,6 +879,24 @@ pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> 
         f.settle(round);
         if f.status != FindingStatus::Duplicate {
             f.duplicate_of = None;
+        }
+    }
+    // A finding that became a duplicate takes its own duplicates with it: each points at the
+    // finding it repeats in the end, so labels and the rework's "Seen again" lines see it.
+    let roots: Vec<(String, String)> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| f.status == FindingStatus::Duplicate)
+        .filter_map(|f| {
+            let target = f.duplicate_of.as_deref()?;
+            let root = repeat_root(task, target)?;
+            (root != target && root != f.id).then(|| (f.id.clone(), root))
+        })
+        .collect();
+    for (id, root) in roots {
+        if let Some(f) = task.finding_mut(&id) {
+            f.duplicate_of = Some(root);
         }
     }
     for n in out.findings {
@@ -830,6 +925,50 @@ pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> 
         recommendation: out.recommendation.filter(|r| !r.trim().is_empty()),
     });
     Ok(())
+}
+
+/// The judge closing another reviewer's new finding as a repeat of an earlier one (the F-17
+/// case: the cold review raising again what was closed earlier in the round).
+fn is_repeat(task: &Task, sub_id: &str, is_judge: bool, round: u32, id: &str) -> bool {
+    is_judge
+        && task
+            .finding(id)
+            .is_some_and(|f| f.round >= round && f.raised_by != sub_id)
+}
+
+/// Where a `duplicate` ruling on `id` may go, or None when it cannot be recorded. Either way the
+/// target is followed to the finding it repeats in the end, so the order of an answer's
+/// duplicates does not matter. A repeat goes into any earlier finding; any other finding only
+/// into an open one, so an earlier finding cannot vanish into a closed, accepted or circular one. Either way the target is a finding to fix, or of the same
+/// kind.
+fn duplicate_target(task: &Task, id: &str, repeat: bool, of: Option<&str>) -> Option<String> {
+    let kind = task.finding(id).map(|f| f.kind);
+    let fits = |t: &Finding| t.kind == FindingKind::Fix || Some(t.kind) == kind;
+    let of = of?;
+    if repeat {
+        repeat_root(task, of)
+            .filter(|root| root != id)
+            .filter(|root| task.finding(root).is_some_and(fits))
+    } else {
+        repeat_root(task, of)
+            .filter(|root| root != id)
+            .and_then(|root| task.finding(&root))
+            .filter(|t| t.status == FindingStatus::Open && fits(t))
+            .map(|t| t.id.clone())
+    }
+}
+
+/// The finding `id` stands for in the end: itself, or what the duplicates it is one of point to.
+/// None for an unknown id or a loop.
+fn repeat_root(task: &Task, id: &str) -> Option<String> {
+    let mut at = task.finding(id)?;
+    for _ in 0..task.review.findings.len() {
+        match (&at.status, &at.duplicate_of) {
+            (FindingStatus::Duplicate, Some(next)) => at = task.finding(next)?,
+            _ => return Some(at.id.clone()),
+        }
+    }
+    None
 }
 
 /// Record a rework subtask's answers to the findings it was sent ("fixed" or "disputed").
@@ -1219,6 +1358,299 @@ mod tests {
             next_step(&t, &s),
             Step::Rework(ReworkCause::Qa),
             "progress was made"
+        );
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn the_judge_closes_another_reviewers_repeat_of_a_settled_finding_with_it() {
+        let s = settings();
+        let mut t = in_review(&["qa-1", "qa-review"]);
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "a"), (FindingKind::Fix, "b")],
+            &[],
+        );
+        answer(&mut t, "qa-review", &[], &[]);
+        apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut t, "c2");
+        // Round 2: qa-1 closes a and b, and raises a again as new (F-3) and something real (F-4).
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "a again"), (FindingKind::Fix, "d")],
+            &[
+                ("F-1", RulingStatus::Closed, None),
+                ("F-2", RulingStatus::Closed, None),
+            ],
+        );
+        // The judge closes F-3 as a repeat of the closed F-1; it may not touch F-4 otherwise.
+        answer(
+            &mut t,
+            "qa-review",
+            &[],
+            &[
+                ("F-3", RulingStatus::Duplicate, Some("F-1")),
+                ("F-4", RulingStatus::Closed, None),
+            ],
+        );
+        let f3 = t.finding("F-3").unwrap();
+        assert_eq!(f3.status, FindingStatus::Duplicate);
+        assert_eq!(f3.duplicate_of.as_deref(), Some("F-1"));
+        assert_eq!(
+            t.finding("F-4").unwrap().status,
+            FindingStatus::Open,
+            "only a duplicate ruling counts on another reviewer's new finding"
+        );
+        assert_eq!(
+            t.open_fixes().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["F-4"]
+        );
+        assert_eq!(
+            next_step(&t, &s),
+            Step::Rework(ReworkCause::Qa),
+            "F-4 goes back alone"
+        );
+        t.validate().unwrap();
+    }
+
+    /// A round where qa-1 closed F-1 (a) and raised it again as F-3 ("a back"), for the judge.
+    fn closed_and_raised_again() -> Task {
+        let s = settings();
+        let mut t = in_review(&["qa-1", "qa-review"]);
+        answer(&mut t, "qa-1", &[(FindingKind::Fix, "a")], &[]);
+        answer(&mut t, "qa-review", &[(FindingKind::Note, "n")], &[]);
+        apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut t, "c2");
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "a back")],
+            &[("F-1", RulingStatus::Closed, None)],
+        );
+        t
+    }
+
+    #[test]
+    fn a_regression_reopens_the_settled_finding_with_the_repeat_merged_into_it() {
+        let s = settings();
+        let mut t = closed_and_raised_again();
+        // The judge finds the problem still there: F-1 open again, F-3 its duplicate.
+        answer(
+            &mut t,
+            "qa-review",
+            &[],
+            &[
+                ("F-1", RulingStatus::Open, None),
+                ("F-3", RulingStatus::Duplicate, Some("F-1")),
+            ],
+        );
+        assert_eq!(t.finding("F-1").unwrap().status, FindingStatus::Open);
+        assert_eq!(t.finding("F-3").unwrap().status, FindingStatus::Duplicate);
+        // F-1 was what the last rework fixed and it is still open: the user decides, as for any
+        // round that fixed nothing it was sent.
+        assert_eq!(next_step(&t, &s), Step::Decide(DecisionReason::Stuck));
+        // Another round sends development F-1 with what the repeat saw.
+        let feedback = rework_feedback(&t, ReworkCause::Qa);
+        assert!(feedback.contains("F-1: a"), "{feedback}");
+        assert!(
+            feedback
+                .contains("Seen again in round 2 (qa-1, F-3): a back (src/a.rs:3). a back happens"),
+            "{feedback}"
+        );
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn a_duplicate_the_engine_cannot_record_gets_a_repair_turn() {
+        let t = closed_and_raised_again();
+        let ruling = |id: &str, of: Option<&str>| QaOut {
+            summary: "s".into(),
+            findings: vec![],
+            rulings: vec![RulingOut {
+                id: id.into(),
+                status: RulingStatus::Duplicate,
+                of: of.map(String::from),
+                why: "same".into(),
+            }],
+            recommendation: None,
+            learnings: vec![],
+        };
+        // The judge's repeat into the closed F-1 can be recorded; into itself, nothing, an
+        // unknown id or a note (F-2) it cannot.
+        assert!(check_rulings(&t, "qa-review", &ruling("F-3", Some("F-1"))).is_ok());
+        for of in [Some("F-3"), None, Some("F-9"), Some("F-2")] {
+            let err = check_rulings(&t, "qa-review", &ruling("F-3", of)).unwrap_err();
+            assert!(err.contains("cannot be recorded: F-3"), "{of:?}: {err}");
+        }
+        // Another reviewer's ruling on a new finding is ignored, not refused.
+        assert!(check_rulings(&t, "qa-1", &ruling("F-3", None)).is_ok());
+    }
+
+    #[test]
+    fn a_duplicate_is_judged_on_the_ledger_the_answers_other_rulings_leave() {
+        let t = closed_and_raised_again();
+        let out = |rulings: Vec<(&str, RulingStatus, Option<&str>)>| QaOut {
+            summary: "s".into(),
+            findings: vec![],
+            rulings: rulings
+                .into_iter()
+                .map(|(id, status, of)| RulingOut {
+                    id: id.into(),
+                    status,
+                    of: of.map(String::from),
+                    why: "w".into(),
+                })
+                .collect(),
+            recommendation: None,
+            learnings: vec![],
+        };
+        // F-2 (a note from round 1, open) duplicated into F-1, which the same answer reopens:
+        // fine in either order.
+        let reopen = ("F-1", RulingStatus::Open, None);
+        let dup = ("F-2", RulingStatus::Duplicate, Some("F-1"));
+        assert!(check_rulings(&t, "qa-review", &out(vec![reopen, dup])).is_ok());
+        assert!(check_rulings(&t, "qa-review", &out(vec![dup, reopen])).is_ok());
+        let mut applied = t.clone();
+        apply_qa_answer(&mut applied, "qa-review", out(vec![dup, reopen])).unwrap();
+        assert_eq!(
+            applied.finding("F-2").unwrap().status,
+            FindingStatus::Duplicate
+        );
+    }
+
+    #[test]
+    fn duplicates_of_duplicates_land_on_the_open_finding_in_either_order() {
+        let s = settings();
+        let mut base = in_review(&["qa-1", "qa-review"]);
+        answer(
+            &mut base,
+            "qa-1",
+            &[
+                (FindingKind::Fix, "a"),
+                (FindingKind::Fix, "b"),
+                (FindingKind::Fix, "c"),
+            ],
+            &[],
+        );
+        answer(&mut base, "qa-review", &[], &[]);
+        apply_rework(&mut base, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut base, "c2");
+        answer(&mut base, "qa-1", &[], &[]);
+        let one = ("F-2", RulingStatus::Duplicate, Some("F-3"));
+        let two = ("F-1", RulingStatus::Duplicate, Some("F-2"));
+        for rulings in [[one, two], [two, one]] {
+            let mut t = base.clone();
+            answer(&mut t, "qa-review", &[], &rulings);
+            assert_eq!(
+                t.finding("F-2").unwrap().duplicate_of.as_deref(),
+                Some("F-3")
+            );
+            // Flat in either order: F-1 points at F-3, not at the duplicate F-2.
+            assert_eq!(
+                t.finding("F-1").unwrap().duplicate_of.as_deref(),
+                Some("F-3")
+            );
+            assert_eq!(t.finding("F-1").unwrap().status, FindingStatus::Duplicate);
+            assert_eq!(
+                t.open_fixes().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+                ["F-3"]
+            );
+            t.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_earlier_finding_repeating_a_settled_one_must_be_ruled_closed() {
+        let s = settings();
+        let mut t = in_review(&["qa-1", "qa-review"]);
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "a"), (FindingKind::Fix, "b")],
+            &[],
+        );
+        answer(&mut t, "qa-review", &[], &[]);
+        apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut t, "c2");
+        answer(&mut t, "qa-1", &[], &[("F-1", RulingStatus::Closed, None)]);
+        // F-2, from round 1 and still open, repeats the now closed F-1: not a duplicate.
+        let out = QaOut {
+            summary: "s".into(),
+            findings: vec![],
+            rulings: vec![RulingOut {
+                id: "F-2".into(),
+                status: RulingStatus::Duplicate,
+                of: Some("F-1".into()),
+                why: "same".into(),
+            }],
+            recommendation: None,
+            learnings: vec![],
+        };
+        let err = check_rulings(&t, "qa-review", &out).unwrap_err();
+        assert!(err.contains("rule it `closed`"), "{err}");
+    }
+
+    #[test]
+    fn a_repeat_goes_to_the_finding_its_target_repeats_in_the_end() {
+        let mut t = closed_and_raised_again();
+        // F-4 repeats F-3, itself a repeat of F-1: F-4 goes to F-1.
+        answer(&mut t, "qa-1", &[(FindingKind::Fix, "a once more")], &[]);
+        answer(
+            &mut t,
+            "qa-review",
+            &[],
+            &[
+                ("F-3", RulingStatus::Duplicate, Some("F-1")),
+                ("F-4", RulingStatus::Duplicate, Some("F-3")),
+            ],
+        );
+        assert_eq!(
+            t.finding("F-4").unwrap().duplicate_of.as_deref(),
+            Some("F-1")
+        );
+        t.validate().unwrap();
+    }
+
+    #[test]
+    fn a_repeat_merges_into_an_open_finding_and_only_the_judge_may_rule_it() {
+        let s = settings();
+        let mut t = in_review(&["qa-1", "qa-2", "qa-review"]);
+        answer(&mut t, "qa-1", &[(FindingKind::Fix, "a")], &[]);
+        answer(&mut t, "qa-2", &[], &[]);
+        answer(&mut t, "qa-review", &[], &[]);
+        apply_rework(&mut t, ReworkCause::Qa, &s).unwrap();
+        finish_rework(&mut t, "c2");
+        // Round 2: F-1 stays open; qa-1 raises it again as F-2; qa-2 (not the judge) tries to
+        // close that repeat and is ignored.
+        answer(
+            &mut t,
+            "qa-1",
+            &[(FindingKind::Fix, "a still")],
+            &[("F-1", RulingStatus::Open, None)],
+        );
+        answer(
+            &mut t,
+            "qa-2",
+            &[],
+            &[("F-2", RulingStatus::Duplicate, Some("F-1"))],
+        );
+        assert_eq!(t.finding("F-2").unwrap().status, FindingStatus::Open);
+        // The judge merges it into F-1, still open, which goes back to development alone.
+        answer(
+            &mut t,
+            "qa-review",
+            &[],
+            &[
+                ("F-1", RulingStatus::Open, None),
+                ("F-2", RulingStatus::Duplicate, Some("F-1")),
+            ],
+        );
+        assert_eq!(t.finding("F-2").unwrap().status, FindingStatus::Duplicate);
+        assert_eq!(
+            t.open_fixes().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["F-1"]
         );
         t.validate().unwrap();
     }
@@ -1676,18 +2108,32 @@ mod tests {
                 ("F-1", RulingStatus::Duplicate, Some("F-2")),
             ],
         );
-        // Circular, into a closed one, and against another reviewer's "open": all refused.
+        let status = |t: &Task, id: &str| t.finding(id).unwrap().status;
+        // Circular (F-1 is a duplicate of F-2) and into a closed one: both refused.
+        let mut refused = t.clone();
         answer(
-            &mut t,
+            &mut refused,
             "qa-review",
             &[],
             &[
                 ("F-2", RulingStatus::Duplicate, Some("F-1")),
                 ("F-2", RulingStatus::Duplicate, Some("F-3")),
+            ],
+        );
+        assert_eq!(status(&refused, "F-2"), FindingStatus::Open);
+        assert_eq!(status(&refused, "F-1"), FindingStatus::Duplicate);
+        refused.validate().unwrap();
+        // Another reviewer's "open" wins over qa-1's duplicate, whatever order the answer gives;
+        // F-2 may then go with the reopened F-1, but not into the closed F-3.
+        answer(
+            &mut t,
+            "qa-review",
+            &[],
+            &[
+                ("F-2", RulingStatus::Duplicate, Some("F-3")),
                 ("F-1", RulingStatus::Open, None),
             ],
         );
-        let status = |t: &Task, id: &str| t.finding(id).unwrap().status;
         assert_eq!(
             status(&t, "F-1"),
             FindingStatus::Open,
@@ -1723,6 +2169,39 @@ mod tests {
         u.add(Some(0.25), false);
         assert_eq!((u.runs, u.runs_without_cost), (3, 1));
         assert!((u.cost_usd - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn refused_calls_are_counted_once_each_and_capped_per_reviewer_and_round() {
+        let mut r = crate::task::Review::default();
+        let calls: Vec<String> = (0..12).map(|i| format!("node t{i}.js")).collect();
+        r.keep_denials(1, "qa-1", calls.iter().map(|c| ("Bash", c.as_str())));
+        // The same call again only counts.
+        r.keep_denials(1, "qa-1", [("Bash", "node t0.js"), ("Bash", "node t0.js")]);
+        let qa1: Vec<_> = r.denials.iter().filter(|d| d.subtask == "qa-1").collect();
+        assert_eq!(qa1.len(), crate::task::DENIALS_PER_ROUND);
+        assert_eq!(qa1[0].times, 3);
+        // Another reviewer, and another round, have room of their own.
+        r.keep_denials(1, "qa-review", [("Bash", "node e2e/run.js")]);
+        r.keep_denials(2, "qa-1", [("Bash", "node t0.js")]);
+        assert!(r.denials.iter().any(|d| d.subtask == "qa-review"));
+        assert!(r.denials.iter().any(|d| d.round == 2 && d.times == 1));
+    }
+
+    #[test]
+    fn a_session_counts_what_each_run_added_never_less_than_nothing() {
+        let mut u = crate::task::TaskUsage::default();
+        assert!(
+            (u.session_cost("s1", 1.0) - 1.0).abs() < 1e-9,
+            "a new session from 0"
+        );
+        assert!((u.session_cost("s1", 1.5) - 0.5).abs() < 1e-9);
+        // A run that ended at a limit reports 0: it adds nothing and keeps the last total.
+        assert_eq!(u.session_cost("s1", 0.0), 0.0);
+        assert!((u.session_cost("s1", 1.75) - 0.25).abs() < 1e-9);
+        assert!((u.session_cost("s2", 0.3) - 0.3).abs() < 1e-9);
+        u.keep_sessions(&["s2"]);
+        assert_eq!(u.sessions.keys().collect::<Vec<_>>(), ["s2"]);
     }
 
     #[test]

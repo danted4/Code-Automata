@@ -155,8 +155,9 @@ export function RunLog({ taskId }: { taskId: string }) {
                   )}
                 </div>
                 <div className="mt-0.5" style={{ color: 'var(--color-text-muted)' }}>
-                  Attempt {info.attempt} · {PROVIDER_LABELS[info.provider] ?? info.provider} ·{' '}
-                  {formatTime(info.startedAt)}
+                  Attempt {info.attempt} · {PROVIDER_LABELS[info.provider] ?? info.provider}
+                  {info.model ? ` · ${info.model}` : ''}
+                  {info.mode ? ` · ${info.mode}` : ''} · {formatTime(info.startedAt)}
                 </div>
                 <div
                   data-testid={`run-state-${info.name}`}

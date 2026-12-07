@@ -14,7 +14,7 @@
 use serde_json::Value;
 
 use super::limits::{self, RateLimit};
-use super::{AgentEvent, LineParser, Parsed, ResultInfo};
+use super::{AgentEvent, Denial, LineParser, Parsed, ResultInfo};
 
 /// Tool result summaries are cut to this many characters; the full text stays in the log.
 const SUMMARY_CHARS: usize = 300;
@@ -123,6 +123,73 @@ impl LineParser for StreamJson {
         }
         out
     }
+
+    /// A Claude Code older than a flag the run passes stops at once with `error: unknown option
+    /// '--effort'` on stderr and no result: say which flag and what to do, not only that it
+    /// exited.
+    fn finish(&mut self, stderr_tail: &[String]) -> Option<ResultInfo> {
+        if self.amp {
+            return None;
+        }
+        let flag = stderr_tail.iter().find_map(|l| {
+            let rest = l.split("unknown option '").nth(1)?;
+            rest.split('\'').next().filter(|f| f.starts_with("--"))
+        })?;
+        let fix = if flag == "--effort" {
+            " Update it (`claude update`), or set the task's effort to Default."
+        } else {
+            " Update it (`claude update`)."
+        };
+        Some(ResultInfo {
+            is_error: true,
+            text: Some(format!(
+                "This Claude Code does not know the `{flag}` option the app passes.{fix}"
+            )),
+            ..ResultInfo::default()
+        })
+    }
+}
+
+/// Claude Code's `permission_denials`: each refused call's tool and its telling input.
+fn denials(msg: &Value) -> Vec<Denial> {
+    let Some(list) = msg.get("permission_denials").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|d| {
+            let tool = ["tool_name", "name", "tool"]
+                .iter()
+                .find_map(|k| d.get(*k).and_then(Value::as_str))?;
+            let input = d.get("tool_input").or_else(|| d.get("input"));
+            Some(Denial {
+                tool: tool.to_string(),
+                input: input.map(denied_input).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// The telling part of a refused call's input on one line, at most 160 characters.
+fn denied_input(input: &Value) -> String {
+    let empty = input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty);
+    let text = ["command", "file_path", "pattern", "url", "path"]
+        .iter()
+        .find_map(|k| input.get(*k).and_then(Value::as_str))
+        .map(String::from)
+        .or_else(|| input.as_str().map(String::from))
+        .unwrap_or_else(|| {
+            if empty {
+                String::new()
+            } else {
+                input.to_string()
+            }
+        });
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > 160 {
+        format!("{}…", line.chars().take(159).collect::<String>())
+    } else {
+        line
+    }
 }
 
 impl StreamJson {
@@ -183,6 +250,7 @@ impl StreamJson {
                 .and_then(|n| u32::try_from(n).ok()),
             cost_usd: msg.get("total_cost_usd").and_then(Value::as_f64),
             rate_limit,
+            denials: denials(msg),
         }
     }
 }

@@ -5,7 +5,16 @@
 
 import type { ReactNode } from 'react';
 import type { Finding } from '@/lib/api/types/Finding';
-import { KIND_LABELS, SAID_LABELS, STATUS_LABELS, byLabel, findingPlace } from '@/lib/findings';
+import type { Task } from '@/lib/api/types/Task';
+import {
+  KIND_LABELS,
+  SAID_LABELS,
+  byLabel,
+  denialGroups,
+  denialHeading,
+  findingPlace,
+  statusLabel,
+} from '@/lib/findings';
 
 const secondary = { color: 'var(--color-text-secondary)' };
 const muted = { color: 'var(--color-text-muted)' };
@@ -23,7 +32,16 @@ function statusColor(f: Finding): string {
   }
 }
 
-export function FindingItem({ finding: f, children }: { finding: Finding; children?: ReactNode }) {
+export function FindingItem({
+  finding: f,
+  target,
+  children,
+}: {
+  finding: Finding;
+  /** The finding this one is a duplicate of, when known. */
+  target?: Finding;
+  children?: ReactNode;
+}) {
   const place = findingPlace(f);
   return (
     <li
@@ -44,8 +62,7 @@ export function FindingItem({ finding: f, children }: { finding: Finding; childr
           {KIND_LABELS[f.kind]}
         </span>
         <span className="font-medium" style={{ color: statusColor(f) }}>
-          {STATUS_LABELS[f.status]}
-          {f.duplicateOf ? ` of ${f.duplicateOf}` : ''}
+          {statusLabel(f, target)}
         </span>
         <span style={{ color: 'var(--color-text-primary)' }}>{f.title}</span>
         {place && (
@@ -98,8 +115,37 @@ export function FindingsList({
   return (
     <ul className="space-y-2" data-testid={testId}>
       {findings.map((f) => (
-        <FindingItem key={f.id} finding={f} />
+        <FindingItem
+          key={f.id}
+          finding={f}
+          target={f.duplicateOf ? findings.find((t) => t.id === f.duplicateOf) : undefined}
+        />
       ))}
     </ul>
+  );
+}
+
+/**
+ * What the permission check refused the review runs; nothing when it refused nothing. With
+ * `round`, that round's only (Human Review shows the last round's; the details, every round's).
+ */
+export function DenialsNote({ task, round }: { task: Task; round?: number }) {
+  const groups = denialGroups(task, round);
+  if (groups.length === 0) return null;
+  return (
+    <div className="space-y-1.5 text-xs" data-testid="review-denials">
+      {groups.map((g) => (
+        <div key={`${g.round}-${g.subtask}`}>
+          <p style={{ color: 'var(--color-warning)' }}>{denialHeading(g)}:</p>
+          <ul className="list-disc pl-5 font-mono" style={secondary}>
+            {g.calls.map((c, i) => (
+              <li key={i} className="break-all">
+                {c}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
   );
 }

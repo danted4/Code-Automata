@@ -39,6 +39,13 @@ pub enum RunLogLine {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subtask_id: Option<String>,
         provider: Provider,
+        /// The model and the effort (or Amp's mode) the run's command line carried; absent when
+        /// it carried none (the CLI chose, or kept a resumed thread's), and in logs from before
+        /// 3.3.8.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
     },
     Event {
         #[cfg_attr(feature = "ts", ts(as = "f64"))]
@@ -80,6 +87,10 @@ pub struct RunLogInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtask_id: Option<String>,
     pub provider: Provider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     #[cfg_attr(feature = "ts", ts(as = "f64"))]
     pub started_at: i64,
     /// How the agent's run ended. Absent while it runs, and also when the log stops without an
@@ -222,6 +233,8 @@ async fn summarize(path: &Path, name: &str) -> Result<Option<RunLogInfo>> {
         kind,
         subtask_id,
         provider,
+        model,
+        mode,
     }) = lines.first().cloned()
     else {
         return Ok(None);
@@ -245,6 +258,8 @@ async fn summarize(path: &Path, name: &str) -> Result<Option<RunLogInfo>> {
         kind,
         subtask_id,
         provider,
+        model,
+        mode,
         started_at: at,
         outcome,
         abandoned,
@@ -304,6 +319,8 @@ mod tests {
                 kind: RunKind::Dev,
                 subtask_id: Some("dev-1".into()),
                 provider: Provider::Mock,
+                model: None,
+                mode: Some("high".into()),
             },
         )
         .await;
@@ -321,6 +338,11 @@ mod tests {
         assert_eq!(runs[0].name, "run-7-1-run");
         assert_eq!(w_name, "run-7-1-run");
         assert_eq!(runs[0].subtask_id.as_deref(), Some("dev-1"));
+        assert_eq!(
+            runs[0].mode.as_deref(),
+            Some("high"),
+            "the effort the run asked for"
+        );
         assert!(runs[0].outcome.is_none());
 
         let lines = read(dir.path(), "run-7-1-run").await.unwrap();

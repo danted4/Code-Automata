@@ -166,6 +166,41 @@
   }
 }
 
+/* A card's progress bar (kanban/task-card.tsx): the running subtask's slice, faded, and the done
+   count beside it pulse gently while an agent works on it; a stopped run's slice stays still. */
+@keyframes progress-slice-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}
+@keyframes progress-count-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.progress-slice-pulse {
+  /* Faded also without the animation (reduced motion), so the slice never reads as done. */
+  opacity: 0.6;
+  animation: progress-slice-pulse 1.6s ease-in-out infinite;
+}
+.progress-count-pulse {
+  animation: progress-count-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-slice-pulse,
+  .progress-count-pulse {
+    animation: none;
+  }
+}
+
 /* The sidebar's open and close (components/layout/sidebar.tsx): the text goes at once, and what
    takes its place fades in once the sidebar has moved: the rail's icons and the open sidebar's
    content soon after, the brand at the page's top left half a second later. */

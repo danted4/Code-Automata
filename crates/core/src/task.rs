@@ -93,7 +93,8 @@ pub struct AgentConfig {
     /// Provider model id; `None` uses the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Provider mode, such as Amp's `low`; `None` uses the provider's default.
+    /// Claude Code's and Codex's effort (`high`), or Amp's mode (`low`); `None` uses the
+    /// provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Anything else a provider takes, passed through to its adapter.
@@ -671,6 +672,73 @@ pub struct Review {
     /// development (the program may be one the change should have added) instead of asking again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checks_rerun: bool,
+    /// Tool calls the CLI's permission check refused review runs (repair turns too), at most
+    /// `DENIALS_PER_ROUND` a round: a review that could not try something says why. Absent in
+    /// task files from before 3.3.8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denials: Vec<ReviewDenial>,
+}
+
+/// The most different refused tool calls kept per reviewer and round.
+pub const DENIALS_PER_ROUND: usize = 10;
+
+/// A tool call refused to a review run, as Human Review shows it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewDenial {
+    pub round: u32,
+    /// The QA subtask whose run was refused.
+    pub subtask: String,
+    pub tool: String,
+    pub input: String,
+    /// How often this same call was refused in the round.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub times: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
+}
+
+impl Review {
+    /// Keep the tool calls refused to `subtask`'s run in `round`: the same call again counts
+    /// (`times`), a different one is kept while the reviewer has fewer than
+    /// [`DENIALS_PER_ROUND`] that round.
+    pub fn keep_denials<'a>(
+        &mut self,
+        round: u32,
+        subtask: &str,
+        calls: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) {
+        for (tool, input) in calls {
+            let same = |d: &&mut ReviewDenial| {
+                d.round == round && d.subtask == subtask && d.tool == tool && d.input == input
+            };
+            if let Some(d) = self.denials.iter_mut().find(same) {
+                d.times = d.times.saturating_add(1);
+                continue;
+            }
+            let held = self
+                .denials
+                .iter()
+                .filter(|d| d.round == round && d.subtask == subtask)
+                .count();
+            if held < DENIALS_PER_ROUND {
+                self.denials.push(ReviewDenial {
+                    round,
+                    subtask: subtask.to_string(),
+                    tool: tool.to_string(),
+                    input: input.to_string(),
+                    times: 1,
+                });
+            }
+        }
+    }
 }
 
 /// Why the rounds stopped for the user.
@@ -967,7 +1035,7 @@ impl Usage {
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskUsage {
     #[serde(default)]
@@ -976,11 +1044,30 @@ pub struct TaskUsage {
     pub dev: Usage,
     #[serde(default)]
     pub qa: Usage,
+    /// The last counted total of each session a later run may resume, by session id. A CLI that
+    /// resumes a session (Claude Code) reports the session's running total, so a resumed run
+    /// counts only what it added. Absent in task files from before 3.3.8.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sessions: BTreeMap<String, f64>,
 }
 
 impl TaskUsage {
     pub fn is_empty(&self) -> bool {
         *self == TaskUsage::default()
+    }
+
+    /// Count `total`, the running total `session` reported, against what was counted for it
+    /// before; returns the run's own cost. A session seen for the first time starts from 0, and
+    /// a total below the last one (a run that ended at a limit reports 0) adds nothing.
+    pub fn session_cost(&mut self, session: &str, total: f64) -> f64 {
+        let before = self.sessions.get(session).copied().unwrap_or(0.0);
+        self.sessions.insert(session.to_string(), total.max(before));
+        (total - before).max(0.0)
+    }
+
+    /// Forget the totals of every session but these: the ones a later run may still resume.
+    pub fn keep_sessions(&mut self, keep: &[&str]) {
+        self.sessions.retain(|id, _| keep.contains(&id.as_str()));
     }
 
     /// The usage of a run of `kind` (subtask generation counts as planning).

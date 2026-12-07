@@ -322,6 +322,60 @@ async fn a_finished_agent_is_not_held_open_by_a_leftover_child() {
     );
 }
 
+/// A dev server started with `setsid` (or Node's `detached`) leaves the agent's process group, so
+/// stopping the group misses it; it still carries the run's scratch folder in its environment.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_process_that_left_the_agents_group_is_stopped_when_the_run_ends() {
+    let m = Mock::new();
+    // A detached child (perl's setsid, then sleep) that writes its pid once it has left the
+    // group, started from `cd`: inside the run's folder, or outside it.
+    let detached = |dir: &str, pid_file: &std::path::Path| {
+        format!(
+            "cd {dir} && perl -MPOSIX -e 'POSIX::setsid(); open(my $f, \">\", \"{}\"); \
+             print $f $$; close $f; exec \"sleep\", \"30\"' </dev/null >/dev/null 2>&1 &",
+            pid_file.display()
+        )
+    };
+    let inside = m.path("inside.pid");
+    let outside = m.path("outside.pid");
+    let req = m.request(json!({ "steps": [
+        { "spawnChild": { "command": detached(".", &inside), "pidFile": m.path("sh1.pid").to_str().unwrap() } },
+        { "spawnChild": { "command": detached("/", &outside), "pidFile": m.path("sh2.pid").to_str().unwrap() } },
+        { "waitFile": { "path": inside.to_str().unwrap() } },
+        { "waitFile": { "path": outside.to_str().unwrap() } },
+        { "result": { "text": "done" } }
+    ]}));
+    let o = start(req, &Mock::bins()).await.unwrap().wait().await;
+    assert_eq!(o.kind, OutcomeKind::Completed);
+    let pid = read_pid(&inside);
+    let other = read_pid(&outside);
+    let survived = alive(other);
+    // Not the test's to leave behind, whatever the asserts say.
+    let _ = std::process::Command::new("kill")
+        .arg(other.to_string())
+        .status();
+    assert!(
+        wait_dead(pid).await,
+        "the detached process in the worktree outlived the run"
+    );
+    assert!(survived, "a process outside the run's folder was stopped");
+    assert!(
+        o.left_running
+            .iter()
+            .any(|p| p.contains("sleep") && p.contains(&format!("(pid {pid})"))),
+        "{:?}",
+        o.left_running
+    );
+    assert!(
+        !o.left_running
+            .iter()
+            .any(|p| p.contains(&format!("(pid {other})"))),
+        "{:?}",
+        o.left_running
+    );
+}
+
 #[tokio::test]
 async fn resume_continues_the_same_session() {
     let m = Mock::new();

@@ -81,6 +81,7 @@ fn claude_new_run() {
     assert_eq!(value_after(&spec, "--max-turns"), Some("12"));
     assert!(!has(&spec, "--tools"), "dev runs keep all tools");
     assert!(!has(&spec, "--resume"));
+    assert!(!has(&spec, "--effort"), "no effort set, the CLI decides");
 
     let id = value_after(&spec, "--session-id").unwrap();
     assert_eq!(
@@ -114,6 +115,23 @@ fn claude_resume_read_only_with_schema() {
     assert_eq!(
         spec.session_id.as_deref(),
         Some("5b0c1d2e-3f40-4a51-b627-38394a5b6c7d")
+    );
+}
+
+#[test]
+fn claude_effort_is_passed_on_new_and_resumed_runs() {
+    let mut agent = AgentConfig::new(Provider::Claude);
+    agent.mode = Some("high".into());
+    let spec = build(&request(agent.clone()));
+    assert_eq!(value_after(&spec, "--effort"), Some("high"));
+
+    let mut req = request(agent);
+    req.resume = Some("5b0c1d2e-3f40-4a51-b627-38394a5b6c7d".into());
+    let spec = build(&req);
+    assert_eq!(
+        value_after(&spec, "--effort"),
+        Some("high"),
+        "a resumed run sets its effort again"
     );
 }
 
@@ -555,4 +573,55 @@ fn a_demo_stand_in_runs_the_mock_for_that_cli() {
         .unwrap()
         .0;
     assert!(codex.program.ends_with("codex"));
+}
+
+#[test]
+fn a_run_logs_the_model_and_mode_its_command_carries() {
+    use ca_core::agent::passed_model_and_mode;
+    let mut amp = AgentConfig::new(Provider::Amp);
+    amp.mode = Some("high".into());
+    assert_eq!(
+        passed_model_and_mode(&request(amp.clone())),
+        (None, Some("high"))
+    );
+    amp.model = Some("m".into());
+    assert_eq!(
+        passed_model_and_mode(&request(amp.clone())),
+        (Some("m"), None)
+    );
+    let mut resumed = request(amp);
+    resumed.resume = Some("T-1".into());
+    assert_eq!(
+        passed_model_and_mode(&resumed),
+        (None, None),
+        "a thread keeps its own"
+    );
+
+    let mut cursor = AgentConfig::new(Provider::Cursor);
+    cursor.mode = Some("high".into());
+    assert_eq!(passed_model_and_mode(&request(cursor)), (None, None));
+
+    let mut claude = AgentConfig::new(Provider::Claude);
+    claude.mode = Some("max".into());
+    let mut resumed = request(claude);
+    resumed.resume = Some("5b0c1d2e-3f40-4a51-b627-38394a5b6c7d".into());
+    assert_eq!(passed_model_and_mode(&resumed), (None, Some("max")));
+}
+
+#[test]
+fn only_claude_code_reports_a_running_session_total() {
+    use ca_core::agent::reports_session_total;
+    assert!(reports_session_total(Provider::Claude));
+    assert!(
+        reports_session_total(Provider::Mock),
+        "it plays Claude Code"
+    );
+    for p in [
+        Provider::Codex,
+        Provider::Cursor,
+        Provider::Gemini,
+        Provider::Amp,
+    ] {
+        assert!(!reports_session_total(p), "{p:?} would be counted per run");
+    }
 }

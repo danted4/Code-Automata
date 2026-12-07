@@ -4,6 +4,7 @@
  */
 
 import type { Phase } from '@/lib/api/types/Phase';
+import type { RunState } from '@/lib/api/types/RunState';
 import type { Subtask } from '@/lib/api/types/Subtask';
 import type { Task } from '@/lib/api/types/Task';
 import { changedRepos, isWorkspaceTask, taskRepos } from '@/lib/review-summary';
@@ -175,12 +176,37 @@ export function reworkLabel(task: Task, settingsLimit: number | null | undefined
   return `Reworking (${round}/${reworkLimit(settingsLimit)})`;
 }
 
-export type Progress = { done: number; total: number };
+/**
+ * Finished (done or skipped) over all subtasks of a kind, and whether one of them is being worked
+ * on now (`working`) or its run stopped part-way (`stopped`: paused, interrupted, failed,
+ * rate-limited). The checks between development and QA are no subtask: `running` is null then.
+ */
+export type Progress = { done: number; total: number; running: 'working' | 'stopped' | null };
 
-/** Finished (done or skipped) over all subtasks of a kind. */
 export function progress(task: Task, kind: 'dev' | 'qa'): Progress {
   const subs = (task.subtasks ?? []).filter((s) => s.kind === kind);
-  return { done: subs.filter((s) => s.status !== 'pending').length, total: subs.length };
+  const sub = current(task);
+  const state = task.run?.state;
+  const running =
+    sub && sub.kind === kind && sub.status === 'pending' && state ? runningAs(state) : null;
+  return { done: subs.filter((s) => s.status !== 'pending').length, total: subs.length, running };
+}
+
+/** How a run in `state` shows on its subtask's slice; a recorded (done) run is no run, as for the
+ * status. */
+function runningAs(state: RunState): Progress['running'] {
+  switch (state) {
+    case 'queued':
+    case 'running':
+      return 'working';
+    case 'paused':
+    case 'interrupted':
+    case 'failed':
+    case 'rate_limited':
+      return 'stopped';
+    case 'done':
+      return null;
+  }
 }
 
 /** Whether the task has an agent or the checks working right now. */

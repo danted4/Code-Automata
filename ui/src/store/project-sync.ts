@@ -6,6 +6,7 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { toast } from 'sonner';
+import { bootReady } from '@/lib/boot';
 import { api } from '@/lib/api';
 import { ApiError } from '@/lib/api/client';
 import { followEvents, type StreamState } from '@/lib/api/events';
@@ -110,11 +111,15 @@ export function useProjectSync() {
       .catch(() => {});
     return followEvents(projectPath, {
       onEvent: (event) => handle(projectPath, event),
-      onState: (stream, reason) =>
+      onState: (stream, reason) => {
         useSyncStore.setState({
           stream,
           streamError: stream === 'refused' ? (reason ?? null) : null,
-        }),
+        });
+        // No task list comes from a refused or failed stream: the board and its message show,
+        // not the start-up skeleton.
+        if (stream === 'refused' || stream === 'closed') bootReady();
+      },
     });
   }, [projectPath]);
 }

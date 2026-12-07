@@ -803,19 +803,16 @@ async function main() {
     await pause(1500);
     click('discussion-send');
     await answer('How long should a task wait');
-    await until('the end of the discussion', () => exists('discussion-over'), Boolean, 60_000);
+    // The dialog says the plan is being written, then offers it.
+    await until('the plan written', () => exists('discussion-review-plan'), Boolean, 60_000);
     if (UNTIL === 'discussion') {
       console.log('demo: the discussion went through');
       return;
     }
     await pause(3500);
-    closeDialog();
-    await until('the board', () => !exists('discussion-modal'));
 
     // The plan, read to the end, then approved.
-    await untilCard(LIMITS, 'plan ready', (c) => c.status === 'needs_plan_review', 60_000);
-    await pause(1000);
-    cardAction(LIMITS, 'review_plan');
+    click('discussion-review-plan');
     await until('the plan', () => exists('plan-content'));
     // Long enough to see the plan's diagram drawn.
     await until('the diagram', () =>
@@ -909,6 +906,7 @@ async function main() {
     ab('set', 'viewport', '1920', '899');
     ab('open', `${BASE}/`);
     await until('the board', () => exists('kanban-column-planning'));
+    await until('the start-up skeleton gone', () => !exists('boot'));
     await pause(2500);
     shot('hero-board');
     console.log(`demo written to ${OUT}`);

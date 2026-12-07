@@ -6,11 +6,59 @@
     <meta name="description" content="Autonomous AI agents for developers" />
     <link rel="icon" type="image/png" href="/icon.png" />
     <title>Code-Automata</title>
+    <!-- boot-data -->
+    <script src="/boot.js"></script>
+    <link rel="stylesheet" href="/boot.css" />
   </head>
-  <body
-    class="antialiased flex"
-    style="background: var(--color-background); color: var(--color-foreground)"
-  >
+  <body class="antialiased flex">
+    <div id="boot" data-testid="boot" aria-hidden="true">
+      <div class="boot-sidebar">
+        <div class="boot-brand">
+          <svg class="boot-bolt" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path
+              d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"
+              stroke-width="1.8"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+            />
+          </svg>
+          <span class="boot-line boot-w-name"></span>
+        </div>
+        <div class="boot-nav">
+          <span class="boot-line boot-w-70"></span>
+          <span class="boot-line boot-w-55"></span>
+          <span class="boot-line boot-w-62"></span>
+        </div>
+      </div>
+      <div class="boot-board">
+        <div class="boot-col boot-col-planning">
+          <div class="boot-head">Planning<i></i></div>
+          <div class="boot-list">
+            <div class="boot-card"></div>
+            <div class="boot-card"></div>
+          </div>
+        </div>
+        <div class="boot-col boot-col-in-progress">
+          <div class="boot-head">In Progress<i></i></div>
+          <div class="boot-list"><div class="boot-card"></div></div>
+        </div>
+        <div class="boot-col boot-col-ai-review">
+          <div class="boot-head">AI Review<i></i></div>
+          <div class="boot-list">
+            <div class="boot-card"></div>
+            <div class="boot-card"></div>
+          </div>
+        </div>
+        <div class="boot-col boot-col-human-review">
+          <div class="boot-head">Human Review<i></i></div>
+          <div class="boot-list"><div class="boot-card"></div></div>
+        </div>
+        <div class="boot-col boot-col-done">
+          <div class="boot-head">Done<i></i></div>
+          <div class="boot-list"><div class="boot-card"></div></div>
+        </div>
+      </div>
+    </div>
     <div id="root" class="contents"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

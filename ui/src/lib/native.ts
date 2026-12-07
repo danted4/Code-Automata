@@ -91,8 +91,11 @@ export interface NativeApi {
   checkForUpdates: () => Promise<UpdateCheck>;
   /** Hear about an accepted update's download and install; a later call replaces the listener. */
   watchUpdates: (onMessage: (message: UpdateMessage) => void) => Promise<void>;
-  /** The window's title bar and frame drawn light or dark, as the theme is. */
-  setWindowTheme: (scheme: 'light' | 'dark') => Promise<void>;
+  /**
+   * The window's title bar and frame drawn light or dark, as the theme is; its background
+   * (`#rrggbb`) is kept so the next launch opens in it rather than white.
+   */
+  setWindowTheme: (scheme: 'light' | 'dark', background: string) => Promise<void>;
 }
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -133,7 +136,8 @@ export function tauriNative(call: Invoke, channel: MakeChannel = tauriChannel): 
     setAppSettings: (settings) => call<void>('set_app_settings', { settings }),
     checkForUpdates: () => call<UpdateCheck>('check_for_updates'),
     watchUpdates: (onMessage) => call<void>('watch_updates', { onEvent: channel(onMessage) }),
-    setWindowTheme: (scheme) => call<void>('set_window_theme', { dark: scheme === 'dark' }),
+    setWindowTheme: (scheme, background) =>
+      call<void>('set_window_theme', { dark: scheme === 'dark', background }),
   };
 }
 

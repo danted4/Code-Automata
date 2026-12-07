@@ -4,6 +4,27 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.3.8
+
+Effort control for every agent that has one, a start without the white flash, and fixes for what the first real outside task turned up: cost counted again, findings raised twice, QA files left in /tmp, refused tool calls nobody saw, and dev servers left running. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Added
+
+- **Effort, per phase.** Claude Code now takes an effort (low, medium, high, xhigh, max), and Codex's reasoning effort and Amp's mode are a choice instead of a text box, each with "Default" and "Other…". New tasks start at high in every phase; xhigh and max are there, never the default. Cursor's effort is part of its model (a note says so), and Gemini takes none. Each run's log shows the model and effort it ran with. A Claude Code too old for the effort option says so and what to do, instead of only stopping.
+- **A start without the white flash.** The window opens in your theme's colors, and until the board is ready it shows a skeleton of it in your theme, the sidebar as you left it, with a lightning bolt where the logo sits. The board fades in over it as soon as its tasks are there; nothing waits longer than it has to.
+- **The discussion after your last answer.** The dialog now says "Writing the plan…" while the plan is written, then offers "Review the plan" as a button, which opens it in the same place. If the plan step stops (paused, failed, at a usage limit), the dialog says why and offers the card's button right there.
+- **The progress bars show what is running.** On a card, the subtask being worked on is a pulsing slice of the Development or QA bar, and the count beside it pulses too, so a review that has just started no longer looks idle. A run that stopped part-way shows its slice still.
+
+### Fixed
+
+- **A resumed planning session counted its cost again on every turn.** One task showed $58 for about $11. Each run now adds only what it cost itself, and its log shows that beside the session's total.
+- **Review raised again what it had already settled.** The final review now sees the findings already closed or accepted and does not raise them again; it reopens a closed one if the problem is back, and closes another reviewer's repeat with the finding it repeats. Development gets what a repeat saw along with the finding it joined.
+- **Review agents left large files in /tmp** (a 635 MB browser install, throwaway scripts). They now keep them in their run's own folder, which goes when the run ends, and install browsers in the test tool's own cache.
+- **Tool calls the permission check refused went unseen.** Each Claude Code run's log lists them, and those refused to a review show beside the findings in the details (every round) and in Human Review (the last round), so a review that could not try something says why.
+- **A dev server started by an agent kept running after the task** (on macOS and Linux). Agents are now told to stop the servers and watchers they start, and whatever a run still leaves running in the task's worktree is stopped when it ends, even when the run was paused or cut off (after a crash, when the project next opens), and the log names it. Shared helpers such as build caches, Gradle daemons, ssh connections and your browser are left alone.
+
+---
+
 ## 3.3.7
 
 A sidebar that closes to a rail of icons, the author beside the name, and messages that no longer push the board down. If you have an earlier 3.x installed, it offers this update when it starts.
