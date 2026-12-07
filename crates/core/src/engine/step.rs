@@ -881,6 +881,24 @@ pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> 
             f.duplicate_of = None;
         }
     }
+    // A finding that became a duplicate takes its own duplicates with it: each points at the
+    // finding it repeats in the end, so labels and the rework's "Seen again" lines see it.
+    let roots: Vec<(String, String)> = task
+        .review
+        .findings
+        .iter()
+        .filter(|f| f.status == FindingStatus::Duplicate)
+        .filter_map(|f| {
+            let target = f.duplicate_of.as_deref()?;
+            let root = repeat_root(task, target)?;
+            (root != target && root != f.id).then(|| (f.id.clone(), root))
+        })
+        .collect();
+    for (id, root) in roots {
+        if let Some(f) = task.finding_mut(&id) {
+            f.duplicate_of = Some(root);
+        }
+    }
     for n in out.findings {
         let id = task.next_finding_id();
         task.review.findings.push(Finding {
@@ -1527,6 +1545,11 @@ mod tests {
             answer(&mut t, "qa-review", &[], &rulings);
             assert_eq!(
                 t.finding("F-2").unwrap().duplicate_of.as_deref(),
+                Some("F-3")
+            );
+            // Flat in either order: F-1 points at F-3, not at the duplicate F-2.
+            assert_eq!(
+                t.finding("F-1").unwrap().duplicate_of.as_deref(),
                 Some("F-3")
             );
             assert_eq!(t.finding("F-1").unwrap().status, FindingStatus::Duplicate);
