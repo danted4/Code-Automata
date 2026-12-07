@@ -48,8 +48,10 @@ describe('bootReady', () => {
 });
 
 describe('the start-up skeleton in index.html', () => {
-  const html = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
-  const boot = readFileSync(new URL('../../public/boot.js', import.meta.url), 'utf8');
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  const html = read('../../index.html');
+  const css = read('../../public/boot.css');
+  const boot = read('../../public/boot.js');
 
   it('has the board columns, in order', () => {
     const heads = [...html.matchAll(/<div class="boot-head">([^<]+)<i><\/i><\/div>/g)].map(
@@ -59,21 +61,84 @@ describe('the start-up skeleton in index.html', () => {
   });
 
   it("lays out like the board: its column width, gaps and the sidebar's widths", () => {
-    // kanban/column.tsx w-80, board.tsx gap-4 p-4 under the page's pt-8.
-    expect(html).toMatch(/\.boot-col \{[^}]*width: 320px;/);
-    expect(html).toMatch(/\.boot-board \{[^}]*gap: 16px;[^}]*padding: 48px 16px 16px;/);
-    expect(html).toMatch(new RegExp(`width: var\\(--boot-sidebar, ${SIDEBAR_OPEN_WIDTH}px\\)`));
-    // The widths boot.js uses come from the sidebar store at build time (vite.config.ts).
-    expect(boot).toContain('data.sidebar.closed');
+    // The skeleton's sizes, and the board's own classes they copy, so a change on either side
+    // fails here.
+    expect(css).toMatch(/\.boot-col \{[^}]*width: 320px;/);
+    expect(read('../components/kanban/column.tsx')).toContain('w-80 rounded-lg border border-t-4');
+    expect(css).toMatch(/\.boot-board \{[^}]*gap: 16px;[^}]*padding: 48px 16px 16px;/);
+    expect(read('../components/kanban/board.tsx')).toContain('flex gap-4 p-4 overflow-x-auto');
+    expect(read('../routes/board.tsx')).toContain('pt-8');
+    expect(css).toMatch(new RegExp(`width: var\\(--boot-sidebar, ${SIDEBAR_OPEN_WIDTH}px\\)`));
     expect(SIDEBAR_CLOSED_WIDTH).toBeLessThan(SIDEBAR_OPEN_WIDTH);
   });
 
-  it('loads its data and script before the body, and is no dialog', () => {
+  it('has no inline style at all: a <style> would make Tauri add a CSP nonce, which blocks them', () => {
+    expect(html).not.toMatch(/<style[\s>]/);
+    expect(html).not.toMatch(/\sstyle="/);
+    expect(html).toContain('<link rel="stylesheet" href="/boot.css" />');
+  });
+
+  it('loads its data, styles and script before the body, and is no dialog', () => {
     expect(html.indexOf('<!-- boot-data -->')).toBeLessThan(
       html.indexOf('<script src="/boot.js">')
     );
     expect(html.indexOf('<script src="/boot.js">')).toBeLessThan(html.indexOf('<body'));
     expect(html).not.toMatch(/id="boot"[^>]*role=/);
     expect(html).toMatch(/id="boot"[^>]*aria-hidden="true"/);
+  });
+
+  /** Run boot.js against a fake page: what it sets on the root, and its fallback timer. */
+  function runBoot(stored: Record<string, string>, pathname = '/') {
+    const props = new Map<string, string>();
+    const attrs = new Set<string>();
+    const timers: number[] = [];
+    const root = {
+      style: { setProperty: (k: string, v: string) => props.set(k, v), colorScheme: '' },
+      setAttribute: (k: string) => attrs.add(k),
+    };
+    const data = {
+      themes: {
+        dark: { vars: { '--color-background': '#0f172a' }, scheme: 'dark' },
+        light: { vars: { '--color-background': '#ffffff' }, scheme: 'light' },
+      },
+      sidebar: { open: SIDEBAR_OPEN_WIDTH, closed: SIDEBAR_CLOSED_WIDTH },
+    };
+    const document = {
+      documentElement: root,
+      getElementById: (id: string) =>
+        id === 'boot-data' ? { textContent: JSON.stringify(data) } : null,
+    };
+    const localStorage = { getItem: (k: string) => stored[k] ?? null };
+    const setTimeout = (_fn: () => void, ms: number) => timers.push(ms);
+    new Function('document', 'localStorage', 'location', 'setTimeout', boot)(
+      document,
+      localStorage,
+      { pathname },
+      setTimeout
+    );
+    return { props, attrs, timers, scheme: root.style.colorScheme };
+  }
+
+  it('boot.js themes the skeleton from the saved theme and sidebar, before any bundle', () => {
+    const light = runBoot({
+      'code-automata-theme': JSON.stringify({ state: { currentTheme: 'light' } }),
+      'code-automata-sidebar': JSON.stringify({ state: { collapsed: true } }),
+    });
+    expect(light.props.get('--color-background')).toBe('#ffffff');
+    expect(light.scheme).toBe('light');
+    expect(light.props.get('--boot-sidebar')).toBe(`${SIDEBAR_CLOSED_WIDTH}px`);
+    expect(light.attrs.has('data-boot-rail')).toBe(true);
+    expect(light.timers).toEqual([10000]);
+    // Nothing saved, an unknown theme, or another page.
+    const plain = runBoot(
+      { 'code-automata-theme': '{"state":{"currentTheme":"__proto__"}}' },
+      '/settings'
+    );
+    expect(plain.props.get('--color-background')).toBe('#0f172a');
+    expect(plain.props.get('--boot-sidebar')).toBe(`${SIDEBAR_OPEN_WIDTH}px`);
+    expect(plain.attrs.has('data-boot-plain')).toBe(true);
+    expect(runBoot({ 'code-automata-theme': 'not json' }).props.get('--color-background')).toBe(
+      '#0f172a'
+    );
   });
 });

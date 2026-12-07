@@ -3,7 +3,7 @@
 // inline script), run in <head> before the body exists, so it only sets the root's variables. The
 // data comes from the build (vite.config.ts, bootData). lib/boot.ts removes the skeleton once the
 // page is ready; if that never comes, it steps aside after 10 seconds.
-/* global document, localStorage, setTimeout */
+/* global document, localStorage, location, setTimeout */
 (function () {
   var root = document.documentElement;
   var read = function (key) {
@@ -19,7 +19,10 @@
     if (data) {
       var saved = read('code-automata-theme');
       var name = saved && saved.state && saved.state.currentTheme;
-      var theme = data.themes[name] || data.themes.dark;
+      // Only the build's own themes: a stored name such as __proto__ is no theme.
+      var known =
+        typeof name === 'string' && Object.prototype.hasOwnProperty.call(data.themes, name);
+      var theme = known ? data.themes[name] : data.themes.dark;
       for (var key in theme.vars) root.style.setProperty(key, theme.vars[key]);
       root.style.colorScheme = theme.scheme;
       var sidebar = read('code-automata-sidebar');
@@ -29,6 +32,7 @@
         (rail ? data.sidebar.closed : data.sidebar.open) + 'px'
       );
       if (rail) root.setAttribute('data-boot-rail', '');
+      if (location.pathname !== '/') root.setAttribute('data-boot-plain', '');
     }
   } catch {
     // The skeleton then shows in the first-paint (dark) colors.

@@ -1,0 +1,201 @@
+/* The start-up skeleton (index.html's #boot): the board's shape in the user's theme (boot.js sets
+   the theme's variables and the sidebar's width before the first paint), laid out with the board's
+   own sizes (kanban/board.tsx, column.tsx) so the real board fades in over it without a jump.
+   lib/boot.ts removes it once the first task list (or the project picker) is there.
+
+   A file, not a <style> element in index.html: with a CSP configured, Tauri puts a nonce on every
+   <style> of the page and adds it to style-src, and a nonce turns 'unsafe-inline' off, which
+   blocks the <style> elements libraries inject (toasts, diagrams) and every style attribute. For
+   the same reason the skeleton has no style attribute. */
+/* The start-up skeleton: the board's shape in the user's theme (boot.js sets the theme's
+   variables and the sidebar's width before the first paint), laid out with the board's own
+   sizes (kanban/board.tsx, column.tsx) so the real board fades in over it without a jump.
+   lib/boot.ts removes it once the first task list (or the project picker) is there. */
+/* The page's own colors from the first paint (here, not in a style attribute; see above). */
+body {
+  background: var(--color-background);
+  color: var(--color-foreground);
+}
+#boot {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  background: var(--color-background);
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  transition: opacity 150ms ease-out;
+}
+#boot.boot-out {
+  opacity: 0;
+  pointer-events: none;
+}
+.boot-sidebar {
+  flex: none;
+  width: var(--boot-sidebar, 256px);
+  height: 100%;
+  box-sizing: border-box;
+  padding: 16px 12px;
+  background: var(--color-surface);
+}
+.boot-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+}
+[data-boot-rail] .boot-brand {
+  justify-content: center;
+}
+.boot-bolt {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  animation: boot-glow 900ms ease-out 50ms both;
+}
+.boot-bolt path {
+  stroke-dasharray: 64;
+  stroke-dashoffset: 64;
+  animation: boot-strike 380ms cubic-bezier(0.2, 0.9, 0.3, 1) 50ms forwards;
+}
+.boot-line {
+  display: block;
+  height: 10px;
+  border-radius: 4px;
+  background: var(--color-border);
+}
+[data-boot-rail] .boot-line,
+[data-boot-rail] .boot-nav {
+  display: none;
+}
+.boot-nav {
+  display: grid;
+  gap: 14px;
+  margin-top: 28px;
+}
+.boot-board {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 16px;
+  padding: 48px 16px 16px;
+  overflow: hidden;
+}
+.boot-col {
+  flex: none;
+  align-self: flex-start;
+  width: 320px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border);
+  border-top-width: 4px;
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+.boot-head {
+  padding: 16px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+.boot-head i {
+  display: block;
+  width: 52px;
+  height: 12px;
+  margin: 10px 0 2px;
+  border-radius: 4px;
+  background: var(--color-border);
+}
+.boot-list {
+  display: grid;
+  gap: 12px;
+  min-height: 200px;
+  padding: 12px;
+  align-content: start;
+}
+.boot-card {
+  height: 92px;
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    var(--color-surface-hover) 0%,
+    var(--color-border) 50%,
+    var(--color-surface-hover) 100%
+  );
+  background-size: 200% 100%;
+  animation: boot-shimmer 1.4s linear infinite;
+}
+@keyframes boot-strike {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes boot-glow {
+  0% {
+    filter: drop-shadow(0 0 0 transparent);
+  }
+  35% {
+    filter: drop-shadow(0 0 10px var(--color-primary));
+  }
+  100% {
+    filter: drop-shadow(0 0 2px var(--color-primary));
+  }
+}
+@keyframes boot-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .boot-bolt,
+  .boot-bolt path,
+  .boot-card {
+    animation: none;
+  }
+  .boot-bolt path {
+    stroke-dashoffset: 0;
+  }
+}
+
+.boot-bolt path {
+  stroke: var(--color-primary);
+}
+.boot-w-name {
+  width: 120px;
+}
+.boot-w-70 {
+  width: 70%;
+}
+.boot-w-55 {
+  width: 55%;
+}
+.boot-w-62 {
+  width: 62%;
+}
+.boot-col-planning {
+  border-top-color: var(--color-phase-planning);
+}
+.boot-col-in-progress {
+  border-top-color: var(--color-status-in-progress);
+}
+.boot-col-ai-review {
+  border-top-color: var(--color-phase-validate);
+}
+.boot-col-human-review {
+  border-top-color: var(--color-phase-discovery);
+}
+.boot-col-done {
+  border-top-color: var(--color-status-completed);
+}
+/* On another page (Settings, Worktrees) the board's columns would be wrong: only the sidebar. */
+[data-boot-plain] .boot-board {
+  display: none;
+}

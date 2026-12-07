@@ -5,7 +5,7 @@ import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import { colorScheme, themeVars } from './src/lib/themes/css-vars';
 import { themes } from './src/lib/themes/theme-config';
-import { SIDEBAR_CLOSED_WIDTH, SIDEBAR_OPEN_WIDTH } from './src/store/sidebar-store';
+import { SIDEBAR_CLOSED_WIDTH, SIDEBAR_OPEN_WIDTH } from './src/lib/layout-sizes';
 
 // `yarn dev` and `yarn preview` forward /api to a running `ca-server` and add its token, so the
 // browser never holds it. Start the server with the same values:

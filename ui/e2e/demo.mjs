@@ -906,6 +906,7 @@ async function main() {
     ab('set', 'viewport', '1920', '899');
     ab('open', `${BASE}/`);
     await until('the board', () => exists('kanban-column-planning'));
+    await until('the start-up skeleton gone', () => !exists('boot'));
     await pause(2500);
     shot('hero-board');
     console.log(`demo written to ${OUT}`);

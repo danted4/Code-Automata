@@ -302,6 +302,7 @@ test('7. worktrees: orphans deleted, a task worktree only once the task is done'
 
   // Once the task is done, its worktree can be removed; the task stays.
   ab('open', `${BASE}/`);
+  await until('the start-up skeleton gone', () => !exists('boot'));
   await untilCard('Has a worktree', 'in review', inReview);
   cardAction('Has a worktree', 'human_review');
   await until('the review dialog', () => exists('human-review-modal'));
@@ -314,6 +315,7 @@ test('7. worktrees: orphans deleted, a task worktree only once the task is done'
   await until('the worktree gone', () => !exists(`worktree-card-${id}`));
   assert.equal(existsSync(path.join(repo.path, '.code-automata', 'worktrees', id)), false);
   ab('open', `${BASE}/`);
+  await until('the start-up skeleton gone', () => !exists('boot'));
   await untilCard('Has a worktree', 'still done', (c) => c.phase === 'done');
 });
 
