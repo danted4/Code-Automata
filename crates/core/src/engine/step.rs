@@ -253,7 +253,23 @@ pub fn check_rulings(task: &Task, sub_id: &str, out: &QaOut) -> std::result::Res
         .map(|f| f.id.as_str())
         .filter(|id| !out.rulings.iter().any(|r| r.id == *id))
         .collect();
-    // A duplicate the engine could not record would leave its finding unruled.
+    // A duplicate the engine could not record would leave its finding unruled. Judged on the
+    // ledger as the answer's other rulings leave it, as apply_qa_answer records them.
+    let mut after = task.clone();
+    let others = QaOut {
+        summary: out.summary.clone(),
+        findings: Vec::new(),
+        rulings: out
+            .rulings
+            .iter()
+            .filter(|r| r.status != RulingStatus::Duplicate)
+            .cloned()
+            .collect(),
+        recommendation: None,
+        learnings: Vec::new(),
+    };
+    let _ = apply_qa_answer(&mut after, sub_id, others);
+    let task = &after;
     let round = task.review_round();
     let is_judge = judge(task) == Some(sub_id);
     let unusable: Vec<String> = out
@@ -363,12 +379,26 @@ pub fn rework_feedback(task: &Task, cause: ReworkCause) -> String {
                     d.status == FindingStatus::Duplicate
                         && d.duplicate_of.as_deref() == Some(f.id.as_str())
                 }) {
+                    let place = d
+                        .file
+                        .as_deref()
+                        .map(|file| match d.line {
+                            Some(line) => format!(" ({file}:{line})"),
+                            None => format!(" ({file})"),
+                        })
+                        .unwrap_or_default();
+                    let scenario = d.scenario.trim();
                     s.push_str(&format!(
-                        "\nSeen again in round {} ({}, {}): {}\n",
+                        "\nSeen again in round {} ({}, {}): {}{place}{}\n",
                         d.round,
                         d.raised_by,
                         d.id,
-                        d.scenario.trim()
+                        d.title.trim(),
+                        if scenario.is_empty() {
+                            String::new()
+                        } else {
+                            format!(". {scenario}")
+                        }
                     ));
                 }
                 s.push('\n');
@@ -809,7 +839,11 @@ pub fn apply_accept_all(task: &mut Task, note: &str) -> Result<()> {
 pub fn apply_qa_answer(task: &mut Task, sub_id: &str, out: QaOut) -> Result<()> {
     let round = task.review_round();
     let is_judge = judge(task) == Some(sub_id);
-    for r in out.rulings {
+    // The other rulings first, so a duplicate's target is judged as they leave it, whatever
+    // order the answer gives (check_rulings judges it the same way).
+    let mut rulings = out.rulings;
+    rulings.sort_by_key(|r| r.status == RulingStatus::Duplicate);
+    for r in rulings {
         let said = match r.status {
             RulingStatus::Open => Said::Open,
             RulingStatus::Closed => Said::Closed,
@@ -1402,7 +1436,11 @@ mod tests {
         // Another round sends development F-1 with what the repeat saw.
         let feedback = rework_feedback(&t, ReworkCause::Qa);
         assert!(feedback.contains("F-1: a"), "{feedback}");
-        assert!(feedback.contains("Seen again in round 2 (qa-1, F-3): a back happens"));
+        assert!(
+            feedback
+                .contains("Seen again in round 2 (qa-1, F-3): a back (src/a.rs:3). a back happens"),
+            "{feedback}"
+        );
         t.validate().unwrap();
     }
 
@@ -1430,6 +1468,38 @@ mod tests {
         }
         // Another reviewer's ruling on a new finding is ignored, not refused.
         assert!(check_rulings(&t, "qa-1", &ruling("F-3", None)).is_ok());
+    }
+
+    #[test]
+    fn a_duplicate_is_judged_on_the_ledger_the_answers_other_rulings_leave() {
+        let t = closed_and_raised_again();
+        let out = |rulings: Vec<(&str, RulingStatus, Option<&str>)>| QaOut {
+            summary: "s".into(),
+            findings: vec![],
+            rulings: rulings
+                .into_iter()
+                .map(|(id, status, of)| RulingOut {
+                    id: id.into(),
+                    status,
+                    of: of.map(String::from),
+                    why: "w".into(),
+                })
+                .collect(),
+            recommendation: None,
+            learnings: vec![],
+        };
+        // F-2 (a note from round 1, open) duplicated into F-1, which the same answer reopens:
+        // fine in either order.
+        let reopen = ("F-1", RulingStatus::Open, None);
+        let dup = ("F-2", RulingStatus::Duplicate, Some("F-1"));
+        assert!(check_rulings(&t, "qa-review", &out(vec![reopen, dup])).is_ok());
+        assert!(check_rulings(&t, "qa-review", &out(vec![dup, reopen])).is_ok());
+        let mut applied = t.clone();
+        apply_qa_answer(&mut applied, "qa-review", out(vec![dup, reopen])).unwrap();
+        assert_eq!(
+            applied.finding("F-2").unwrap().status,
+            FindingStatus::Duplicate
+        );
     }
 
     #[test]
@@ -1979,18 +2049,32 @@ mod tests {
                 ("F-1", RulingStatus::Duplicate, Some("F-2")),
             ],
         );
-        // Circular, into a closed one, and against another reviewer's "open": all refused.
+        let status = |t: &Task, id: &str| t.finding(id).unwrap().status;
+        // Circular (F-1 is a duplicate of F-2) and into a closed one: both refused.
+        let mut refused = t.clone();
         answer(
-            &mut t,
+            &mut refused,
             "qa-review",
             &[],
             &[
                 ("F-2", RulingStatus::Duplicate, Some("F-1")),
                 ("F-2", RulingStatus::Duplicate, Some("F-3")),
+            ],
+        );
+        assert_eq!(status(&refused, "F-2"), FindingStatus::Open);
+        assert_eq!(status(&refused, "F-1"), FindingStatus::Duplicate);
+        refused.validate().unwrap();
+        // Another reviewer's "open" wins over qa-1's duplicate, whatever order the answer gives;
+        // F-2 may then go with the reopened F-1, but not into the closed F-3.
+        answer(
+            &mut t,
+            "qa-review",
+            &[],
+            &[
+                ("F-2", RulingStatus::Duplicate, Some("F-3")),
                 ("F-1", RulingStatus::Open, None),
             ],
         );
-        let status = |t: &Task, id: &str| t.finding(id).unwrap().status;
         assert_eq!(
             status(&t, "F-1"),
             FindingStatus::Open,
