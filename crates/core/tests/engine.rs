@@ -1005,6 +1005,43 @@ async fn planning_with_approval_discusses_waits_revises_and_leaves_no_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn each_run_log_starts_with_the_model_and_effort_its_command_carried() {
+    let env = Env::new().await;
+    let mut agent = env.agent(1, vec![]);
+    agent.model = Some("mock-model".into());
+    agent.mode = Some("high".into());
+    let engine = env.engine().await;
+    let task = engine
+        .create_task("Logged", "", agent, false)
+        .await
+        .unwrap();
+    let t = run_to_end(&engine, &task.id).await;
+    assert_eq!(t.phase, Phase::HumanReview);
+    let runs = env.project.tasks_dir().join(&task.id).join("runs");
+    let mut starts = 0;
+    for entry in std::fs::read_dir(&runs).unwrap().filter_map(|e| e.ok()) {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".events.ndjson")
+        {
+            continue;
+        }
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        let first = text.lines().next().unwrap();
+        assert!(
+            first.contains(r#""model":"mock-model""#) && first.contains(r#""mode":"high""#),
+            "{first}"
+        );
+        starts += 1;
+    }
+    assert!(
+        starts >= 3,
+        "plan, subtasks, dev and QA each log a start line"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_session_counts_only_what_each_run_added() {
     let env = Env::new().await;
     // Like Claude Code, the mock reports the session's running total.

@@ -574,3 +574,36 @@ fn a_demo_stand_in_runs_the_mock_for_that_cli() {
         .0;
     assert!(codex.program.ends_with("codex"));
 }
+
+#[test]
+fn a_run_logs_the_model_and_mode_its_command_carries() {
+    use ca_core::agent::passed_model_and_mode;
+    let mut amp = AgentConfig::new(Provider::Amp);
+    amp.mode = Some("high".into());
+    assert_eq!(
+        passed_model_and_mode(&request(amp.clone())),
+        (None, Some("high"))
+    );
+    amp.model = Some("m".into());
+    assert_eq!(
+        passed_model_and_mode(&request(amp.clone())),
+        (Some("m"), None)
+    );
+    let mut resumed = request(amp);
+    resumed.resume = Some("T-1".into());
+    assert_eq!(
+        passed_model_and_mode(&resumed),
+        (None, None),
+        "a thread keeps its own"
+    );
+
+    let mut cursor = AgentConfig::new(Provider::Cursor);
+    cursor.mode = Some("high".into());
+    assert_eq!(passed_model_and_mode(&request(cursor)), (None, None));
+
+    let mut claude = AgentConfig::new(Provider::Claude);
+    claude.mode = Some("max".into());
+    let mut resumed = request(claude);
+    resumed.resume = Some("5b0c1d2e-3f40-4a51-b627-38394a5b6c7d".into());
+    assert_eq!(passed_model_and_mode(&resumed), (None, Some("max")));
+}

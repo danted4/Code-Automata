@@ -350,31 +350,57 @@ export function ModeField({
   provider,
   value,
   disabled,
+  named,
   onChange,
 }: {
   id: string;
   provider: Provider | null;
   value: string;
   disabled?: boolean;
+  /** Name the field in each option ("Effort: high"), where no label sits above it. */
+  named?: boolean;
   onChange: (mode: string) => void;
 }) {
+  const label = modeLabel(provider);
+  const levels = modeOptions(provider);
+  const known = value === '' || levels.includes(value);
+  const [typing, setTyping] = useState(false);
+  const other = typing || !known;
+  const text = (t: string) => (named ? `${label}: ${t}` : t);
   return (
-    <NativeSelect
-      id={id}
-      data-testid={id}
-      aria-label={modeLabel(provider)}
-      className={selectClass}
-      value={value}
-      disabled={disabled}
-      onChange={(e) => onChange(e.target.value)}
-    >
-      <option value="">Default (the CLI decides)</option>
-      {modeOptions(provider, value).map((m) => (
-        <option key={m} value={m}>
-          {m}
-        </option>
-      ))}
-    </NativeSelect>
+    <div className="space-y-1.5">
+      <NativeSelect
+        id={id}
+        data-testid={id}
+        aria-label={label}
+        className={selectClass}
+        value={other ? OTHER : value}
+        disabled={disabled}
+        onChange={(e) => {
+          const v = e.target.value;
+          setTyping(v === OTHER);
+          onChange(v === OTHER ? value : v);
+        }}
+      >
+        <option value="">{text('Default (the CLI decides)')}</option>
+        {levels.map((m) => (
+          <option key={m} value={m}>
+            {text(m)}
+          </option>
+        ))}
+        <option value={OTHER}>{text('Other…')}</option>
+      </NativeSelect>
+      {other && (
+        <Input
+          data-testid={`${id}-other`}
+          aria-label={`${label}, as the CLI takes it`}
+          placeholder={`${label}, as the CLI takes it`}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+    </div>
   );
 }
 
@@ -527,8 +553,18 @@ export function PhaseAgentPicker({
                       provider={draft.provider}
                       value={draft.mode}
                       disabled={locked}
+                      named
                       onChange={(mode) => setPhase(phase, { ...draft, mode })}
                     />
+                  )}
+                  {(modeHint(draft.provider) ?? modelHint(draft.provider)) && (
+                    <p
+                      className="text-xs"
+                      style={{ color: 'var(--color-text-muted)' }}
+                      data-testid={`agent-hint-${phase}`}
+                    >
+                      {modeHint(draft.provider) ?? modelHint(draft.provider)}
+                    </p>
                   )}
                 </div>
                 <ModelField

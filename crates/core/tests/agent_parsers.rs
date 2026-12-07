@@ -378,3 +378,20 @@ fn gemini_quota_and_missing_login() {
     assert!(r.text.unwrap().contains("not signed in"));
     assert!(r.rate_limit.is_none());
 }
+
+#[test]
+fn an_older_claude_code_that_does_not_know_a_flag_says_which_and_what_to_do() {
+    let tail = [
+        "error: unknown option '--effort'".to_string(),
+        "(Did you mean --verbose?)".to_string(),
+    ];
+    let r = StreamJson::default().finish(&tail).unwrap();
+    assert!(r.is_error);
+    let text = r.text.unwrap();
+    assert!(
+        text.contains("`--effort`") && text.contains("Default"),
+        "{text}"
+    );
+    assert!(StreamJson::default().finish(&["boom".into()]).is_none());
+    assert!(StreamJson::amp().finish(&tail).is_none());
+}

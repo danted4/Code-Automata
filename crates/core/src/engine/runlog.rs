@@ -39,8 +39,9 @@ pub enum RunLogLine {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subtask_id: Option<String>,
         provider: Provider,
-        /// The model and the effort (or Amp's mode) the run asked for; absent when the CLI chose,
-        /// and in logs from before 3.3.8.
+        /// The model and the effort (or Amp's mode) the run's command line carried; absent when
+        /// it carried none (the CLI chose, or kept a resumed thread's), and in logs from before
+        /// 3.3.8.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

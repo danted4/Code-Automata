@@ -344,6 +344,20 @@ pub trait LineParser: Send + std::fmt::Debug {
     }
 }
 
+/// The model and the mode (effort) a run's command line actually carries, as its log records
+/// them. Amp takes either only for a new thread, a model winning over a mode; Cursor and Gemini
+/// take no mode.
+pub fn passed_model_and_mode(req: &RunRequest) -> (Option<&str>, Option<&str>) {
+    let model = req.agent.model.as_deref();
+    let mode = req.agent.mode.as_deref();
+    match req.agent.provider {
+        Provider::Amp if req.resume.is_some() => (None, None),
+        Provider::Amp if model.is_some() => (model, None),
+        Provider::Cursor | Provider::Gemini => (model, None),
+        _ => (model, mode),
+    }
+}
+
 /// Build the command for `req` and its parser.
 pub fn command_for(
     req: &RunRequest,

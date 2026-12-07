@@ -37,12 +37,12 @@ pub fn command(req: &RunRequest, bins: &super::Binaries) -> Result<CommandSpec> 
         .map(String::from),
     );
     // A thread keeps the mode it was created with, so only new threads take one.
-    if req.resume.is_none() {
-        if let Some(model) = &req.agent.model {
-            args.extend(["--model".into(), model.clone()]);
-        } else if let Some(mode) = &req.agent.mode {
-            args.extend(["--mode".into(), mode.clone()]);
-        }
+    let (model, mode) = super::passed_model_and_mode(req);
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.to_string()]);
+    }
+    if let Some(mode) = mode {
+        args.extend(["--mode".into(), mode.to_string()]);
     }
     Ok(CommandSpec {
         program: bins.locate(Provider::Amp)?,

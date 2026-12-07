@@ -123,6 +123,31 @@ impl LineParser for StreamJson {
         }
         out
     }
+
+    /// A Claude Code older than a flag the run passes stops at once with `error: unknown option
+    /// '--effort'` on stderr and no result: say which flag and what to do, not only that it
+    /// exited.
+    fn finish(&mut self, stderr_tail: &[String]) -> Option<ResultInfo> {
+        if self.amp {
+            return None;
+        }
+        let flag = stderr_tail.iter().find_map(|l| {
+            let rest = l.split("unknown option '").nth(1)?;
+            rest.split('\'').next().filter(|f| f.starts_with("--"))
+        })?;
+        let fix = if flag == "--effort" {
+            " Update it (`claude update`), or set the task's effort to Default."
+        } else {
+            " Update it (`claude update`)."
+        };
+        Some(ResultInfo {
+            is_error: true,
+            text: Some(format!(
+                "This Claude Code does not know the `{flag}` option the app passes.{fix}"
+            )),
+            ..ResultInfo::default()
+        })
+    }
 }
 
 impl StreamJson {

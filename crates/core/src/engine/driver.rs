@@ -1318,6 +1318,12 @@ async fn execute(
             }
         }
     }
+    // What the command line carries, from the same request, for the log's start line.
+    let (passed_model, passed_mode) = agent::passed_model_and_mode(&req);
+    let (passed_model, passed_mode) = (
+        passed_model.map(String::from),
+        passed_mode.map(String::from),
+    );
     req.idle_timeout = Some(ctx.settings.timeouts.idle());
     req.tool_timeout = Some(ctx.settings.timeouts.tool());
     req.total_timeout = Some(ctx.settings.timeouts.total());
@@ -1357,8 +1363,8 @@ async fn execute(
             kind: task.run.as_ref().map_or(RunKind::Dev, |r| r.kind),
             subtask_id: task.run.as_ref().and_then(|r| r.subtask_id.clone()),
             provider,
-            model: ctx.agent.model.clone(),
-            mode: ctx.agent.mode.clone(),
+            model: passed_model,
+            mode: passed_mode,
         },
     )
     .await;
