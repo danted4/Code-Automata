@@ -56,7 +56,7 @@ import {
   worktreePath,
 } from '@/lib/review-summary';
 import { PHASE_LABELS } from '@/lib/task-view';
-import { verdictText } from '@/lib/findings';
+import { denialGroups, reviewRound, verdictText } from '@/lib/findings';
 import { DenialsNote, FindingsList } from './findings-list';
 import { useProjectStore } from '@/store/project-store';
 import { act, useTask, useTaskStore } from '@/store/task-store';
@@ -221,12 +221,12 @@ export function HumanReviewModal({ taskId, open, onOpenChange }: TaskModalProps)
                 </section>
               )}
 
-              {(task.review?.denials?.length ?? 0) > 0 && (
+              {denialGroups(task, reviewRound(task)).length > 0 && (
                 <section className="space-y-2">
                   <h3 className={sectionTitle} style={{ color: 'var(--color-text-primary)' }}>
-                    What review was not allowed to try
+                    What the last review round was not allowed to try
                   </h3>
-                  <DenialsNote task={task} />
+                  <DenialsNote task={task} round={reviewRound(task)} />
                 </section>
               )}
 

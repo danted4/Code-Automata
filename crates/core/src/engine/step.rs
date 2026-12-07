@@ -2113,6 +2113,23 @@ mod tests {
     }
 
     #[test]
+    fn refused_calls_are_counted_once_each_and_capped_per_reviewer_and_round() {
+        let mut r = crate::task::Review::default();
+        let calls: Vec<String> = (0..12).map(|i| format!("node t{i}.js")).collect();
+        r.keep_denials(1, "qa-1", calls.iter().map(|c| ("Bash", c.as_str())));
+        // The same call again only counts.
+        r.keep_denials(1, "qa-1", [("Bash", "node t0.js"), ("Bash", "node t0.js")]);
+        let qa1: Vec<_> = r.denials.iter().filter(|d| d.subtask == "qa-1").collect();
+        assert_eq!(qa1.len(), crate::task::DENIALS_PER_ROUND);
+        assert_eq!(qa1[0].times, 3);
+        // Another reviewer, and another round, have room of their own.
+        r.keep_denials(1, "qa-review", [("Bash", "node e2e/run.js")]);
+        r.keep_denials(2, "qa-1", [("Bash", "node t0.js")]);
+        assert!(r.denials.iter().any(|d| d.subtask == "qa-review"));
+        assert!(r.denials.iter().any(|d| d.round == 2 && d.times == 1));
+    }
+
+    #[test]
     fn a_session_counts_what_each_run_added_never_less_than_nothing() {
         let mut u = crate::task::TaskUsage::default();
         assert!(

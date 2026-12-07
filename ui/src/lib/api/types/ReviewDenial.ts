@@ -7,4 +7,8 @@ export type ReviewDenial = { round: number,
 /**
  * The QA subtask whose run was refused.
  */
-subtask: string, tool: string, input: string, };
+subtask: string, tool: string, input: string, 
+/**
+ * How often this same call was refused in the round.
+ */
+times?: number, };

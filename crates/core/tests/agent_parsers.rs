@@ -407,6 +407,9 @@ fn refused_tool_calls_are_read_with_their_telling_input() {
               "tool_input": { "command": "cat > tests/_qa2.js <<'EOF'\nconst x = 1;\nEOF",
                               "description": "write a throwaway test" } },
             { "tool_name": "Write", "tool_use_id": "t2", "tool_input": { "file_path": "/tmp/a.js" } },
+            { "tool_name": "Grep", "tool_use_id": "t3", "tool_input": { "pattern": "TODO", "path": "src" } },
+            { "tool_name": "WebFetch", "tool_use_id": "t4", "tool_input": null },
+            { "tool_name": "Task", "tool_use_id": "t5", "tool_input": {} },
             { "unexpected": true }
         ]
     })
@@ -419,7 +422,12 @@ fn refused_tool_calls_are_read_with_their_telling_input() {
             _ => None,
         })
         .expect("a result");
-    assert_eq!(r.denials.len(), 2, "an entry without a tool is skipped");
+    assert_eq!(r.denials.len(), 5, "an entry without a tool is skipped");
+    assert_eq!(r.denials[2].input, "TODO", "what was searched, not where");
+    assert_eq!(
+        (r.denials[3].input.as_str(), r.denials[4].input.as_str()),
+        ("", "")
+    );
     assert_eq!(r.denials[0].tool, "Bash");
     assert_eq!(
         r.denials[0].input,

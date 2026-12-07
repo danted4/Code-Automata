@@ -199,28 +199,33 @@ export function verdictText(task: Task, subtaskId: string): string | null {
   return `${toFix} to fix${raised.length > toFix ? `, ${raised.length - toFix} noted` : ''}`;
 }
 
-/** The tool calls refused to one review run's subtask in one round. */
-export type DenialGroup = { round: number; subtask: string; calls: string[] };
+/** The tool calls refused to one review run's subtask in one round; `times` counts repeats. */
+export type DenialGroup = { round: number; subtask: string; calls: string[]; times: number };
 
 /**
  * What the CLI's permission check refused the review runs, newest round first, one line per
- * call ("Bash `node tests/_qa2.js`"): why a review could not try something.
+ * call ("Bash `node tests/_qa2.js` (3 times)"): why a review could not try something. With
+ * `round`, that round's only.
  */
-export function denialGroups(task: Task): DenialGroup[] {
+export function denialGroups(task: Task, round?: number): DenialGroup[] {
   const groups: DenialGroup[] = [];
   for (const d of task.review?.denials ?? []) {
+    if (round !== undefined && d.round !== round) continue;
     let g = groups.find((x) => x.round === d.round && x.subtask === d.subtask);
     if (!g) {
-      g = { round: d.round, subtask: d.subtask, calls: [] };
+      g = { round: d.round, subtask: d.subtask, calls: [], times: 0 };
       groups.push(g);
     }
-    g.calls.push(d.input ? `${d.tool} \`${d.input}\`` : d.tool);
+    const times = d.times ?? 1;
+    const call = d.input ? `${d.tool} \`${d.input}\`` : d.tool;
+    g.calls.push(times > 1 ? `${call} (${times} times)` : call);
+    g.times += times;
   }
   return groups.sort((a, b) => b.round - a.round);
 }
 
-/** One group's heading: "qa-1 was refused 2 tool calls in round 2". */
+/** One group's heading: "Engine review was refused 2 tool calls in round 2". */
 export function denialHeading(g: DenialGroup): string {
-  const n = g.calls.length;
-  return `${g.subtask} was refused ${n} tool call${n === 1 ? '' : 's'} in round ${g.round}`;
+  const n = g.times;
+  return `${byLabel(g.subtask)} was refused ${n} tool call${n === 1 ? '' : 's'} in round ${g.round}`;
 }

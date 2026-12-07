@@ -171,12 +171,19 @@ fn denials(msg: &Value) -> Vec<Denial> {
 
 /// The telling part of a refused call's input on one line, at most 160 characters.
 fn denied_input(input: &Value) -> String {
-    let text = ["command", "file_path", "path", "url", "pattern"]
+    let empty = input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty);
+    let text = ["command", "file_path", "pattern", "url", "path"]
         .iter()
         .find_map(|k| input.get(*k).and_then(Value::as_str))
         .map(String::from)
         .or_else(|| input.as_str().map(String::from))
-        .unwrap_or_else(|| input.to_string());
+        .unwrap_or_else(|| {
+            if empty {
+                String::new()
+            } else {
+                input.to_string()
+            }
+        });
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 160 {
         format!("{}…", line.chars().take(159).collect::<String>())

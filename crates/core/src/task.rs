@@ -679,7 +679,7 @@ pub struct Review {
     pub denials: Vec<ReviewDenial>,
 }
 
-/// The most refused tool calls kept per review round.
+/// The most different refused tool calls kept per reviewer and round.
 pub const DENIALS_PER_ROUND: usize = 10;
 
 /// A tool call refused to a review run, as Human Review shows it.
@@ -692,6 +692,53 @@ pub struct ReviewDenial {
     pub subtask: String,
     pub tool: String,
     pub input: String,
+    /// How often this same call was refused in the round.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub times: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
+}
+
+impl Review {
+    /// Keep the tool calls refused to `subtask`'s run in `round`: the same call again counts
+    /// (`times`), a different one is kept while the reviewer has fewer than
+    /// [`DENIALS_PER_ROUND`] that round.
+    pub fn keep_denials<'a>(
+        &mut self,
+        round: u32,
+        subtask: &str,
+        calls: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) {
+        for (tool, input) in calls {
+            let same = |d: &&mut ReviewDenial| {
+                d.round == round && d.subtask == subtask && d.tool == tool && d.input == input
+            };
+            if let Some(d) = self.denials.iter_mut().find(same) {
+                d.times = d.times.saturating_add(1);
+                continue;
+            }
+            let held = self
+                .denials
+                .iter()
+                .filter(|d| d.round == round && d.subtask == subtask)
+                .count();
+            if held < DENIALS_PER_ROUND {
+                self.denials.push(ReviewDenial {
+                    round,
+                    subtask: subtask.to_string(),
+                    tool: tool.to_string(),
+                    input: input.to_string(),
+                    times: 1,
+                });
+            }
+        }
+    }
 }
 
 /// Why the rounds stopped for the user.

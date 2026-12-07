@@ -1536,16 +1536,11 @@ async fn record_finished(
                     .as_ref()
                     .and_then(|r| r.subtask_id.clone())
                     .unwrap_or_default();
-                let held = t.review.denials.iter().filter(|d| d.round == round).count();
-                let room = crate::task::DENIALS_PER_ROUND.saturating_sub(held);
-                t.review.denials.extend(denials.iter().take(room).map(|d| {
-                    crate::task::ReviewDenial {
-                        round,
-                        subtask: subtask.clone(),
-                        tool: d.tool.clone(),
-                        input: d.input.clone(),
-                    }
-                }));
+                t.review.keep_denials(
+                    round,
+                    &subtask,
+                    denials.iter().map(|d| (d.tool.as_str(), d.input.as_str())),
+                );
             }
             Ok(())
         })

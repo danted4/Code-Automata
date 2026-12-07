@@ -108,15 +108,24 @@ fn edit_tool(provider: Option<crate::task::Provider>) -> &'static str {
     }
 }
 
-/// Where an agent's own throwaway files go: one rule for development and review runs alike, so
-/// they cannot drift apart. Every agent run gets the folder (`proc::Scratch`).
-const SCRATCH_RULE: &str = "Keep your own scratch files (copies, notes, throwaway scripts and \
-tests) in the folder named by `CODE_AUTOMATA_SCRATCH` (`$CODE_AUTOMATA_SCRATCH`, or \
-`%CODE_AUTOMATA_SCRATCH%` on Windows), never in /tmp or anywhere else outside the worktree; a \
-throwaway script there loads the worktree's packages by their absolute path. The folder is \
-removed when this run ends, so nothing there survives a pause or a follow-up turn. A large tool \
-download, such as the browsers of a test driver, goes in that tool's own cache (Playwright's \
-default one), where the next run finds it again. Never drive the user's own browser.";
+/// Where an agent's own throwaway files go, the same for development and review runs, so the two
+/// cannot drift apart. Every agent run gets the folder (`proc::Scratch`).
+const SCRATCH_RULE: &str = "Keep your own scratch files (copies, notes, throwaway scripts) in the \
+folder named by `CODE_AUTOMATA_SCRATCH` (`$CODE_AUTOMATA_SCRATCH`, or `%CODE_AUTOMATA_SCRATCH%` \
+on Windows), never in /tmp or anywhere else outside the worktree; a throwaway script there loads \
+the worktree's packages by their absolute path. The folder is removed when this run ends, so \
+nothing there survives a pause or a follow-up turn.";
+
+/// Tools that download much, and the browser: for development and review runs alike.
+const TOOLS_RULE: &str = "A large tool download, such as the browsers of a test driver, goes in \
+that tool's own cache (Playwright's default one), where the next run finds it again. Do not \
+attach to the user's own running browser (their open session and profile); a test driver or a \
+browser server that starts its own instance is fine.";
+
+/// A review run's throwaway tests: in the worktree, where the project's test runner finds them
+/// and everything is discarded after the review (a dev run's would be committed).
+const REVIEW_TESTS_RULE: &str = "A throwaway test the project's test runner must find goes in the \
+worktree, where everything you change is discarded after your review.";
 
 /// How every dev subtask works, whatever the plan says.
 fn dev_rules(ctx: &PromptContext<'_>) -> String {
@@ -124,7 +133,7 @@ fn dev_rules(ctx: &PromptContext<'_>) -> String {
         "\n# How to work\n\n\
          - Change files with {}, never with shell heredocs, `sed` or scripts that rewrite files: \
          a text replacement that does not match changes nothing and says nothing.\n\
-         - {SCRATCH_RULE}\n\
+         - {SCRATCH_RULE} {TOOLS_RULE}\n\
          - Read the whole function you change, not only the lines you touch, and question the \
          code beside your change too.\n\
          - For each new call that can fail, decide what the user sees when it does, and test that \
@@ -1081,7 +1090,8 @@ pub fn qa(task: &Task, subtask: &Subtask, ctx: &PromptContext<'_>) -> String {
     format!(
         "You are a QA reviewer. Verify the work below; you do not fix it.\n\n{}\n\
          # Approved plan\n\n{}\n\n# Dev work done\n\n{}\n{}{}{}{}\n\
-         # Your check: {} ({})\n\n{}\n\n{QA_RULES}\n\n{SCRATCH_RULE}{}{}",
+         # Your check: {} ({})\n\n{}\n\n{QA_RULES}\n\n{SCRATCH_RULE} {REVIEW_TESTS_RULE} \
+         {TOOLS_RULE}{}{}",
         task_header(task, ctx),
         task.planning.plan.as_deref().unwrap_or("(no plan)"),
         if done.is_empty() {
@@ -1127,7 +1137,7 @@ pub fn qa_review(task: &Task, settings: &Settings, ctx: &PromptContext<'_>) -> S
     format!(
         "You are a code reviewer. You get the task, not the plan.\n\n{}\n{}{}{}\n\
          # Your check: Engine code review ({ENGINE_REVIEW_ID})\n\n\
-         {}\n\n{method}\n\n{QA_RULES}\n\n{SCRATCH_RULE}\n\n\
+         {}\n\n{method}\n\n{QA_RULES}\n\n{SCRATCH_RULE} {REVIEW_TESTS_RULE} {TOOLS_RULE}\n\n\
          If findings to fix remain open after your review, also give a `recommendation`: \
          another round (few left, and rounds are closing them) or a replan (many left, or the \
          same ones keep coming back), and why.{}{}",
@@ -1432,7 +1442,12 @@ mod tests {
         assert!(review.contains("unless the problem is back in the code"));
         // Review runs keep their throwaway files in their scratch folder too.
         assert!(review.contains("$CODE_AUTOMATA_SCRATCH"));
-        assert!(review.contains("Never drive the user's own browser"));
+        assert!(review.contains("Do not attach to the user's own running browser"));
+        assert!(
+            review.contains(
+                "throwaway test the project's test runner must find goes in the worktree"
+            )
+        );
         let other = qa(&t, &t.subtasks[2], &PromptContext::default());
         assert!(other.contains("$CODE_AUTOMATA_SCRATCH"));
         assert!(!other.contains("# Settled findings"), "only the judge");

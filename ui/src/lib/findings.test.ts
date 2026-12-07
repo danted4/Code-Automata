@@ -251,7 +251,7 @@ describe('denialGroups', () => {
         findings: [],
         denials: [
           { round: 1, subtask: 'qa-1', tool: 'Bash', input: 'node a.js' },
-          { round: 2, subtask: 'qa-review', tool: 'Bash', input: 'node b.js' },
+          { round: 2, subtask: 'qa-review', tool: 'Bash', input: 'node b.js', times: 3 },
           { round: 2, subtask: 'qa-review', tool: 'WebFetch', input: '' },
         ],
       },
@@ -261,9 +261,12 @@ describe('denialGroups', () => {
       [2, 'qa-review'],
       [1, 'qa-1'],
     ]);
-    expect(groups[0].calls).toEqual(['Bash `node b.js`', 'WebFetch']);
-    expect(denialHeading(groups[0])).toBe('qa-review was refused 2 tool calls in round 2');
+    expect(groups[0].calls).toEqual(['Bash `node b.js` (3 times)', 'WebFetch']);
+    expect(denialHeading(groups[0])).toBe('Engine review was refused 4 tool calls in round 2');
     expect(denialHeading(groups[1])).toBe('qa-1 was refused 1 tool call in round 1');
     expect(denialGroups(task())).toEqual([]);
+    // Human Review shows the last round's only.
+    expect(denialGroups(t, 2).map((g) => g.subtask)).toEqual(['qa-review']);
+    expect(denialGroups(t, 3)).toEqual([]);
   });
 });

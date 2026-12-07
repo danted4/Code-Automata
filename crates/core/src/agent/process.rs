@@ -147,8 +147,13 @@ pub(crate) async fn spawn(
             }
         }
     }
-    if let Some(s) = &scratch {
-        s.apply(&mut cmd);
+    match &scratch {
+        Some(s) => s.apply(&mut cmd),
+        // The prompts name the variable: without a folder of its own the run gets the system's
+        // temporary folder, so `$CODE_AUTOMATA_SCRATCH/x.js` is never `/x.js`.
+        None => {
+            cmd.env(crate::proc::SCRATCH_ENV, std::env::temp_dir());
+        }
     }
     for key in &spec.env_remove {
         cmd.env_remove(key);

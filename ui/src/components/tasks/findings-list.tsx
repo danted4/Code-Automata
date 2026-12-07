@@ -125,9 +125,12 @@ export function FindingsList({
   );
 }
 
-/** What the permission check refused the review runs; nothing when it refused nothing. */
-export function DenialsNote({ task }: { task: Task }) {
-  const groups = denialGroups(task);
+/**
+ * What the permission check refused the review runs; nothing when it refused nothing. With
+ * `round`, that round's only (Human Review shows the last round's; the details, every round's).
+ */
+export function DenialsNote({ task, round }: { task: Task; round?: number }) {
+  const groups = denialGroups(task, round);
   if (groups.length === 0) return null;
   return (
     <div className="space-y-1.5 text-xs" data-testid="review-denials">
