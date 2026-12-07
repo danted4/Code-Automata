@@ -53,7 +53,7 @@ function viewFor(status: TaskStatus): TaskView {
  * (one subtask wide), faded, pulsing while it is worked on and still when its run stopped, then
  * the empty track. The done count pulses with the slice.
  */
-function ProgressRow({ label, done, total, running }: { label: string } & Progress) {
+export function ProgressRow({ label, done, total, running }: { label: string } & Progress) {
   if (total === 0) return null;
   const pct = (done / total) * 100;
   const slice = running ? 100 / total : 0;

@@ -187,6 +187,8 @@
   }
 }
 .progress-slice-pulse {
+  /* Faded also without the animation (reduced motion), so the slice never reads as done. */
+  opacity: 0.6;
   animation: progress-slice-pulse 1.6s ease-in-out infinite;
 }
 .progress-count-pulse {

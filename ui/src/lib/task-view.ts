@@ -4,6 +4,7 @@
  */
 
 import type { Phase } from '@/lib/api/types/Phase';
+import type { RunState } from '@/lib/api/types/RunState';
 import type { Subtask } from '@/lib/api/types/Subtask';
 import type { Task } from '@/lib/api/types/Task';
 import { changedRepos, isWorkspaceTask, taskRepos } from '@/lib/review-summary';
@@ -187,12 +188,25 @@ export function progress(task: Task, kind: 'dev' | 'qa'): Progress {
   const sub = current(task);
   const state = task.run?.state;
   const running =
-    sub && sub.kind === kind && sub.status === 'pending' && state
-      ? state === 'queued' || state === 'running' || state === 'done'
-        ? 'working'
-        : 'stopped'
-      : null;
+    sub && sub.kind === kind && sub.status === 'pending' && state ? runningAs(state) : null;
   return { done: subs.filter((s) => s.status !== 'pending').length, total: subs.length, running };
+}
+
+/** How a run in `state` shows on its subtask's slice; a recorded (done) run is no run, as for the
+ * status. */
+function runningAs(state: RunState): Progress['running'] {
+  switch (state) {
+    case 'queued':
+    case 'running':
+      return 'working';
+    case 'paused':
+    case 'interrupted':
+    case 'failed':
+    case 'rate_limited':
+      return 'stopped';
+    case 'done':
+      return null;
+  }
 }
 
 /** Whether the task has an agent or the checks working right now. */

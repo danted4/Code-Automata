@@ -204,7 +204,14 @@ describe('reworkLabel and progress', () => {
       });
     expect(progress(run('dev-2', 'dev', 'running'), 'dev').running).toBe('working');
     expect(progress(run('dev-2', 'dev', 'running'), 'qa').running).toBeNull();
-    expect(progress(run('dev-2', 'dev', 'rate_limited'), 'dev').running).toBe('stopped');
+    for (const state of ['paused', 'interrupted', 'failed', 'rate_limited'] as const) {
+      expect(progress(run('dev-2', 'dev', state), 'dev').running).toBe('stopped');
+    }
+    // A recorded run is no run.
+    expect(progress(run('dev-2', 'dev', 'done'), 'dev').running).toBeNull();
+    // A run on a subtask that is missing or no longer pending lights nothing.
+    expect(progress(run('dev-9', 'dev', 'running'), 'dev').running).toBeNull();
+    expect(progress(run('dev-1', 'dev', 'running'), 'dev').running).toBeNull();
     expect(progress(run('qa-1', 'qa', 'queued'), 'qa').running).toBe('working');
     // The checks between development and QA: no subtask is running.
     expect(progress(run(null, 'checks', 'running'), 'qa').running).toBeNull();
