@@ -400,10 +400,8 @@ export function keepLockedPhase(
 ): { drafts: PhaseDrafts; undone: boolean } {
   if (!lock) return { drafts, undone: false };
   const task = draftsFromAgents(agents);
-  if (drafts.same) {
-    const undone = AGENT_PHASES.some((ph) => !sameDraft(drafts[ph], task[ph]));
-    return { drafts: undone ? task : drafts, undone };
-  }
   const undone = !sameDraft(drafts[lock.phase], task[lock.phase]);
+  // One agent for every phase that is the working phase's own: nothing to put back.
+  if (drafts.same) return { drafts: undone ? task : drafts, undone };
   return { drafts: undone ? { ...drafts, [lock.phase]: task[lock.phase] } : drafts, undone };
 }

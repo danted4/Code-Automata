@@ -79,7 +79,10 @@ function EditTaskForm({
   const [undone, setUndone] = useState<string | null>(null);
   const lockedPhase = lock?.phase ?? null;
   useEffect(() => {
-    if (!lockedPhase) return;
+    if (!lockedPhase) {
+      setUndone(null);
+      return;
+    }
     setForm((f) => {
       const kept = keepLockedPhase(f.agents, task.agents, agentLock(task.run));
       if (!kept.undone) return f;
@@ -143,7 +146,10 @@ function EditTaskForm({
           <PhaseAgentPicker
             state={providersState}
             value={form.agents}
-            onChange={(agents) => set({ agents })}
+            onChange={(agents) => {
+              setUndone(null);
+              set({ agents });
+            }}
             lock={lock}
           />
           {undone && (

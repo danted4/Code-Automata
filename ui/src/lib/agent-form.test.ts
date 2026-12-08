@@ -434,6 +434,9 @@ describe('the edit dialog under a lock', () => {
     // One agent for every phase: all of them, as the task has them.
     const merged = sameDrafts(d('codex'));
     expect(keepLockedPhase(merged, agents, lock).drafts).toEqual(draftsFromAgents(agents));
+    // Ticked onto the working phase's own agent: a real change for the others, kept.
+    const ontoDev = sameDrafts(d('claude', 'o'));
+    expect(keepLockedPhase(ontoDev, agents, lock)).toEqual({ drafts: ontoDev, undone: false });
   });
 
   it('does not compare the locked phase, so an untouched form sends nothing', () => {

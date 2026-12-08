@@ -16,10 +16,11 @@ One place to choose a task's agents, logging a CLI in from the app, a task that 
 
 ### Changed
 
-- **Change a task's agents while it is stopped, or while another phase works.** Only the agent of the step that is working right now is locked (its row shows a lock). You can change QA's agent while development runs, and a paused, interrupted, failed, rate-limited or logged-out step takes the new agent when it resumes: on another CLI it starts fresh, with development's work so far handed over; a new model on the same CLI keeps the session. A logged-out or rate-limited step moved to another CLI goes on at once.
+- **Change a task's agents while it is stopped, or while another phase works.** Only the agent of the step that is working right now is locked (its row shows a lock). You can change QA's agent while development runs, and a paused, interrupted, failed, rate-limited or logged-out step takes the new agent when it resumes: on another CLI it starts fresh, with development's work so far handed over; a new model on the same CLI keeps the session, except on Amp, whose thread keeps the model it began with, so it starts a fresh one. A logged-out or rate-limited step moved to another CLI goes on at once.
 
 ### Fixed
 
+- **"Open in terminal" closed at once on Windows without Windows Terminal** (or with PowerShell chosen in Settings): the PowerShell window it opened had no input and exited. It now stays open.
 - **"Change the task's agents" could not be followed.** A step that failed because its model was not available suggested changing the agents, but the task refused any change until the step was retried.
 
 ---
