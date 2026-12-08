@@ -64,7 +64,10 @@ impl Env {
     }
 
     fn bins(&self) -> Binaries {
-        Binaries::from_env().with_override(Provider::Mock, env!("CARGO_BIN_EXE_mock-agent"))
+        Binaries::from_env()
+            .with_override(Provider::Mock, env!("CARGO_BIN_EXE_mock-agent"))
+            // Tests that move a step to Cursor expect it to fail at once: never this machine's own.
+            .with_override(Provider::Cursor, self.path("no-cursor-here"))
     }
 
     async fn engine(&self) -> Engine {
@@ -2643,6 +2646,78 @@ async fn a_usage_limit_holds_every_task_on_that_cli_until_the_reset_then_resumes
             || r["args"].to_string().contains("--resume")),
         "no resumed invocation"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_amp_planning_session_goes_when_its_model_changes_while_waiting_for_a_reply() {
+    let env = Env::new().await;
+    let engine = env.engine().await;
+    let mut amp = AgentConfig::new(Provider::Amp);
+    amp.model = Some("a".into());
+    let task = engine
+        .create_task(
+            "Thread",
+            "",
+            ca_core::task::PhaseAgents::same(amp.clone()),
+            true,
+        )
+        .await
+        .unwrap();
+    // Waiting for a reply: no run, the discussion's session held.
+    TaskStore::new(engine.project())
+        .update(&task.id, |t| {
+            t.planning.discussion.session = Some(ca_core::task::DiscussionSession {
+                id: "T-1".into(),
+                provider: Provider::Amp,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let patch = |agents: ca_core::task::PhaseAgents| {
+        let mut p = serde_json::Map::new();
+        p.insert("agents".into(), serde_json::to_value(agents).unwrap());
+        p
+    };
+    // Another phase's change keeps it.
+    let mut other = ca_core::task::PhaseAgents::same(amp.clone());
+    other.qa = AgentConfig::new(Provider::Claude);
+    let kept = engine
+        .patch_task(&task.id, &patch(other.clone()))
+        .await
+        .unwrap();
+    assert!(kept.planning.discussion.session.is_some());
+    // A new model for planning on Amp, which takes none on resume: a fresh thread.
+    other.planning.model = Some("b".into());
+    let fresh = engine.patch_task(&task.id, &patch(other)).await.unwrap();
+    assert_eq!(fresh.planning.discussion.session, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_edit_does_not_resume_a_logged_out_task() {
+    let env = Env::new().await;
+    let engine = env.engine().await;
+    let agent = env.agent(
+        1,
+        vec![
+            json!({ "whenPrompt": "(dev-1)", "onceFile": env.once("out"), "steps": [
+                { "loggedOut": {} }
+            ]}),
+        ],
+    );
+    let task = engine.create_task("Waits", "", agent, false).await.unwrap();
+    engine.start(&task.id).await.unwrap();
+    wait_state(&engine, &task.id, RunState::LoggedOut).await;
+    let mut title = serde_json::Map::new();
+    title.insert("title".into(), json!("Still waits"));
+    let edited = engine.patch_task(&task.id, &title).await.unwrap();
+    assert_eq!(
+        edited.run.as_ref().map(|r| r.state),
+        Some(RunState::LoggedOut)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let t = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(t.run.as_ref().map(|r| r.state), Some(RunState::LoggedOut));
 }
 
 #[tokio::test(flavor = "multi_thread")]

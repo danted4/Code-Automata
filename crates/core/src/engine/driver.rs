@@ -461,12 +461,23 @@ async fn run_agent(
         removed: std::sync::Mutex::new(Vec::new()),
         agent,
     };
+    // Written only if the agents and the run are still what this step was decided from: an edit
+    // (or a pause) that landed since is read by the next pass of the driver instead, so a run never
+    // mixes the agent it records with another it starts.
+    let mut changed = false;
     let task = inner
         .update(id, |t| {
+            if t.agents != task.agents || t.run != task.run {
+                changed = true;
+                return Ok(());
+            }
             t.run = Some(run);
             Ok(())
         })
         .await?;
+    if changed {
+        return Ok(true);
+    }
     let sub = subtask_id.as_ref().and_then(|s| task.subtask(s)).cloned();
     let worktrees = inner.task_worktrees(&task)?;
     let layout = layout_for(inner, &worktrees).await;

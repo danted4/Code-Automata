@@ -359,8 +359,6 @@ impl Inner {
     }
 }
 
-/// A halted run continues: a dev subtask from its partial work (queued, in the same agent session
-/// when there is one); any other step starts again.
 /// Why a logged-out step cannot resume yet: its CLI still says it is not logged in. A login state
 /// that could not be read is let through (the run says soon enough).
 fn still_logged_out(provider: crate::task::Provider, logged_in: Option<bool>) -> Option<String> {
@@ -382,26 +380,48 @@ fn still_the_checked_run(task: &Task, checked: Option<&str>) -> bool {
     })
 }
 
-/// Which phase's agent cannot change now: `Some(Some(kind))` while a step of `kind` works (none
-/// for the checks, which run no agent), `Some(None)` while the driver is between steps (the next
-/// one may start with any agent), `None` when nothing works.
+/// Which phase's agent cannot change now: `Some(Some(kind))` while a step of `kind` works,
+/// `Some(None)` while the driver is between steps (the next one may start with any agent), `None`
+/// when nothing works or the checks run (no agent).
 fn locked_phase(task: &Task, driving: bool) -> Option<Option<RunKind>> {
     match task.run.as_ref() {
-        Some(run) if run.state.is_active() || run.state == RunState::Done => {
-            Some((run.kind != RunKind::Checks).then_some(run.kind))
-        }
+        // The checks run no agent, and the driver reads the task again before the next step.
+        Some(run) if run.kind == RunKind::Checks => None,
+        Some(run) if run.state.is_active() || run.state == RunState::Done => Some(Some(run.kind)),
         Some(_) => None,
         None if driving => Some(None),
         None => None,
     }
 }
 
-/// Whether moving a halted step from `old` to `new` on the same CLI needs a fresh session: the
-/// CLI keeps the model a session started with (Amp). Another CLI never resumes the session anyway.
-fn drops_session(old: &crate::task::AgentConfig, new: &crate::task::AgentConfig) -> bool {
-    old != new
-        && new.provider == old.provider
-        && !crate::agent::capabilities(new.provider).model_on_resume
+/// After an agent edit (`old`: the agents before it), forget each session the CLI that made it
+/// cannot resume as the task now asks: the halted run's (decided by the CLI that ran it) and the
+/// planning discussion's, with or without a run (planning waits for a reply or an approval with
+/// none). Another CLI never resumes a session anyway (the driver filters by provider).
+fn drop_unresumable_sessions(t: &mut Task, old: &PhaseAgents) {
+    if let Some(run) = t.run.as_mut().filter(|r| r.state.is_resumable())
+        && let Some(made_by) = run.provider
+    {
+        let kind = run.kind;
+        if drops_session(made_by, old.for_kind(kind), t.agents.for_kind(kind)) {
+            run.session_id = None;
+        }
+    }
+    if let Some(session) = &t.planning.discussion.session
+        && drops_session(session.provider, &old.planning, &t.agents.planning)
+    {
+        t.planning.discussion.session = None;
+    }
+}
+
+/// Whether a session `made_by` a CLI must go when the agent changes from `old` to `new`: the agent
+/// changed, it is still that CLI, and that CLI takes no model on resume (Amp).
+fn drops_session(
+    made_by: crate::task::Provider,
+    old: &crate::task::AgentConfig,
+    new: &crate::task::AgentConfig,
+) -> bool {
+    old != new && new.provider == made_by && !crate::agent::capabilities(made_by).model_on_resume
 }
 
 fn phase_word(kind: RunKind) -> &'static str {
@@ -412,6 +432,8 @@ fn phase_word(kind: RunKind) -> &'static str {
     }
 }
 
+/// A halted run continues: a dev subtask from its partial work (queued, in the same agent session
+/// when there is one); any other step starts again.
 fn resume_run(t: &mut Task) {
     let Some(run) = t.run.as_mut() else {
         return; // nothing halted: just continue
@@ -640,63 +662,48 @@ impl Engine {
         patch: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<Task> {
         let before = self.inner.load(id).await?;
-        if patch.contains_key("agents") {
+        let next: Option<PhaseAgents> = patch
+            .get("agents")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        if next.is_some() && self.is_running(id) && !before.has_active_run() {
             // A driver on its way out (it just wrote `rate_limited` or `paused`) is given a few
             // seconds, as other commands give it, instead of refusing the edit.
-            if self.is_running(id) && !before.has_active_run() {
-                let _ = tokio::time::timeout(SETTLE_WAIT, self.wait_idle(id)).await;
-            }
-            let task = self.inner.load(id).await?;
-            let next: Option<PhaseAgents> = patch
-                .get("agents")
-                .and_then(|v| serde_json::from_value(v.clone()).ok());
-            if let Some(next) = &next
-                && let Some(phase) = locked_phase(&task, self.is_running(id))
-            {
-                let changed = match phase {
-                    Some(kind) => task.agents.for_kind(kind) != next.for_kind(kind),
-                    // Between two steps: the next one may start with either agent.
-                    None => task.agents != *next,
-                };
-                if changed {
-                    return Err(CoreError::Invalid(match phase {
-                        Some(kind) => format!(
-                            "the {} agent cannot change while it is working on this task",
-                            phase_word(kind)
-                        ),
-                        None => "a step is starting; change the agents again in a moment".into(),
-                    }));
-                }
-            }
+            let _ = tokio::time::timeout(SETTLE_WAIT, self.wait_idle(id)).await;
         }
-        let approval_before = before.require_plan_approval;
-        let task = self.inner.store.apply_patch(id, patch).await?;
-        // A halted step whose agent changed: a session that agent cannot resume is dropped.
-        let task = match task.run.as_ref() {
-            Some(run) if run.state.is_resumable() => {
-                let (old, new) = (
-                    before.agents.for_kind(run.kind),
-                    task.agents.for_kind(run.kind),
-                );
-                if drops_session(old, new) {
-                    let kind = run.kind;
-                    self.inner
-                        .update(id, |t| {
-                            if let Some(run) = t.run.as_mut() {
-                                run.session_id = None;
+        let driving = self.is_running(id);
+        // The lock is checked, the patch applied and any session the new agent cannot resume
+        // dropped in one update, so no step can start in between.
+        let task = self
+            .inner
+            .store
+            .update(id, |t| {
+                let old = t.agents.clone();
+                if let Some(next) = &next
+                    && let Some(phase) = locked_phase(t, driving)
+                {
+                    let changed = match phase {
+                        Some(kind) => old.for_kind(kind) != next.for_kind(kind),
+                        // Between two steps: the next one may start with either agent.
+                        None => old != *next,
+                    };
+                    if changed {
+                        return Err(CoreError::Invalid(match phase {
+                            Some(kind) => format!(
+                                "the {} agent cannot change while it is working on this task",
+                                phase_word(kind)
+                            ),
+                            None => {
+                                "a step is starting; change the agents again in a moment".into()
                             }
-                            if matches!(kind, RunKind::Plan | RunKind::SubtaskGen) {
-                                t.planning.discussion.session = None;
-                            }
-                            Ok(())
-                        })
-                        .await?
-                } else {
-                    task
+                        }));
+                    }
                 }
-            }
-            _ => task,
-        };
+                crate::transitions::apply_patch(t, patch)?;
+                drop_unresumable_sessions(t, &old);
+                Ok(())
+            })
+            .await?;
+        let approval_before = before.require_plan_approval;
         self.inner.emit(EngineEvent::TaskChanged {
             task_id: id.to_string(),
         });
@@ -1706,7 +1713,7 @@ mod tests {
         let dev = task_with(run(RunKind::Dev, RunState::Running));
         assert_eq!(locked_phase(&dev, true), Some(Some(RunKind::Dev)));
         let checks = task_with(run(RunKind::Checks, RunState::Running));
-        assert_eq!(locked_phase(&checks, true), Some(None));
+        assert_eq!(locked_phase(&checks, true), None);
         for halted in [
             RunState::Paused,
             RunState::Interrupted,
@@ -1758,22 +1765,25 @@ mod tests {
             a.model = Some(model.into());
             a
         };
-        assert!(drops_session(
-            &with(Provider::Amp, "a"),
-            &with(Provider::Amp, "b")
-        ));
+        let amp = Provider::Amp;
+        assert!(drops_session(amp, &with(amp, "a"), &with(amp, "b")));
+        assert!(!drops_session(amp, &with(amp, "a"), &with(amp, "a")));
         assert!(!drops_session(
-            &with(Provider::Amp, "a"),
-            &with(Provider::Amp, "a")
-        ));
-        assert!(!drops_session(
+            Provider::Claude,
             &with(Provider::Claude, "a"),
             &with(Provider::Claude, "b")
         ));
         // Another CLI never resumes the session at all.
         assert!(!drops_session(
-            &with(Provider::Amp, "a"),
+            amp,
+            &with(amp, "a"),
             &with(Provider::Claude, "a")
+        ));
+        // Decided by the CLI that made the session: Amp, edited to Claude, then back to Amp.
+        assert!(drops_session(
+            amp,
+            &with(Provider::Claude, "a"),
+            &with(amp, "high")
         ));
     }
 }
