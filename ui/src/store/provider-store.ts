@@ -6,7 +6,9 @@
  * gets focus back, as the user returns from the terminal, and on "Check again".
  *
  * Answers can arrive out of order (a list asked before a file was chosen, two checks of one CLI):
- * each CLI's newest answer wins (`stamps`), so an older one never puts back a stale file.
+ * every request is numbered when it is asked, and an answer is put in place only when it was asked
+ * after the last one put in place for that CLI (`applied`), so an older one never puts back a stale
+ * file or login.
  */
 
 import { toast } from 'sonner';
@@ -65,9 +67,16 @@ export function focusTargets(
 }
 
 let loading: Promise<void> | null = null;
-/** Counts answers put in place; `stamps` holds the count at each CLI's newest. */
-let tick = 0;
-const stamps: Partial<Record<Provider, number>> = {};
+/** Numbers requests as they are asked; `applied` holds, per CLI, the number of the answer shown. */
+let asked = 0;
+const applied: Partial<Record<Provider, number>> = {};
+
+/** Whether an answer for `provider` to request `n` is newer than the one shown; records it if so. */
+function takes(provider: Provider, n: number): boolean {
+  if ((applied[provider] ?? 0) > n) return false;
+  applied[provider] = n;
+  return true;
+}
 
 function keep(started: Started, keepIt: (provider: Provider) => boolean): Started {
   return Object.fromEntries(
@@ -84,15 +93,15 @@ export const useProviderStore = create<ProviderStore>()((set, get) => ({
     if (!get().providers) set({ error: null });
     // One load at a time; a dialog opening while one runs shares it.
     loading ??= (async () => {
-      const asked = tick;
+      const n = ++asked;
       try {
         const list = await api.providers();
         set((s) => {
-          // A CLI answered on its own since this list was asked keeps that newer answer.
+          // A CLI asked about on its own after this list keeps that newer answer.
           const providers = list.map((info) =>
-            (stamps[info.provider] ?? 0) > asked
-              ? (s.providers?.find((p) => p.provider === info.provider) ?? info)
-              : info
+            takes(info.provider, n)
+              ? info
+              : (s.providers?.find((p) => p.provider === info.provider) ?? info)
           );
           return {
             providers,
@@ -114,7 +123,8 @@ export const useProviderStore = create<ProviderStore>()((set, get) => ({
     void get().load();
   },
   replace: (info) => {
-    stamps[info.provider] = ++tick;
+    // An answer handed in directly (a file chosen) is the newest there is.
+    applied[info.provider] = ++asked;
     set((s) => ({
       providers: s.providers?.map((p) => (p.provider === info.provider ? info : p)) ?? null,
       started: readiness(info.preflight).ready
@@ -123,12 +133,17 @@ export const useProviderStore = create<ProviderStore>()((set, get) => ({
     }));
   },
   recheck: async (provider) => {
-    const asked = tick;
+    const n = ++asked;
     try {
       const info = await api.provider(provider);
-      // A newer answer for this CLI (a file chosen, another check) landed meanwhile.
-      if ((stamps[provider] ?? 0) > asked) return;
-      get().replace(info);
+      // A check asked later (or a file chosen) already answered for this CLI.
+      if (!takes(provider, n)) return;
+      set((s) => ({
+        providers: s.providers?.map((p) => (p.provider === provider ? info : p)) ?? null,
+        started: readiness(info.preflight).ready
+          ? keep(s.started, (p) => p !== provider)
+          : s.started,
+      }));
     } catch {
       // Checked again on the next focus or click.
     }

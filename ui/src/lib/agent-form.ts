@@ -76,6 +76,39 @@ export function readiness(p: Preflight): Readiness {
   return { ready: false, label: 'Not ready' };
 }
 
+/** One CLI in a phase row's dropdown: its name, and why it is not ready when it is not. */
+export type ProviderChoice = { provider: Provider; label: string };
+
+/**
+ * A phase row's CLI dropdown: the ready CLIs, then the installed ones that are not ready (each
+ * with why: a check that reads the login wrong must not block a CLI that works). CLIs not
+ * installed are left out: they are chosen in the grid. `current` is always listed, so a select
+ * never shows another CLI than the task has (one no longer offered, say).
+ */
+export function providerChoices(
+  providers: ProviderInfo[],
+  current: Provider | null
+): { ready: ProviderChoice[]; notReady: ProviderChoice[] } {
+  const ready: ProviderChoice[] = [];
+  const notReady: ProviderChoice[] = [];
+  for (const p of providers) {
+    const r = readiness(p.preflight);
+    if (r.ready) ready.push({ provider: p.provider, label: p.label });
+    else if (p.preflight.binary !== null || p.provider === current) {
+      notReady.push({ provider: p.provider, label: `${p.label}: ${r.label.toLowerCase()}` });
+    }
+  }
+  if (current && !providers.some((p) => p.provider === current)) {
+    notReady.push({ provider: current, label: `${current}: not offered` });
+  }
+  return { ready, notReady };
+}
+
+/** Whether any CLI is installed: without one the rows cannot choose anything. */
+export function anyInstalled(providers: ProviderInfo[]): boolean {
+  return providers.some((p) => p.preflight.binary !== null);
+}
+
 /** The first ready provider, else the first one offered, else null. */
 export function defaultProvider(providers: ProviderInfo[]): Provider | null {
   const ready = providers.find((p) => readiness(p.preflight).ready);
@@ -115,26 +148,32 @@ function sameAgent(a: AgentConfig, b: AgentConfig): boolean {
   );
 }
 
-/** Why the agent cannot change right now, or null when it can. */
-export function agentLockedReason(run: Run | null | undefined): string | null {
-  if (!run) return null;
-  switch (run.state) {
-    case 'queued':
-    case 'running':
-      return 'The agent cannot change while it is working on this task.';
-    case 'paused':
-      return 'The agent cannot change while the task is paused mid-step. Resume it and let the step finish first.';
-    case 'interrupted':
-      return 'The agent cannot change while a step is interrupted. Resume it and let the step finish first.';
-    case 'failed':
-      return 'The agent cannot change while a failed step is waiting to be retried.';
-    case 'rate_limited':
-    case 'logged_out':
-      return null; // a task waiting on one CLI may move to another
-    case 'done':
-      return 'The agent cannot change while a step is still being recorded.';
-  }
+/**
+ * Which phase's agent cannot change now, and why: the phase whose step is working (queued,
+ * running, or its result being recorded), as the engine decides (`patch_task`). Every other
+ * phase's agent can change, and so can a halted step's (it resumes with the new one). The checks
+ * run no agent, so they hold none.
+ */
+export type AgentLock = { phase: AgentPhase; reason: string };
+
+export function agentLock(run: Run | null | undefined): AgentLock | null {
+  if (!run || run.kind === 'checks') return null;
+  if (run.state !== 'queued' && run.state !== 'running' && run.state !== 'done') return null;
+  const phase = RUN_KIND_PHASE[run.kind];
+  return {
+    phase,
+    reason: `The ${AGENT_PHASE_LABELS[phase].toLowerCase()} agent cannot change while it is working on this task.`,
+  };
 }
+
+/** The phase whose agent a run of each kind uses (`PhaseAgents::for_kind`). */
+const RUN_KIND_PHASE: Record<Run['kind'], AgentPhase> = {
+  plan: 'planning',
+  subtask_gen: 'planning',
+  dev: 'dev',
+  qa: 'qa',
+  checks: 'qa',
+};
 
 /** The task's phases, each with its own agent. */
 export type AgentPhase = 'planning' | 'dev' | 'qa';
@@ -167,6 +206,27 @@ export function draftsFromAgents(agents: PhaseAgents): PhaseDrafts {
 /** All three phases on one draft. */
 export function sameDrafts(draft: AgentDraft): PhaseDrafts {
   return { same: true, planning: draft, dev: draft, qa: draft };
+}
+
+/**
+ * Ticking "the same agent for all phases": every phase takes development's choice. `kept` is
+ * what the rows held, so unticking can bring it back.
+ */
+export function mergeDrafts(drafts: PhaseDrafts): { merged: PhaseDrafts; kept: PhaseDrafts } {
+  return { merged: sameDrafts(drafts.dev), kept: drafts };
+}
+
+/**
+ * Unticking it: the per-phase choices held before ticking, unless the merged row was changed
+ * meanwhile (`changed`), when every phase starts from that new choice.
+ */
+export function splitDrafts(
+  drafts: PhaseDrafts,
+  kept: PhaseDrafts | null,
+  changed: boolean
+): PhaseDrafts {
+  if (kept && !changed) return { ...kept, same: false };
+  return { ...drafts, same: false };
 }
 
 /** The draft each phase uses: the development one for all when `same`. */
@@ -294,8 +354,8 @@ export type TaskPatch = Partial<
 
 /**
  * The fields of `form` that differ from `task`. The agents are compared after both sides go
- * through the same normalisation, so an untouched form never produces an agent change, and they
- * are left out entirely while a run holds them.
+ * through the same normalisation, so an untouched form never produces an agent change; the phase
+ * whose step is working keeps its agent (`agentLock`).
  */
 export function taskChanges(task: Task, form: TaskForm): TaskPatch {
   const changes: TaskPatch = {};
@@ -306,12 +366,13 @@ export function taskChanges(task: Task, form: TaskForm): TaskPatch {
   if (form.requirePlanApproval !== task.requirePlanApproval) {
     changes.requirePlanApproval = form.requirePlanApproval;
   }
-  if (agentLockedReason(task.run) === null) {
-    const next = agentsFromDrafts(form.agents, task.agents);
-    const current = agentsFromDrafts(draftsFromAgents(task.agents), task.agents);
-    if (next && current && AGENT_PHASES.some((ph) => !sameAgent(next[ph], current[ph]))) {
-      changes.agents = next;
-    }
+  const next = agentsFromDrafts(form.agents, task.agents);
+  const current = agentsFromDrafts(draftsFromAgents(task.agents), task.agents);
+  // The working phase keeps the agent it runs with, whatever the form shows.
+  const lock = agentLock(task.run);
+  if (next && lock) next[lock.phase] = task.agents[lock.phase];
+  if (next && current && AGENT_PHASES.some((ph) => !sameAgent(next[ph], current[ph]))) {
+    changes.agents = next;
   }
   return changes;
 }

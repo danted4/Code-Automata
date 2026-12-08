@@ -725,3 +725,23 @@ test('17. a plan diagram that does not draw is fixed in place', async () => {
   assert.ok(!js(`document.querySelector('[data-testid="plan-approve"]').disabled`));
   closeDialog();
 });
+
+test('18. a run that loses its login waits for the user, then resumes its session', async () => {
+  const repo = makeRepo();
+  const out = once('(dev-1)', [{ text: 'working' }, { loggedOut: {} }]);
+  server = await startServer(rules(1, [out]));
+  await openProject(repo.path);
+  await createTask('Signed out');
+  const halted = await untilCard('Signed out', 'logged out', (c) => c.status === 'logged_out');
+  assert.equal(halted.badge, 'Logged out');
+  // The mock CLI checks logged in, so the card offers Resume once the board has checked it.
+  await untilCard('Signed out', 'Resume offered', (c) => c.action === 'resume');
+  assert.match(
+    js(
+      `document.querySelector('[data-testid="task-card-${halted.id}"] [data-testid="task-logged-out"]').innerText`
+    ),
+    /logged in again/
+  );
+  cardAction('Signed out', 'resume');
+  await untilCard('Signed out', 'in review', inReview, 30_000);
+});

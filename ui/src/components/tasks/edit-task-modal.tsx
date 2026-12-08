@@ -23,8 +23,7 @@ import { api } from '@/lib/api';
 import type { Task } from '@/lib/api/types/Task';
 import {
   type TaskForm,
-  agentLockedReason,
-  draftsFromAgents,
+  agentLock,
   formFromTask,
   taskChanges,
 } from '@/lib/agent-form';
@@ -72,7 +71,7 @@ function EditTaskForm({
   const set = (patch: Partial<TaskForm>) => setForm((f) => ({ ...f, ...patch }));
 
   // `task` is live: a run can start while the dialog is open.
-  const lockedReason = agentLockedReason(task.run);
+  const lock = agentLock(task.run);
   const titleMissing = form.title.trim() === '';
   const changes = taskChanges(task, form);
   const changed = Object.keys(changes).length > 0;
@@ -124,9 +123,9 @@ function EditTaskForm({
         <div className="border-t pt-4" style={{ borderColor: 'var(--color-border)' }}>
           <PhaseAgentPicker
             state={providersState}
-            value={lockedReason ? draftsFromAgents(task.agents) : form.agents}
+            value={form.agents}
             onChange={(agents) => set({ agents })}
-            lockedReason={lockedReason}
+            lock={lock}
           />
         </div>
 

@@ -123,7 +123,7 @@ describe('the provider store', () => {
     await reloading;
     expect(useProviderStore.getState().providers?.[0].preflight.binary).toBe('/bin/new/claude');
 
-    // Two checks of one CLI: the one answered last but asked first is dropped.
+    // Two checks of one CLI: the one asked later wins, whichever lands first.
     const first = deferred<ProviderInfo>();
     const second = deferred<ProviderInfo>();
     api.provider.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
@@ -134,6 +134,31 @@ describe('the provider store', () => {
     first.resolve(info('claude', false, 'first'));
     await a;
     expect(useProviderStore.getState().providers?.[0].preflight.binary).toBe('/bin/second/claude');
+
+    // The usual order: the earlier check lands first, then the later one still counts.
+    const early = deferred<ProviderInfo>();
+    const late = deferred<ProviderInfo>();
+    api.provider.mockReturnValueOnce(early.promise).mockReturnValueOnce(late.promise);
+    const c = useProviderStore.getState().recheck('claude');
+    const d = useProviderStore.getState().recheck('claude');
+    early.resolve(info('claude', false, 'early'));
+    await c;
+    late.resolve(info('claude', true, 'late'));
+    await d;
+    expect(useProviderStore.getState().providers?.[0].preflight.binary).toBe('/bin/late/claude');
+
+    // A list asked after a check that lands first is newer than it.
+    const check = deferred<ProviderInfo>();
+    const later = deferred<ProviderInfo[]>();
+    api.provider.mockReturnValueOnce(check.promise);
+    api.providers.mockReturnValueOnce(later.promise);
+    const e = useProviderStore.getState().recheck('claude');
+    const f = useProviderStore.getState().load();
+    check.resolve(info('claude', false, 'check'));
+    await e;
+    later.resolve([info('claude', true, 'list')]);
+    await f;
+    expect(useProviderStore.getState().providers?.[0].preflight.binary).toBe('/bin/list/claude');
   });
 
   it('stops waiting for a login a reloaded list shows ready', async () => {

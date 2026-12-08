@@ -3,7 +3,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Preflight } from '@/lib/api/types/Preflight';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
-import type { PhaseDrafts } from '@/lib/agent-form';
+import { sameDrafts, type PhaseDrafts } from '@/lib/agent-form';
+import { useProviderStore } from '@/store/provider-store';
 import { ModeField, PhaseAgentPicker } from './agent-picker';
 
 const mocks = vi.hoisted(() => ({
@@ -45,7 +46,15 @@ function info(provider: 'claude' | 'codex', over: Partial<Preflight> = {}): Prov
 }
 
 describe('PhaseAgentPicker', () => {
-  it('offers a CLI found under another node version once, however many phases use it', async () => {
+  const draft = (provider: 'claude' | 'codex', model = '') => ({ provider, model, mode: '' });
+  const state = (providers: ProviderInfo[]) => ({
+    providers,
+    error: null,
+    retry: vi.fn(),
+    replace: vi.fn(),
+  });
+
+  it('shows the CLIs in the grid, a copy under another Node once, and chooses it', async () => {
     const codex = info('codex', {
       binary: null,
       source: null,
@@ -53,10 +62,9 @@ describe('PhaseAgentPicker', () => {
       otherNode: other,
       problem: 'not on your PATH',
     });
-    const replace = vi.fn();
     const chosen = info('codex', { source: 'chosen', binary: other.path });
     mocks.choose.mockResolvedValue(chosen);
-    const draft = (provider: 'claude' | 'codex') => ({ provider, model: '', mode: '' });
+    useProviderStore.setState({ providers: [info('claude'), codex] });
     const value: PhaseDrafts = {
       same: false,
       planning: draft('claude'),
@@ -64,17 +72,130 @@ describe('PhaseAgentPicker', () => {
       qa: draft('codex'),
     };
     render(
-      <PhaseAgentPicker
-        state={{ providers: [info('claude'), codex], error: null, retry: vi.fn(), replace }}
-        value={value}
-        onChange={vi.fn()}
-      />
+      <PhaseAgentPicker state={state([info('claude'), codex])} value={value} onChange={vi.fn()} />
     );
     expect(screen.getAllByTestId('cli-other-node-codex')).toHaveLength(1);
     expect(screen.queryByTestId('cli-other-node-claude')).toBeNull();
     fireEvent.click(screen.getByTestId('cli-other-node-use-codex'));
-    await waitFor(() => expect(replace).toHaveBeenCalledWith(chosen));
+    await waitFor(() =>
+      expect(useProviderStore.getState().providers?.[1].preflight.binary).toBe(other.path)
+    );
     expect(mocks.choose).toHaveBeenCalledWith('codex', other.path);
+  });
+
+  it('lists ready CLIs, then installed ones that are not, and keeps the current one', () => {
+    const codex = info('codex', { loggedIn: false, problem: 'not logged in' });
+    const value: PhaseDrafts = {
+      same: false,
+      planning: draft('claude'),
+      dev: draft('codex'),
+      qa: draft('claude'),
+    };
+    render(
+      <PhaseAgentPicker state={state([info('claude'), codex])} value={value} onChange={vi.fn()} />
+    );
+    const select = screen.getByTestId('agent-provider-dev') as HTMLSelectElement;
+    const groups = [...select.querySelectorAll('optgroup')].map((g) => [
+      g.label,
+      [...g.querySelectorAll('option')].map((o) => o.textContent),
+    ]);
+    expect(groups).toEqual([
+      ['Ready', ['Claude Code']],
+      ['Installed, not ready', ['Codex: not logged in']],
+    ]);
+    expect(select.value).toBe('codex');
+    expect(screen.getByTestId('agent-not-ready-codex').textContent).toContain('not logged in');
+  });
+
+  it('folds the rows into one Agent row and brings the per-phase choices back', () => {
+    let value: PhaseDrafts = {
+      same: false,
+      planning: draft('claude', 'claude-fable-5-2'),
+      dev: draft('claude', 'claude-opus-5-5'),
+      qa: draft('codex'),
+    };
+    const onChange = vi.fn((v: PhaseDrafts) => (value = v));
+    const providers = [info('claude'), info('codex')];
+    const { rerender } = render(
+      <PhaseAgentPicker state={state(providers)} value={value} onChange={onChange} />
+    );
+    fireEvent.click(screen.getByTestId('agent-same'));
+    expect(value.same).toBe(true);
+    expect(value.qa).toEqual(draft('claude', 'claude-opus-5-5'));
+    rerender(<PhaseAgentPicker state={state(providers)} value={value} onChange={onChange} />);
+    expect(screen.getByTestId('agent-provider-all')).toBeTruthy();
+    expect(
+      screen
+        .getByTestId('agent-phase-planning')
+        .closest('[data-folded]')
+        ?.getAttribute('data-folded')
+    ).toBe('true');
+
+    fireEvent.click(screen.getByTestId('agent-same'));
+    expect(value).toEqual({
+      same: false,
+      planning: draft('claude', 'claude-fable-5-2'),
+      dev: draft('claude', 'claude-opus-5-5'),
+      qa: draft('codex'),
+    });
+  });
+
+  it('starts every phase from the merged row once it was changed', () => {
+    let value: PhaseDrafts = {
+      same: false,
+      planning: draft('claude', 'claude-fable-5-2'),
+      dev: draft('claude'),
+      qa: draft('codex'),
+    };
+    const onChange = vi.fn((v: PhaseDrafts) => (value = v));
+    const providers = [info('claude'), info('codex')];
+    const { rerender } = render(
+      <PhaseAgentPicker state={state(providers)} value={value} onChange={onChange} />
+    );
+    fireEvent.click(screen.getByTestId('agent-same'));
+    rerender(<PhaseAgentPicker state={state(providers)} value={value} onChange={onChange} />);
+    fireEvent.change(screen.getByTestId('agent-provider-all'), { target: { value: 'codex' } });
+    rerender(<PhaseAgentPicker state={state(providers)} value={value} onChange={onChange} />);
+    fireEvent.click(screen.getByTestId('agent-same'));
+    expect(value.same).toBe(false);
+    expect([value.planning.provider, value.dev.provider, value.qa.provider]).toEqual([
+      'codex',
+      'codex',
+      'codex',
+    ]);
+  });
+
+  it('locks only the working phase', () => {
+    const value: PhaseDrafts = {
+      same: false,
+      planning: draft('claude'),
+      dev: draft('claude'),
+      qa: draft('claude'),
+    };
+    render(
+      <PhaseAgentPicker
+        state={state([info('claude')])}
+        value={value}
+        onChange={vi.fn()}
+        lock={{ phase: 'dev', reason: 'The development agent cannot change while it is working.' }}
+      />
+    );
+    expect((screen.getByTestId('agent-provider-dev') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByTestId('agent-provider-qa') as HTMLSelectElement).disabled).toBe(false);
+    expect(screen.getByTestId('agent-locked-dev').getAttribute('title')).toMatch(/cannot change/);
+  });
+
+  it('says when no CLI is installed', () => {
+    const missing = info('claude', { binary: null, source: null, loggedIn: null, problem: 'x' });
+    render(
+      <PhaseAgentPicker
+        state={state([missing])}
+        value={sameDrafts(draft('claude'))}
+        onChange={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('agent-none-installed')).toBeTruthy();
+    expect((screen.getByTestId('agent-provider-all') as HTMLSelectElement).disabled).toBe(true);
   });
 });
 

@@ -245,6 +245,11 @@ function CommandLine({ text, provider }: { text: string; provider: Provider }) {
       className="flex items-center gap-1.5 rounded border px-2 py-1"
       style={{ borderColor: 'var(--color-border)' }}
     >
+      {/^(& |Remove-Item )/.test(text) && (
+        <span className="shrink-0 text-xs" style={muted}>
+          PowerShell
+        </span>
+      )}
       <code
         className="min-w-0 flex-1 truncate select-all text-xs"
         title={text}

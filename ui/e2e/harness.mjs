@@ -324,10 +324,10 @@ export async function createTask(title, { description = '', approval = false } =
   await until('the agent choice', () => exists('agent-same'), Boolean, 60_000);
   // One agent for every phase (the default is one per phase when Claude Code is ready).
   sameAgentForAllPhases();
-  await until('the agent list', () => exists('agent-option-mock'), Boolean, 60_000);
+  await until('the one agent row', () => exists('agent-provider-all'), Boolean, 60_000);
   fill('new-task-title', title);
   if (description) fill('new-task-description', description);
-  click('agent-option-mock');
+  select('agent-provider-all', 'mock');
   if (approval) click('new-task-plan-approval');
   click('new-task-submit');
   await until('the new task card', () => card(title));
