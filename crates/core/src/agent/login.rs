@@ -47,33 +47,72 @@ pub fn command(provider: Provider, binary: &Path, bins: &Binaries) -> Option<Log
     })
 }
 
-/// The login command for the CLI the agents would run now, if one is found.
-pub fn find(provider: Provider, bins: &Binaries) -> Option<LoginCommand> {
-    let (binary, _) = bins.find(provider).ok()?;
+/// The login command for the CLI the agents would run now; the reason when none was found (a
+/// chosen file that stopped working says so, as preflight does).
+pub fn find(provider: Provider, bins: &Binaries) -> Result<LoginCommand, String> {
+    let (binary, _) = bins.find(provider).map_err(|e| e.to_string())?;
     command(provider, &binary, bins)
+        .ok_or_else(|| format!("{} needs no login", super::provider_label(provider)))
 }
 
 impl LoginCommand {
-    /// The command as one line to read or paste into a shell: each part quoted when it holds a
-    /// space or a quote.
+    /// The command as one line to paste into a terminal's shell, without the variables the agents
+    /// go without: PowerShell (Windows Terminal's default) on Windows, `sh` elsewhere.
     pub fn display(&self) -> String {
-        std::iter::once(self.program.to_string_lossy().into_owned())
-            .chain(self.args.iter().cloned())
-            .map(|part| quote(&part))
-            .collect::<Vec<_>>()
-            .join(" ")
+        let parts = std::iter::once(self.program.to_string_lossy().into_owned())
+            .chain(self.args.iter().cloned());
+        if cfg!(windows) {
+            let unset: String = self
+                .env_remove
+                .iter()
+                .map(|v| format!("Remove-Item Env:{v} -ErrorAction Ignore; "))
+                .collect();
+            let cmd: Vec<String> = parts.map(|p| ps_quote(&p)).collect();
+            format!("{unset}& {}", cmd.join(" "))
+        } else {
+            let unset: String = self.env_remove.iter().map(|v| format!("-u {v} ")).collect();
+            let env = if unset.is_empty() {
+                String::new()
+            } else {
+                format!("env {unset}")
+            };
+            let cmd: Vec<String> = parts.map(|p| sh_quote_if_needed(&p)).collect();
+            format!("{env}{}", cmd.join(" "))
+        }
     }
 }
 
-fn quote(part: &str) -> String {
-    if !part.is_empty() && !part.contains([' ', '"', '\'', '\t']) {
-        return part.to_string();
-    }
-    if cfg!(windows) {
-        format!("\"{}\"", part.replace('"', "\"\""))
+/// A word for `sh`, always single-quoted.
+pub fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// A word for `sh`, quoted unless it holds only characters no shell treats specially.
+fn sh_quote_if_needed(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c));
+    if plain {
+        text.to_string()
     } else {
-        format!("'{}'", part.replace('\'', r"'\''"))
+        sh_quote(text)
     }
+}
+
+/// A single-quoted PowerShell string. PowerShell also ends such a string at the typographic single
+/// quotes, so each of those is doubled too.
+pub fn ps_quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('\'');
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
 }
 
 #[cfg(test)]
@@ -98,19 +137,63 @@ mod tests {
         assert_eq!(cmd.program, PathBuf::from("/opt/claude"));
         assert_eq!(cmd.args, ["auth", "login"]);
         assert_eq!(cmd.env_remove, ["ANTHROPIC_API_KEY"]);
-        assert_eq!(cmd.display(), "/opt/claude auth login");
         assert!(command(Provider::Mock, Path::new("/opt/mock"), &bins).is_none());
     }
 
     #[test]
-    fn a_path_with_spaces_is_quoted_for_display() {
+    #[cfg(windows)]
+    fn windows_shows_a_powershell_line() {
         let cmd = LoginCommand {
-            program: PathBuf::from("C:/Program Files/codex/codex.exe"),
-            args: vec!["login".into()],
-            env_remove: Vec::new(),
+            program: PathBuf::from("C:\\Users\\John O\u{2019}Smith\\claude.exe"),
+            args: vec!["auth".into(), "login".into()],
+            env_remove: vec!["ANTHROPIC_API_KEY".into()],
         };
-        let shown = cmd.display();
-        assert!(shown.ends_with(" login"), "{shown}");
-        assert!(shown.starts_with(['"', '\'']), "{shown}");
+        assert_eq!(
+            cmd.display(),
+            "Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction Ignore; \
+             & 'C:\\Users\\John O\u{2019}\u{2019}Smith\\claude.exe' 'auth' 'login'"
+        );
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn unix_shows_an_sh_line() {
+        let cmd = LoginCommand {
+            program: PathBuf::from("/home/a b/$x/claude"),
+            args: vec!["auth".into(), "login".into()],
+            env_remove: vec!["ANTHROPIC_API_KEY".into()],
+        };
+        assert_eq!(
+            cmd.display(),
+            "env -u ANTHROPIC_API_KEY '/home/a b/$x/claude' auth login"
+        );
+    }
+
+    #[test]
+    fn quotes_survive_their_shell() {
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
+        assert_eq!(ps_quote("it's"), "'it''s'");
+        assert_eq!(
+            ps_quote("O\u{2018}x\u{201B}"),
+            "'O\u{2018}\u{2018}x\u{201B}\u{201B}'"
+        );
+    }
+
+    #[test]
+    fn find_names_why_there_is_no_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let bins = Binaries::from_search_path(dir.path().as_os_str().to_owned());
+        assert!(!find(Provider::Codex, &bins).unwrap_err().is_empty());
+        let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+        let file = dir.path().join(name);
+        std::fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let found = find(Provider::Codex, &bins).unwrap();
+        assert_eq!(found.program, file);
+        assert_eq!(found.args, ["login"]);
     }
 }

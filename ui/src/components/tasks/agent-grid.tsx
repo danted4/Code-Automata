@@ -12,25 +12,15 @@ import { Button } from '@/components/ui/button';
 import type { Provider } from '@/lib/api/types/Provider';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
 import { readiness } from '@/lib/agent-form';
+import { loginText, loginWaitText, offersLogin } from '@/lib/cli-login';
 import { canChooseCli, offerCliChoice, sourceText } from '@/lib/cli-path';
 import { native } from '@/lib/native';
 import { useProjectStore } from '@/store/project-store';
-import { useProviderStore } from '@/store/provider-store';
+import { isPending, startLogin, useProviderStore } from '@/store/provider-store';
 import { CliPathChooser, OtherNodeOffer } from './cli-path-chooser';
 
 const muted = { color: 'var(--color-text-muted)' };
 const warning = { color: 'var(--color-warning)' };
-
-function loginText(loggedIn: boolean | null): string {
-  if (loggedIn === true) return 'logged in';
-  if (loggedIn === false) return 'not logged in';
-  return 'login unknown';
-}
-
-/** Whether a tile offers Log in: the CLI is there and says it is not logged in. */
-export function offersLogin(info: ProviderInfo): boolean {
-  return info.preflight.binary !== null && info.preflight.loggedIn === false && info.login !== null;
-}
 
 export function AgentGrid({
   providers,
@@ -106,7 +96,7 @@ function AgentTile({
 }) {
   const p = info.preflight;
   const r = readiness(p);
-  const pending = useProviderStore((s) => s.pending.includes(info.provider));
+  const pending = useProviderStore((s) => isPending(s, info.provider));
   const source = sourceText(p.source);
   return (
     <div
@@ -139,7 +129,7 @@ function AgentTile({
           {loginText(p.loggedIn)}
         </div>
       )}
-      {p.problem && !pending && (
+      {p.problem && (
         <div className="text-xs" style={warning} data-testid={`agent-problem-${info.provider}`}>
           Fix: {p.problem}
         </div>
@@ -170,35 +160,30 @@ function AgentTile({
 
 /**
  * Log in and Check again for a CLI that is not ready. In the app Log in opens a terminal running
- * the CLI's login; in a browser it shows that command to copy. Either way the CLI is then checked
- * again each time the window regains focus, until it is ready.
+ * the CLI's login; in a browser, or when no terminal could be opened, it shows that command to
+ * copy. Either way the CLI is then checked again each time the window regains focus, for a while
+ * (`LOGIN_WATCH_MS`); Log in again starts over.
  */
 export function LoginActions({ info, pending }: { info: ProviderInfo; pending: boolean }) {
-  const [shown, setShown] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const inApp = Boolean(native?.loginInTerminal);
+  /** The terminal could not be opened: the command is shown instead. */
+  const [failed, setFailed] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [checking, setChecking] = useState(false);
   const projectPath = useProjectStore((s) => s.projectPath);
   const login = offersLogin(info);
-  const store = useProviderStore.getState;
+  const showCommand = info.login !== null && (failed || (!inApp && pending));
 
   const start = async () => {
-    setError(null);
-    const open = native?.loginInTerminal;
-    if (open && projectPath) {
-      const result = await open(info.provider, projectPath);
-      if (!result.success) {
-        setError(result.error ?? 'The terminal could not be opened.');
-        setShown(true);
-        return;
-      }
-    } else {
-      setShown(true);
-    }
-    store().watchLogin(info.provider);
+    if (starting) return;
+    setStarting(true);
+    if (inApp) setFailed(!(await startLogin(info.provider, projectPath)));
+    else useProviderStore.getState().watchLogin(info.provider);
+    setStarting(false);
   };
   const recheck = async () => {
     setChecking(true);
-    await store().recheck(info.provider);
+    await useProviderStore.getState().recheck(info.provider);
     setChecking(false);
   };
 
@@ -206,28 +191,26 @@ export function LoginActions({ info, pending }: { info: ProviderInfo; pending: b
     <div className="space-y-1.5 pt-1">
       {pending && (
         <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-          {native?.loginInTerminal && !shown
-            ? `Finish logging in, in the terminal. Coming back to this window checks ${info.label} again.`
-            : `Run the command below in a terminal and log in. Coming back to this window checks ${info.label} again.`}
+          {loginWaitText(info.label, inApp && !failed)}
         </p>
       )}
-      {error && (
-        <p className="text-xs" style={{ color: 'var(--color-error)' }}>
-          {error}
-        </p>
-      )}
-      {shown && info.login && <CommandLine text={info.login} provider={info.provider} />}
+      {showCommand && info.login && <CommandLine text={info.login} provider={info.provider} />}
       <div className="flex flex-wrap gap-1.5">
-        {login && !pending && (
+        {login && (
           <Button
             type="button"
             size="sm"
             className="h-7 text-xs"
+            disabled={starting}
             onClick={() => void start()}
             data-testid={`agent-login-${info.provider}`}
           >
-            <Terminal className="h-3.5 w-3.5" />
-            Log in
+            {starting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Terminal className="h-3.5 w-3.5" />
+            )}
+            {pending ? 'Log in again' : 'Log in'}
           </Button>
         )}
         <Button

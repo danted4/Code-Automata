@@ -61,7 +61,7 @@ import {
 import { useSyncStore } from '@/store/project-sync';
 import { act, useTask } from '@/store/task-store';
 import { isCommand, runTaskAction } from '@/store/task-actions';
-import { useIsReady, useProviderStore } from '@/store/provider-store';
+import { isPending, useIsReady, useProviderStore } from '@/store/provider-store';
 import { LoginActions } from './agent-grid';
 import { EditTaskModal } from './edit-task-modal';
 import type { TaskModalProps } from './modal-props';
@@ -745,7 +745,7 @@ function LoggedOutPanel({
   ready: boolean;
 }) {
   const info = useProviderStore((s) => s.providers?.find((p) => p.provider === provider));
-  const pending = useProviderStore((s) => s.pending.includes(provider));
+  const pending = useProviderStore((s) => isPending(s, provider));
   useEffect(() => {
     if (!useProviderStore.getState().providers) void useProviderStore.getState().load();
   }, []);

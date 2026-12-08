@@ -142,8 +142,8 @@ pub async fn login_in_terminal(
         let roots = server.state().await?.open_roots().await;
         let folder = inside_open_project(&path, &roots)?;
         let bins = server.bins().await?;
-        let login = ca_core::agent::login::find(provider, &bins)
-            .ok_or_else(|| format!("{} was not found", ca_core::agent::provider_label(provider)))?;
+        // Why there is none, as preflight says it (a chosen file that stopped working, say).
+        let login = ca_core::agent::login::find(provider, &bins)?;
         let command: Vec<String> = std::iter::once(login.program.to_string_lossy().into_owned())
             .chain(login.args)
             .collect();

@@ -32,6 +32,7 @@ import {
 } from '@/lib/agent-form';
 import type { ModelList } from '@/lib/api/types/ModelList';
 import { Checkbox } from '@/components/ui/checkbox';
+import { loginText } from '@/lib/cli-login';
 import { offerCliChoice, sourceText } from '@/lib/cli-path';
 import { CliPathChooser, OtherNodeOffer } from './cli-path-chooser';
 
@@ -67,12 +68,6 @@ function rows(providers: ProviderInfo[], selected: Provider | null): Row[] {
     list.push({ provider: selected, label: selected, preflight: null });
   }
   return list;
-}
-
-function loginText(loggedIn: boolean | null): string {
-  if (loggedIn === true) return 'logged in';
-  if (loggedIn === false) return 'not logged in';
-  return 'login unknown';
 }
 
 function ReadinessDetails({ row }: { row: Row }) {

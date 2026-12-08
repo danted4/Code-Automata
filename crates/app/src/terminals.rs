@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use ca_core::agent::Binaries;
+use ca_core::agent::login::{ps_quote, sh_quote};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,7 +168,7 @@ pub fn launch_for(
     if cfg!(windows) {
         return match id {
             TerminalId::WindowsTerminal => {
-                search("wt").map(|wt| launch(wt, vec!["-d".into(), dir]))
+                search("wt").map(|wt| launch(wt, vec!["-d".into(), wt_arg(&dir)]))
             }
             TerminalId::Powershell => {
                 search("pwsh")
@@ -273,7 +274,7 @@ pub fn launch_command_for(
                 args.extend(ps_args);
                 plain(Launch {
                     program: wt,
-                    args,
+                    args: args.iter().map(|a| wt_arg(a)).collect(),
                     cwd: false,
                     new_console: false,
                 })
@@ -391,18 +392,25 @@ fn sh_line(command: &[String], env_remove: &[String]) -> String {
     )
 }
 
-fn sh_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+/// The command for PowerShell's `-Command`: the call operator and each part single-quoted. It
+/// holds no `;` of its own (Windows Terminal reads one as the start of its next command; one in a
+/// path is escaped by `wt_arg`).
+fn powershell_line(command: &[String]) -> String {
+    let parts: Vec<String> = command.iter().map(|a| ps_quote(a)).collect();
+    format!("& {}", parts.join(" "))
 }
 
-/// The command for PowerShell's `-Command`: the call operator and each part single-quoted. No `;`,
-/// which Windows Terminal would read as the start of its own next command.
-fn powershell_line(command: &[String]) -> String {
-    let parts: Vec<String> = command
-        .iter()
-        .map(|a| format!("'{}'", a.replace('\'', "''")))
-        .collect();
-    format!("& {}", parts.join(" "))
+/// An argument for Windows Terminal, which splits its command line at a bare `;`.
+fn wt_arg(text: &str) -> String {
+    text.replace(';', r"\;")
+}
+
+/// Whether a launch's standard streams go nowhere. A shell in a console window of its own keeps
+/// them: with NUL input PowerShell leaves `-NoExit` as soon as its command ends, and the CLI could
+/// print no sign-in link and read no code. The app has no streams of its own, so the new console's
+/// are used.
+fn quiet(launch: &Launch) -> bool {
+    !launch.new_console
 }
 
 /// Run `command` (the program, then its arguments) in `chosen` if it can, else in the first
@@ -437,7 +445,14 @@ pub async fn run_command(
     if let Some((path, text)) = &plan.script {
         write_script(path, text).map_err(|e| format!("could not write {}: {e}", path.display()))?;
     }
-    spawn(&plan.launch, folder, bins, env_remove)
+    let started = spawn(&plan.launch, folder, bins, env_remove);
+    if started.is_err()
+        && let Some((path, _)) = &plan.script
+    {
+        // Nothing will run it, so nothing would remove it.
+        let _ = std::fs::remove_file(path);
+    }
+    started
 }
 
 /// A new owner-only executable file (refused if one is already there).
@@ -460,10 +475,12 @@ fn spawn(
     env_remove: &[String],
 ) -> Result<(), String> {
     let mut cmd = ca_core::proc::command(&launch.program);
-    cmd.args(&launch.args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    cmd.args(&launch.args);
+    if quiet(launch) {
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    }
     if launch.cwd {
         cmd.current_dir(folder);
     }
@@ -592,10 +609,28 @@ mod tests {
         .unwrap();
         assert!(ps.launch.new_console && ps.launch.cwd);
         assert_eq!(ps.launch.args[0], "-NoExit");
-        // A quote in a path is doubled, and there is no `;` for Windows Terminal to split on.
-        let quoted = powershell_line(&["C:\\it's\\codex.exe".into(), "login".into()]);
-        assert_eq!(quoted, "& 'C:\\it''s\\codex.exe' 'login'");
-        assert!(!quoted.contains(';'));
+        // A quote in a path is doubled, and a `;` is escaped for Windows Terminal.
+        let quoted = powershell_line(&[r"C:\it's\codex.exe".into(), "login".into()]);
+        assert_eq!(quoted, r"& 'C:\it''s\codex.exe' 'login'");
+        let semi = launch_command_for(
+            TerminalId::WindowsTerminal,
+            Path::new(r"C:\w;x"),
+            &[r"C:\a;b\codex.exe".to_string(), "login".into()],
+            &[],
+            script,
+            &none,
+            &found,
+        )
+        .unwrap();
+        assert_eq!(semi.launch.args[1], r"C:\w\;x");
+        assert!(
+            semi.launch.args[5].contains(r"a\;b"),
+            "{:?}",
+            semi.launch.args
+        );
+        // Its own console keeps its streams; the Windows Terminal launcher needs none.
+        assert!(!quiet(&ps.launch));
+        assert!(quiet(&wt.launch));
     }
 
     #[test]
@@ -701,10 +736,5 @@ mod tests {
         .unwrap();
         assert_eq!(&konsole.launch.args[..4], ["--workdir", "/w/p", "-e", "sh"]);
         assert!(gnome.launch.cwd);
-    }
-
-    #[test]
-    fn a_quote_in_a_path_survives_sh() {
-        assert_eq!(sh_quote("it's"), r"'it'\''s'");
     }
 }
