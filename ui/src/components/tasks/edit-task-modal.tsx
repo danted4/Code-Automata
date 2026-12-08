@@ -21,12 +21,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
 import type { Task } from '@/lib/api/types/Task';
-import {
-  type TaskForm,
-  agentLock,
-  formFromTask,
-  taskChanges,
-} from '@/lib/agent-form';
+import { type TaskForm, agentLock, formFromTask, taskChanges } from '@/lib/agent-form';
 import { act, useTask } from '@/store/task-store';
 import { PhaseAgentPicker, useProviders } from './agent-picker';
 import type { TaskModalProps } from './modal-props';
