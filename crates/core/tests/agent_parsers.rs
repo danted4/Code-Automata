@@ -563,3 +563,21 @@ fn a_login_read_from_stderr_only_in_the_cli_own_words() {
     };
     assert!(r.succeeded() && !r.logged_out);
 }
+
+#[test]
+fn a_refused_key_of_the_users_own_is_an_error_not_a_login() {
+    // Claude Code 2.1.339 with an invalid key: a 401 and "Fix external API key".
+    let mut claude = StreamJson::default();
+    let out = claude.parse(
+        &serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": true,
+            "result": "Invalid API key · Fix external API key",
+            "api_error_status": 401, "api_error": "authentication_failed"
+        })
+        .to_string(),
+    );
+    let Some(Parsed::Result(r)) = out.into_iter().next() else {
+        panic!("no result")
+    };
+    assert!(r.is_error && !r.logged_out);
+}

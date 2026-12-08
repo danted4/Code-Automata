@@ -256,8 +256,14 @@ impl StreamJson {
         } else {
             Provider::Claude
         };
+        // A refused key of the user's own (an API key, an apiKeyHelper) is not fixed by logging
+        // in, whatever status came with it.
+        let own_key = text
+            .as_deref()
+            .is_some_and(|t| t.to_lowercase().contains("external api key"));
         let logged_out = is_error
             && rate_limit.is_none()
+            && !own_key
             && (msg.get("api_error_status").and_then(Value::as_u64) == Some(401)
                 || msg
                     .get("api_error")

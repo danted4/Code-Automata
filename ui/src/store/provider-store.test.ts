@@ -12,7 +12,7 @@ vi.mock('@/lib/api', async (importActual) => ({
   api,
 }));
 
-import { focusTargets, isPending, isReady, useProviderStore } from './provider-store';
+import { focusTargets, isPending, isReady, loginState, useProviderStore } from './provider-store';
 
 function info(provider: 'claude' | 'codex', loggedIn: boolean | null, binary = 'a'): ProviderInfo {
   return {
@@ -193,5 +193,15 @@ describe('the provider store', () => {
   it('knows nothing is ready before the list loads', () => {
     expect(isReady(null, 'claude')).toBe(false);
     expect(isReady([info('codex', true)], 'claude')).toBe(false);
+  });
+
+  it('tells a plain "not logged in" from a login it could not read', () => {
+    expect(loginState(null, 'claude')).toBe('unknown');
+    expect(loginState([info('claude', false)], 'claude')).toBe('out');
+    expect(loginState([info('claude', true)], 'claude')).toBe('in');
+    expect(loginState([info('claude', null)], 'claude')).toBe('unclear');
+    const missing = info('claude', false);
+    missing.preflight.binary = null;
+    expect(loginState([missing], 'claude')).toBe('unclear');
   });
 });

@@ -103,6 +103,7 @@ describe('taskStatus and primaryAction', () => {
     // Logged in again, or a login state the check could not read: Resume, which the engine
     // refuses only for a CLI that still says it is logged out.
     expect(primaryAction(out, () => 'in')).toBe('resume');
+    expect(primaryAction(out, () => 'unclear')).toBe('resume');
     expect(ACTION_LABELS.log_in).toBe('Log in');
     expect(statusBadge(out).label).toBe('Logged out');
     // A run that recorded no CLI is the phase's agent's; a planning or QA step starts again.
@@ -129,6 +130,9 @@ describe('taskStatus and primaryAction', () => {
       said: 'Gemini is logged out: Please set an Auth method.',
       next: 'Gemini checks logged in now. Resume runs the step again.',
     });
+    expect(loggedOutText(status, 'unclear').next).toBe(
+      "Its login could not be checked: Resume to try again, or change this phase's agent."
+    );
     expect(shortLabel('gemini')).toBe('Gemini');
     expect(shortLabel('claude')).toBe('Claude Code');
   });

@@ -372,6 +372,16 @@ fn still_logged_out(provider: crate::task::Provider, logged_in: Option<bool>) ->
     })
 }
 
+/// Whether the task still has the logged-out run whose CLI was checked (`checked`; none checked:
+/// nothing to compare).
+fn still_the_checked_run(task: &Task, checked: Option<&str>) -> bool {
+    checked.is_none_or(|id| {
+        task.run
+            .as_ref()
+            .is_some_and(|r| r.id == id && r.state == RunState::LoggedOut)
+    })
+}
+
 /// Which phase's agent cannot change now: `Some(Some(kind))` while a step of `kind` works (none
 /// for the checks, which run no agent), `Some(None)` while the driver is between steps (the next
 /// one may start with any agent), `None` when nothing works.
@@ -1399,15 +1409,13 @@ impl Engine {
             }
             checked = Some(run.id.clone());
         }
+        // Set when the checked run was moved, deleted or changed meanwhile: nothing resumes.
+        let gone = std::sync::atomic::AtomicBool::new(false);
         self.inner.cancel_wakeup(id);
         self.inner
             .update(id, |t| {
-                if let Some(run_id) = &checked
-                    && !t
-                        .run
-                        .as_ref()
-                        .is_some_and(|r| &r.id == run_id && r.state == RunState::LoggedOut)
-                {
+                if !still_the_checked_run(t, checked.as_deref()) {
+                    gone.store(true, Ordering::Relaxed);
                     return Ok(());
                 }
                 if let Some(run) = &t.run
@@ -1422,6 +1430,9 @@ impl Engine {
                 Ok(())
             })
             .await?;
+        if gone.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         self.spawn_driver(id);
         Ok(())
     }
@@ -1719,6 +1730,25 @@ mod tests {
         );
         assert_eq!(still_logged_out(Provider::Claude, Some(true)), None);
         assert_eq!(still_logged_out(Provider::Claude, None), None);
+    }
+
+    #[test]
+    fn a_resume_goes_on_only_with_the_run_it_checked() {
+        let mut out = Run::new(RunKind::Dev, RunState::LoggedOut, None);
+        out.id = "run-1".into();
+        let t = task_with(Some(out.clone()));
+        assert!(still_the_checked_run(&t, Some("run-1")));
+        assert!(still_the_checked_run(&task_with(None), None));
+        // Moved (the run dropped), replaced, or resumed meanwhile.
+        assert!(!still_the_checked_run(&task_with(None), Some("run-1")));
+        let mut other = out.clone();
+        other.id = "run-2".into();
+        assert!(!still_the_checked_run(
+            &task_with(Some(other)),
+            Some("run-1")
+        ));
+        out.state = RunState::Queued;
+        assert!(!still_the_checked_run(&task_with(Some(out)), Some("run-1")));
     }
 
     #[test]

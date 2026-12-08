@@ -137,11 +137,11 @@ export function taskStatus(task: Task): TaskStatus {
 }
 
 /**
- * What the shared CLI store knows of a CLI's login: `out` when its check says not logged in,
- * `in` when it says anything else (logged in, or a state it could not read), `unknown` before it
- * has checked.
+ * What the shared CLI store knows of a CLI's login: `out` when its check says not logged in, `in`
+ * when it says logged in, `unclear` when it could not tell (the login state unread, the CLI not
+ * found), `unknown` before it has checked.
  */
-export type LoginState = 'out' | 'in' | 'unknown';
+export type LoginState = 'out' | 'in' | 'unclear' | 'unknown';
 
 /**
  * The card's one action. A logged-out task offers Log in while its CLI's check says it is not
@@ -153,8 +153,10 @@ export function primaryAction(
   login: (provider: Provider) => LoginState = () => 'unknown'
 ): PrimaryAction {
   switch (status.kind) {
-    case 'logged_out':
-      return login(status.provider) === 'in' ? 'resume' : 'log_in';
+    case 'logged_out': {
+      const state = login(status.provider);
+      return state === 'in' || state === 'unclear' ? 'resume' : 'log_in';
+    }
     case 'working':
       return 'pause';
     case 'paused':
@@ -272,7 +274,9 @@ export function loggedOutText(
   const next =
     login === 'in'
       ? `${shortLabel(status.provider)} checks logged in now. ${resume}.`
-      : `Log in, then ${resume.charAt(0).toLowerCase()}${resume.slice(1)}; or change this phase's agent.`;
+      : login === 'unclear'
+        ? `Its login could not be checked: Resume to try again, or change this phase's agent.`
+        : `Log in, then ${resume.charAt(0).toLowerCase()}${resume.slice(1)}; or change this phase's agent.`;
   return { said, next };
 }
 

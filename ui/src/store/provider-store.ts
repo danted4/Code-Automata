@@ -174,7 +174,8 @@ function sameList(a: Provider[], b: Provider[]): boolean {
 export function loginState(providers: ProviderInfo[] | null, provider: Provider): LoginState {
   const info = providers?.find((p) => p.provider === provider);
   if (!info) return 'unknown';
-  return info.preflight.binary !== null && info.preflight.loggedIn === false ? 'out' : 'in';
+  if (info.preflight.binary === null || info.preflight.loggedIn === null) return 'unclear';
+  return info.preflight.loggedIn ? 'in' : 'out';
 }
 
 /** `loginState` over the store's list, re-rendering when the list changes. */
