@@ -450,7 +450,7 @@ function PhaseRow({
             </optgroup>
           )}
           {choices.notReady.length > 0 && (
-            <optgroup label="Installed, not ready">
+            <optgroup label="Not ready">
               {choices.notReady.map((c) => (
                 <option key={c.provider} value={c.provider}>
                   {c.label}

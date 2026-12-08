@@ -100,7 +100,7 @@ describe('PhaseAgentPicker', () => {
     ]);
     expect(groups).toEqual([
       ['Ready', ['Claude Code']],
-      ['Installed, not ready', ['Codex: not logged in']],
+      ['Not ready', ['Codex: not logged in']],
     ]);
     expect(select.value).toBe('codex');
     expect(screen.getByTestId('agent-not-ready-dev').textContent).toContain('not logged in');
