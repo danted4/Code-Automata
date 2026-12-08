@@ -12,6 +12,10 @@ import {
   sameDrafts,
   agentFromDraft,
   agentLock,
+  draftsFromAgents,
+  canCreate,
+  notReadyText,
+  keepLockedPhase,
   splitDrafts,
   mergeDrafts,
   anyInstalled,
@@ -103,6 +107,10 @@ describe('defaultProvider', () => {
       'claude'
     );
     expect(defaultProvider([])).toBeNull();
+    // An installed CLI that is not logged in beats one that is not installed.
+    expect(
+      defaultProvider([info('claude', { binary: null }), info('codex', { loggedIn: false })])
+    ).toBe('codex');
   });
 });
 
@@ -399,5 +407,67 @@ describe('the phase rows', () => {
     expect(splitDrafts(changed, kept, true)).toEqual({ ...changed, same: false });
     // Opened ticked: there is nothing kept, so each phase gets the one choice.
     expect(splitDrafts(merged, null, false)).toEqual({ ...merged, same: false });
+  });
+});
+
+describe('the edit dialog under a lock', () => {
+  const d = (provider: 'claude' | 'codex', model = '') => ({ provider, model, mode: '' });
+  const agents = {
+    planning: { provider: 'claude' as const, model: 'f' },
+    dev: { provider: 'claude' as const, model: 'o' },
+    qa: { provider: 'claude' as const, model: 'f' },
+  };
+  const lock = { phase: 'dev' as const, reason: 'r' };
+
+  it('puts back a change to the phase whose step started', () => {
+    const drafts: PhaseDrafts = {
+      same: false,
+      planning: d('claude', 'f'),
+      dev: d('codex'),
+      qa: d('codex'),
+    };
+    const kept = keepLockedPhase(drafts, agents, lock);
+    expect(kept.undone).toBe(true);
+    expect(kept.drafts).toEqual({ ...drafts, dev: d('claude', 'o') });
+    expect(keepLockedPhase(kept.drafts, agents, lock).undone).toBe(false);
+    expect(keepLockedPhase(drafts, agents, null)).toEqual({ drafts, undone: false });
+    // One agent for every phase: all of them, as the task has them.
+    const merged = sameDrafts(d('codex'));
+    expect(keepLockedPhase(merged, agents, lock).drafts).toEqual(draftsFromAgents(agents));
+  });
+
+  it('does not compare the locked phase, so an untouched form sends nothing', () => {
+    const odd = { ...agents, dev: { provider: 'claude' as const, model: '', mode: '' } };
+    const t = task({ agents: odd, run: { ...run, kind: 'dev' } });
+    expect(taskChanges(t, formFromTask(t))).toEqual({});
+  });
+});
+
+describe('the rows say why a CLI is not ready', () => {
+  it('names the reason, softly where it is only unknown', () => {
+    expect(notReadyText(info('claude'), 'claude')).toBeNull();
+    expect(notReadyText(info('codex', { loggedIn: false }), 'codex')).toBe(
+      'codex is not logged in. Its runs will fail until it is.'
+    );
+    expect(notReadyText(info('codex', { loggedIn: null }), 'codex')).toBe(
+      "codex's login could not be checked; it may still work."
+    );
+    expect(notReadyText(info('codex', { binary: null }), 'codex')).toBe(
+      'codex is not installed: choose its file above.'
+    );
+    expect(notReadyText(undefined, 'mock')).toBe('mock is not offered here: choose another CLI.');
+  });
+
+  it('creates a task only with a title, agents and an installed CLI', () => {
+    const agents = {
+      planning: { provider: 'claude' as const },
+      dev: { provider: 'claude' as const },
+      qa: { provider: 'claude' as const },
+    };
+    expect(canCreate('T', agents, [info('claude')])).toBe(true);
+    expect(canCreate(' ', agents, [info('claude')])).toBe(false);
+    expect(canCreate('T', null, [info('claude')])).toBe(false);
+    expect(canCreate('T', agents, [info('claude', { binary: null })])).toBe(false);
+    expect(canCreate('T', agents, null)).toBe(false);
   });
 });

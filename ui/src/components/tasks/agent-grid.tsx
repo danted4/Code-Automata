@@ -176,8 +176,8 @@ export function LoginActions({
   always?: boolean;
 }) {
   const inApp = Boolean(native?.loginInTerminal);
-  /** The terminal could not be opened: the command is shown instead. */
-  const [failed, setFailed] = useState(false);
+  /** The terminal could not be opened (here or from a row's Log in): the command is shown. */
+  const failed = useProviderStore((s) => s.noTerminal.includes(info.provider));
   const [starting, setStarting] = useState(false);
   const [checking, setChecking] = useState(false);
   const projectPath = useProjectStore((s) => s.projectPath);
@@ -187,7 +187,7 @@ export function LoginActions({
   const start = async () => {
     if (starting) return;
     setStarting(true);
-    if (inApp) setFailed(!(await startLogin(info.provider, projectPath)));
+    if (inApp) await startLogin(info.provider, projectPath);
     else useProviderStore.getState().watchLogin(info.provider);
     setStarting(false);
   };

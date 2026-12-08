@@ -32,6 +32,8 @@ interface ProviderStore {
   started: Started;
   /** CLIs a task on the board waits for (a logged-out run), checked again on focus too. */
   watched: Provider[];
+  /** CLIs whose terminal could not be opened for Log in: their tile shows the command instead. */
+  noTerminal: Provider[];
   /** Load (or reload) the list; the old one stays shown meanwhile. */
   load: () => Promise<void>;
   retry: () => void;
@@ -93,6 +95,7 @@ export const useProviderStore = create<ProviderStore>()((set, get) => ({
   error: null,
   started: {},
   watched: [],
+  noTerminal: [],
   load: () => {
     if (!get().providers) set({ error: null });
     // One load at a time; a dialog opening while one runs shares it.
@@ -201,6 +204,11 @@ export async function startLogin(provider: Provider, projectPath: string | null)
   const result = await open(provider, projectPath);
   // Checked again either way: the user may run the command by hand.
   useProviderStore.getState().watchLogin(provider);
+  useProviderStore.setState((s) => ({
+    noTerminal: result.success
+      ? s.noTerminal.filter((p) => p !== provider)
+      : [...new Set([...s.noTerminal, provider])],
+  }));
   if (!result.success) {
     toast.error(result.error ?? 'The terminal could not be opened.');
     return false;

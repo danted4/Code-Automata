@@ -459,7 +459,12 @@ test('12. each phase can have its own agent and model', async () => {
   js(
     `(() => { const c = document.querySelector('[data-testid="agent-same"]'); if (c.getAttribute('data-state') === 'checked') c.click(); return true; })()`
   );
-  await until('the phase rows', () => exists('agent-provider-qa'));
+  // Folded rows keep their test ids: wait for the rows to unfold.
+  await until('the phase rows', () =>
+    js(
+      `document.querySelector('[data-testid="agent-phase-qa"]')?.closest('[data-folded]')?.getAttribute('data-folded') === 'false'`
+    )
+  );
   for (const phase of ['planning', 'dev', 'qa']) select(`agent-provider-${phase}`, 'mock');
   await until('the model lists', () =>
     js(`!!document.querySelector('[data-testid="agent-model-qa"] option[value="mock"]')`)
@@ -726,7 +731,7 @@ test('17. a plan diagram that does not draw is fixed in place', async () => {
   closeDialog();
 });
 
-test('18. a run that loses its login waits for the user, then resumes its session', async () => {
+test('18. a run that loses its login waits for the user, then goes on after Resume', async () => {
   const repo = makeRepo();
   const out = once('(dev-1)', [{ text: 'working' }, { loggedOut: {} }]);
   server = await startServer(rules(1, [out]));

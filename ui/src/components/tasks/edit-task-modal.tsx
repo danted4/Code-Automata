@@ -1,9 +1,10 @@
 /**
- * Edit Task Modal: title, description, agent and plan review. Sends only the fields that changed.
- * The agent is read-only while the task has a run.
+ * Edit Task Modal: title, description, agents and plan review. Sends only the fields that changed.
+ * The agent of the phase whose step is working cannot change (its row is locked); if that step
+ * starts while the dialog is open, a change made to its row is undone and the dialog says so.
  */
 
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import {
   Dialog,
@@ -21,7 +22,14 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
 import type { Task } from '@/lib/api/types/Task';
-import { type TaskForm, agentLock, formFromTask, taskChanges } from '@/lib/agent-form';
+import {
+  AGENT_PHASE_LABELS,
+  type TaskForm,
+  agentLock,
+  formFromTask,
+  keepLockedPhase,
+  taskChanges,
+} from '@/lib/agent-form';
 import { act, useTask } from '@/store/task-store';
 import { PhaseAgentPicker, useProviders } from './agent-picker';
 import type { TaskModalProps } from './modal-props';
@@ -67,6 +75,22 @@ function EditTaskForm({
 
   // `task` is live: a run can start while the dialog is open.
   const lock = agentLock(task.run);
+  /** A change undone because its phase's step started meanwhile. */
+  const [undone, setUndone] = useState<string | null>(null);
+  const lockedPhase = lock?.phase ?? null;
+  useEffect(() => {
+    if (!lockedPhase) return;
+    setForm((f) => {
+      const kept = keepLockedPhase(f.agents, task.agents, agentLock(task.run));
+      if (!kept.undone) return f;
+      setUndone(
+        `The ${AGENT_PHASE_LABELS[lockedPhase].toLowerCase()} agent was not changed: its step started meanwhile.`
+      );
+      return { ...f, agents: kept.drafts };
+    });
+    // Only when the lock appears or moves; the task's agents are read then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockedPhase]);
   const titleMissing = form.title.trim() === '';
   const changes = taskChanges(task, form);
   const changed = Object.keys(changes).length > 0;
@@ -122,6 +146,15 @@ function EditTaskForm({
             onChange={(agents) => set({ agents })}
             lock={lock}
           />
+          {undone && (
+            <p
+              className="pt-2 text-xs"
+              style={{ color: 'var(--color-warning)' }}
+              data-testid="edit-task-agent-undone"
+            >
+              {undone}
+            </p>
+          )}
         </div>
 
         <div

@@ -245,9 +245,13 @@
   grid-template-rows: 0fr;
   opacity: 0;
 }
+/* The clip box reaches 4px past the row, so focus rings and outlines are not cut; its padding
+   and negative margin cancel out, so a folded row takes no room. */
 .agent-row-fold > div {
   overflow: hidden;
   min-height: 0;
+  padding: 4px;
+  margin: -4px;
 }
 .agent-row-label {
   transition: opacity 200ms ease;

@@ -30,6 +30,7 @@ import {
   modeLabel,
   modeOptions,
   modelHint,
+  notReadyText,
   providerChoices,
   readiness,
   sameDrafts,
@@ -46,8 +47,6 @@ export type ProvidersState = {
   providers: ProviderInfo[] | null;
   error: string | null;
   retry: () => void;
-  /** Put one provider's fresh check in place (after its CLI file was chosen). */
-  replace: (info: ProviderInfo) => void;
 };
 
 /**
@@ -61,7 +60,7 @@ export function useProviders(): ProvidersState {
     void useProviderStore.getState().load();
   }, []);
   const store = useProviderStore.getState();
-  return { providers, error, retry: store.retry, replace: store.replace };
+  return { providers, error, retry: store.retry };
 }
 
 /** Each CLI's model list, asked once per page load (the server keeps it fresh). */
@@ -106,6 +105,7 @@ export function ModeField({
   disabled,
   named,
   onChange,
+  ariaLabel,
 }: {
   id: string;
   provider: Provider | null;
@@ -113,6 +113,8 @@ export function ModeField({
   disabled?: boolean;
   /** Name the field in each option ("Effort: high"), where no label sits above it. */
   named?: boolean;
+  /** The select's name for assistive tech, where several rows each have one. */
+  ariaLabel?: string;
   onChange: (mode: string) => void;
 }) {
   const label = modeLabel(provider);
@@ -126,7 +128,7 @@ export function ModeField({
       <NativeSelect
         id={id}
         data-testid={id}
-        aria-label={label}
+        aria-label={ariaLabel ?? label}
         className={selectClass}
         value={other ? OTHER : value}
         disabled={disabled}
@@ -170,11 +172,13 @@ export function ModelField({
   value,
   disabled,
   onChange,
+  ariaLabel,
 }: {
   id: string;
   provider: Provider | null;
   value: string;
   disabled?: boolean;
+  ariaLabel?: string;
   onChange: (model: string) => void;
 }) {
   const list = useModels(provider);
@@ -187,6 +191,7 @@ export function ModelField({
       <NativeSelect
         id={id}
         data-testid={id}
+        aria-label={ariaLabel ?? 'Model'}
         className={selectClass}
         value={other ? OTHER : value}
         disabled={disabled}
@@ -237,7 +242,7 @@ export function PhaseAgentPicker({
   const [kept, setKept] = useState<PhaseDrafts | null>(null);
   const [mergedChanged, setMergedChanged] = useState(false);
   const list = providers ?? [];
-  const noneInstalled = providers !== null && !anyInstalled(list);
+  const noneInstalled = list.length > 0 && !anyInstalled(list);
 
   const toggleSame = (checked: boolean) => {
     if (checked) {
@@ -311,12 +316,24 @@ export function PhaseAgentPicker({
             id="agent-same"
             data-testid="agent-same"
             checked={value.same}
+            // Ticking copies development's agent to every phase, which a working phase other
+            // than development would not take.
+            disabled={!value.same && lock !== null && lock.phase !== 'dev'}
             onCheckedChange={(checked) => toggleSame(checked === true)}
           />
           <Label htmlFor="agent-same" className="cursor-pointer text-sm">
             Use the same agent for planning, development and QA
           </Label>
         </div>
+      )}
+      {providers && lock && value.same && (
+        <p
+          className="text-xs"
+          style={{ color: 'var(--color-text-muted)' }}
+          data-testid="agent-same-locked"
+        >
+          {lock.reason} Untick the box to change the other phases.
+        </p>
       )}
 
       {providers && (
@@ -344,17 +361,19 @@ export function PhaseAgentPicker({
                 aria-hidden={folded || undefined}
                 inert={folded || undefined}
               >
-                <div className={i === 0 ? '' : 'pt-2'}>
-                  <PhaseRow
-                    id={merged ? 'all' : phase}
-                    label={AGENT_PHASE_LABELS[phase]}
-                    merged={merged}
-                    draft={draft}
-                    providers={list}
-                    disabled={noneInstalled}
-                    lockReason={locked ? lock.reason : null}
-                    onChange={(d) => setPhase(phase, d)}
-                  />
+                <div>
+                  <div className={i === 0 ? '' : 'pt-2'}>
+                    <PhaseRow
+                      id={merged ? 'all' : phase}
+                      label={AGENT_PHASE_LABELS[phase]}
+                      merged={merged}
+                      draft={draft}
+                      providers={list}
+                      disabled={noneInstalled}
+                      lockReason={locked ? lock.reason : null}
+                      onChange={(d) => setPhase(phase, d)}
+                    />
+                  </div>
                 </div>
               </div>
             );
@@ -387,7 +406,7 @@ function PhaseRow({
 }) {
   const choices = providerChoices(providers, draft.provider);
   const info = providers.find((p) => p.provider === draft.provider);
-  const notReady = info ? !readiness(info.preflight).ready : draft.provider !== null;
+  const note = draft.provider ? notReadyText(info, draft.provider) : null;
   const off = disabled || lockReason !== null;
   const hint = modeHint(draft.provider) ?? modelHint(draft.provider);
   return (
@@ -446,6 +465,7 @@ function PhaseRow({
           provider={draft.provider}
           value={draft.model}
           disabled={off}
+          ariaLabel={`${merged ? 'Agent' : label}: model`}
           onChange={(model) => onChange({ ...draft, model })}
         />
         {takesMode(draft.provider) ? (
@@ -456,6 +476,7 @@ function PhaseRow({
             value={draft.mode}
             disabled={off}
             named
+            ariaLabel={`${merged ? 'Agent' : label}: ${modeLabel(draft.provider).toLowerCase()}`}
             onChange={(mode) => onChange({ ...draft, mode })}
           />
         ) : (
@@ -464,7 +485,7 @@ function PhaseRow({
           </span>
         )}
       </div>
-      {notReady && info && <NotReadyNote info={info} />}
+      {note && <NotReadyNote id={id} text={note} info={info} />}
       {hint && (
         <p
           className="text-xs sm:pl-[7.5rem]"
@@ -479,30 +500,30 @@ function PhaseRow({
 }
 
 /** Under a row whose CLI is not ready: why, and Log in where a login fixes it. */
-function NotReadyNote({ info }: { info: ProviderInfo }) {
+function NotReadyNote({ id, text, info }: { id: string; text: string; info?: ProviderInfo }) {
   const projectPath = useProjectStore((s) => s.projectPath);
-  const r = readiness(info.preflight);
-  const login = offersLogin(info);
+  const [starting, setStarting] = useState(false);
+  const login = info !== undefined && offersLogin(info);
   return (
     <div
       className="flex flex-wrap items-center gap-2 text-xs sm:pl-[7.5rem]"
       style={{ color: 'var(--color-warning)' }}
-      data-testid={`agent-not-ready-${info.provider}`}
+      data-testid={`agent-not-ready-${id}`}
     >
-      <span>
-        {info.label} is {r.label.toLowerCase()}. Its runs will fail until that is fixed
-        {login ? '.' : ': see its tile above.'}
-      </span>
-      {login && (
+      <span>{text}</span>
+      {login && info && (
         <Button
           type="button"
           size="sm"
           className="h-6 px-2 text-xs"
+          disabled={starting}
           onClick={async () => {
-            // In a browser the tile above then shows the command to run.
+            setStarting(true);
+            // In a browser, or with no terminal, the tile above then shows the command to run.
             if (!(await startLogin(info.provider, projectPath))) {
               useProviderStore.getState().watchLogin(info.provider);
             }
+            setStarting(false);
           }}
         >
           Log in

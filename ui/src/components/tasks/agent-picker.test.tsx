@@ -51,7 +51,6 @@ describe('PhaseAgentPicker', () => {
     providers,
     error: null,
     retry: vi.fn(),
-    replace: vi.fn(),
   });
 
   it('shows the CLIs in the grid, a copy under another Node once, and chooses it', async () => {
@@ -104,7 +103,7 @@ describe('PhaseAgentPicker', () => {
       ['Installed, not ready', ['Codex: not logged in']],
     ]);
     expect(select.value).toBe('codex');
-    expect(screen.getByTestId('agent-not-ready-codex').textContent).toContain('not logged in');
+    expect(screen.getByTestId('agent-not-ready-dev').textContent).toContain('not logged in');
   });
 
   it('folds the rows into one Agent row and brings the per-phase choices back', () => {
@@ -183,6 +182,26 @@ describe('PhaseAgentPicker', () => {
     expect((screen.getByTestId('agent-provider-dev') as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByTestId('agent-provider-qa') as HTMLSelectElement).disabled).toBe(false);
     expect(screen.getByTestId('agent-locked-dev').getAttribute('title')).toMatch(/cannot change/);
+    // Ticking copies development's agent everywhere: fine under a development lock.
+    expect(screen.getByTestId('agent-same').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('cannot merge onto development while another phase works', () => {
+    const value: PhaseDrafts = {
+      same: false,
+      planning: draft('claude', 'f'),
+      dev: draft('claude', 'o'),
+      qa: draft('claude', 'f'),
+    };
+    render(
+      <PhaseAgentPicker
+        state={state([info('claude')])}
+        value={value}
+        onChange={vi.fn()}
+        lock={{ phase: 'planning', reason: 'The planning agent cannot change.' }}
+      />
+    );
+    expect(screen.getByTestId('agent-same').hasAttribute('disabled')).toBe(true);
   });
 
   it('says when no CLI is installed', () => {
