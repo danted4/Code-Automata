@@ -5,7 +5,7 @@
  */
 
 import type { Task } from '@/lib/api/types/Task';
-import { PROVIDER_LABELS, RUN_PHASE } from '@/lib/task-view';
+import { RUN_PHASE, shortLabel } from '@/lib/task-view';
 
 export type Attention = 'login' | 'reply' | 'plan_approval' | 'decision' | 'human_review';
 
@@ -77,5 +77,5 @@ export function attentionText(task: Task, kind: Attention): string {
   if (kind !== 'login') return ATTENTION_TEXT[kind];
   const run = task.run;
   const provider = run?.provider ?? (run ? task.agents[RUN_PHASE[run.kind]].provider : null);
-  return provider ? `${PROVIDER_LABELS[provider] ?? provider} is logged out` : ATTENTION_TEXT.login;
+  return provider ? `${shortLabel(provider)} is logged out` : ATTENTION_TEXT.login;
 }

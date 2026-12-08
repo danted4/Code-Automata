@@ -143,9 +143,9 @@ describe('discussionState', () => {
       error: '',
     });
     expect(limited).toMatch(/^Writing the plan is rate-limited, resumes at [A-Z]/);
-    expect(haltText(subject, { kind: 'logged_out', provider: 'claude', error: '' })).toBe(
-      'Writing the plan stopped: Claude Code is logged out.'
-    );
+    expect(
+      haltText(subject, { kind: 'logged_out', provider: 'claude', error: '', continues: false })
+    ).toBe('Writing the plan stopped: Claude Code is logged out.');
   });
 
   it('shows a run-less halt as still working at first: it is usually the gap between steps', () => {

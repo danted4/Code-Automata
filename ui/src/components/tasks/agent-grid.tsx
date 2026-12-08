@@ -164,14 +164,24 @@ function AgentTile({
  * copy. Either way the CLI is then checked again each time the window regains focus, for a while
  * (`LOGIN_WATCH_MS`); Log in again starts over.
  */
-export function LoginActions({ info, pending }: { info: ProviderInfo; pending: boolean }) {
+export function LoginActions({
+  info,
+  pending,
+  always = false,
+}: {
+  info: ProviderInfo;
+  pending: boolean;
+  /** Offer Log in whenever there is a command (a task stopped for a login), not only when the
+   * CLI's check says it is not logged in. */
+  always?: boolean;
+}) {
   const inApp = Boolean(native?.loginInTerminal);
   /** The terminal could not be opened: the command is shown instead. */
   const [failed, setFailed] = useState(false);
   const [starting, setStarting] = useState(false);
   const [checking, setChecking] = useState(false);
   const projectPath = useProjectStore((s) => s.projectPath);
-  const login = offersLogin(info);
+  const login = always ? info.preflight.binary !== null && info.login !== null : offersLogin(info);
   const showCommand = info.login !== null && (failed || (!inApp && pending));
 
   const start = async () => {

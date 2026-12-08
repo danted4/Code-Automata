@@ -170,7 +170,18 @@ describe('the provider store', () => {
     expect(useProviderStore.getState().started).toEqual({});
   });
 
+  it('checks a CLI as soon as a task starts waiting for its login', async () => {
+    api.provider.mockResolvedValue(info('codex', false));
+    useProviderStore.getState().setWatched(['codex']);
+    await vi.waitFor(() => expect(api.provider).toHaveBeenCalledWith('codex'));
+    api.provider.mockClear();
+    useProviderStore.getState().setWatched(['codex', 'claude']);
+    await vi.waitFor(() => expect(api.provider).toHaveBeenCalledTimes(1));
+    expect(api.provider).toHaveBeenCalledWith('claude');
+  });
+
   it('checks the CLIs tasks wait for, each once', () => {
+    api.provider.mockResolvedValue(info('codex', true));
     useProviderStore.getState().setWatched(['codex', 'claude', 'codex']);
     useProviderStore.getState().watchLogin('claude');
     expect(focusTargets(useProviderStore.getState())).toEqual(['claude', 'codex']);

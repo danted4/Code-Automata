@@ -35,8 +35,11 @@ export type TaskStatus =
    * CLI gave no reset time, so that is a retry.
    */
   | { kind: 'rate_limited'; resumesAt: number; estimated: boolean; error: string }
-  /** The CLI is not logged in (or its login expired): the user logs in, then resumes. */
-  | { kind: 'logged_out'; provider: Provider; error: string }
+  /**
+   * The CLI is not logged in (or its login expired): the user logs in, then resumes.
+   * `continues`: a dev step, whose session Resume continues; another step starts again.
+   */
+  | { kind: 'logged_out'; provider: Provider; error: string; continues: boolean }
   /** The planning discussion waits for the user's reply. */
   | { kind: 'needs_reply' }
   | { kind: 'needs_plan_review' }
@@ -113,6 +116,7 @@ export function taskStatus(task: Task): TaskStatus {
           kind: 'logged_out',
           provider: run.provider ?? task.agents[RUN_PHASE[run.kind]].provider,
           error: run.error || 'The agent is not logged in.',
+          continues: run.kind === 'dev',
         };
       case 'done':
         break; // a finished run record is not left behind; treat as no run
@@ -133,16 +137,24 @@ export function taskStatus(task: Task): TaskStatus {
 }
 
 /**
- * The card's one action. A logged-out task offers Log in until its CLI checks ready (`ready`, from
- * the shared CLI store), then Resume.
+ * What the shared CLI store knows of a CLI's login: `out` when its check says not logged in,
+ * `in` when it says anything else (logged in, or a state it could not read), `unknown` before it
+ * has checked.
+ */
+export type LoginState = 'out' | 'in' | 'unknown';
+
+/**
+ * The card's one action. A logged-out task offers Log in while its CLI's check says it is not
+ * logged in (or has not answered yet), else Resume: the engine refuses only a CLI that still says
+ * so, and its refusal says why.
  */
 export function primaryAction(
   status: TaskStatus,
-  ready: (provider: Provider) => boolean = () => false
+  login: (provider: Provider) => LoginState = () => 'unknown'
 ): PrimaryAction {
   switch (status.kind) {
     case 'logged_out':
-      return ready(status.provider) ? 'resume' : 'log_in';
+      return login(status.provider) === 'in' ? 'resume' : 'log_in';
     case 'working':
       return 'pause';
     case 'paused':
@@ -239,6 +251,30 @@ export const RUN_PHASE: Record<RunKind, 'planning' | 'dev' | 'qa'> = {
   qa: 'qa',
   checks: 'qa',
 };
+
+/** The CLI's name in a sentence ("Gemini is logged out"). */
+export function shortLabel(provider: Provider): string {
+  return (PROVIDER_LABELS[provider] ?? provider).replace(/ \(experimental\)$/, '');
+}
+
+/**
+ * What a logged-out task's card and details say: the CLI's own words, then what to do, as the
+ * CLI's last check stands (`login`).
+ */
+export function loggedOutText(
+  status: Extract<TaskStatus, { kind: 'logged_out' }>,
+  login: LoginState
+): { said: string; next: string } {
+  const said = status.error.trim().replace(/\.+$/, '') + '.';
+  const resume = status.continues
+    ? 'Resume continues the same session'
+    : 'Resume runs the step again';
+  const next =
+    login === 'in'
+      ? `${shortLabel(status.provider)} checks logged in now. ${resume}.`
+      : `Log in, then ${resume.charAt(0).toLowerCase()}${resume.slice(1)}; or change this phase's agent.`;
+  return { said, next };
+}
 
 /** The CLIs that tasks stopped for a login wait for, each once, sorted. */
 export function loggedOutProviders(tasks: Task[]): Provider[] {

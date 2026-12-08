@@ -12,52 +12,57 @@
 
 use crate::task::Provider;
 
-/// Whether `text` (a CLI's error) says it is not logged in.
+/// Whether `text` says the CLI is not logged in, in words only a missing or expired login of that
+/// CLI produces: safe for any line it prints (stderr, error lines), where an MCP server's or a
+/// tool's own "401" may also show up.
 pub fn logged_out_text(provider: Provider, text: &str) -> bool {
     let t = text.to_lowercase();
     let any = |needles: &[&str]| needles.iter().any(|n| t.contains(n));
+    // A key of its own that is refused is not fixed by logging in.
+    if t.contains("external api key") {
+        return false;
+    }
     match provider {
-        Provider::Claude | Provider::Mock => {
-            any(&[
-                "please run /login",
-                "not logged in",
-                "invalid api key",
-                "authentication_error",
-                "authentication_failed",
-                "oauth token has expired",
-                "oauth token revoked",
-            ]) || (t.contains("token") && t.contains("expired") && t.contains("login"))
-        }
+        Provider::Claude | Provider::Mock => any(&[
+            "please run /login",
+            "not logged in",
+            "oauth token has expired",
+            "oauth token revoked",
+        ]),
         Provider::Codex => any(&[
             "not logged in",
-            "please log in",
-            "codex login",
-            "401 unauthorized",
-            "token has expired",
-            "refresh token",
+            "run `codex login`",
+            "run codex login",
             "your access token could not be refreshed",
+            "please log in again",
         ]),
-        Provider::Cursor => any(&[
-            "not logged in",
-            "authentication required",
-            "agent login",
-            "please log in",
-            "not authenticated",
-        ]),
-        Provider::Amp => any(&[
-            "not logged in",
-            "amp login",
-            "please log in",
+        Provider::Cursor => any(&["not logged in", "agent login", "cursor-agent login"]),
+        Provider::Amp => any(&["not logged in", "amp login"]),
+        Provider::Gemini => any(&["not signed in", "set an auth method", "login required"]),
+    }
+}
+
+/// Whether the CLI's own final error result (never a stray line) says it is not logged in: the
+/// words above, or an authentication refusal of the CLI's own API request.
+pub fn logged_out_result(provider: Provider, text: &str) -> bool {
+    if logged_out_text(provider, text) {
+        return true;
+    }
+    let t = text.to_lowercase();
+    if t.contains("external api key") {
+        return false;
+    }
+    let any = |needles: &[&str]| needles.iter().any(|n| t.contains(n));
+    match provider {
+        Provider::Claude | Provider::Mock => any(&[
             "invalid api key",
-            "unauthorized",
+            "authentication_error",
+            "authentication_failed",
         ]),
-        Provider::Gemini => any(&[
-            "auth method",
-            "not signed in",
-            "login required",
-            "please sign in",
-            "authentication required",
-        ]),
+        Provider::Codex => any(&["401 unauthorized"]),
+        Provider::Cursor => any(&["authentication required"]),
+        Provider::Amp => any(&["invalid api key"]),
+        Provider::Gemini => any(&["authentication required"]),
     }
 }
 
@@ -79,18 +84,18 @@ mod tests {
             Provider::Claude,
             "Not logged in · Please run /login"
         ));
-        assert!(logged_out_text(
+        assert!(logged_out_result(
             Provider::Claude,
             "Invalid API key · Please run /login"
         ));
-        assert!(logged_out_text(
+        assert!(logged_out_result(
             Provider::Claude,
             "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\
              \"message\":\"OAuth token has expired. Please obtain a new token or refresh your \
              existing token.\"}}"
         ));
         assert!(logged_out_text(Provider::Codex, "Not logged in"));
-        assert!(logged_out_text(
+        assert!(logged_out_result(
             Provider::Codex,
             "unexpected status 401 Unauthorized: Your access token could not be refreshed"
         ));
@@ -109,6 +114,32 @@ mod tests {
     }
 
     #[test]
+    fn a_stray_line_or_a_refused_key_is_not_a_login() {
+        // Any line may carry an MCP server's or a tool's 401: only the CLI's own result counts.
+        assert!(!logged_out_text(
+            Provider::Codex,
+            "mcp: 401 Unauthorized from https://x"
+        ));
+        assert!(logged_out_result(
+            Provider::Codex,
+            "unexpected status 401 Unauthorized"
+        ));
+        assert!(!logged_out_text(
+            Provider::Cursor,
+            "tool: authentication required"
+        ));
+        assert!(!logged_out_text(
+            Provider::Amp,
+            "fetch failed: unauthorized"
+        ));
+        // A key of the user's own that is refused: logging in would not fix it.
+        assert!(!logged_out_result(
+            Provider::Claude,
+            "Invalid API key · Fix external API key"
+        ));
+    }
+
+    #[test]
     fn other_failures_are_not_a_login() {
         for (provider, text) in [
             (Provider::Claude, "Claude AI usage limit reached|1760000000"),
@@ -121,7 +152,7 @@ mod tests {
             (Provider::Amp, "Tool call refused"),
             (Provider::Gemini, "Quota exceeded for model gemini-3-pro"),
         ] {
-            assert!(!logged_out_text(provider, text), "{provider:?}: {text}");
+            assert!(!logged_out_result(provider, text), "{provider:?}: {text}");
         }
         assert!(claude_auth_error("no_credential"));
         assert!(!claude_auth_error("rate_limit"));

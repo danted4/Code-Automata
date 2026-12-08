@@ -20,6 +20,7 @@ import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
 import { readiness } from '@/lib/agent-form';
 import { waitedLogins } from '@/lib/cli-login';
 import { native } from '@/lib/native';
+import type { LoginState } from '@/lib/task-view';
 
 type Started = Partial<Record<Provider, number>>;
 
@@ -65,6 +66,9 @@ export function focusTargets(
 ): Provider[] {
   return [...new Set([...waitedLogins(state.started, now), ...state.watched])].sort();
 }
+
+/** A CLI is checked on a window focus at most this often. */
+export const FOCUS_RECHECK_MS = 5_000;
 
 let loading: Promise<void> | null = null;
 /** Numbers requests as they are asked; `applied` holds, per CLI, the number of the answer shown. */
@@ -149,13 +153,34 @@ export const useProviderStore = create<ProviderStore>()((set, get) => ({
     }
   },
   watchLogin: (provider) => set((s) => ({ started: { ...s.started, [provider]: Date.now() } })),
-  setWatched: (providers) =>
-    set((s) => (sameList(s.watched, providers) ? s : { watched: [...new Set(providers)].sort() })),
+  setWatched: (providers) => {
+    const before = get().watched;
+    if (sameList(before, providers)) return;
+    set({ watched: [...new Set(providers)].sort() });
+    // A task that has just stopped for a login: its CLI is checked now, not at the next focus
+    // (the list may say "ready" from before the login ran out).
+    for (const provider of new Set(providers)) {
+      if (!before.includes(provider)) void get().recheck(provider);
+    }
+  },
 }));
 
 function sameList(a: Provider[], b: Provider[]): boolean {
   const sorted = [...new Set(b)].sort();
   return a.length === sorted.length && a.every((p, i) => p === sorted[i]);
+}
+
+/** What the store's list says of a CLI's login (`LoginState`). */
+export function loginState(providers: ProviderInfo[] | null, provider: Provider): LoginState {
+  const info = providers?.find((p) => p.provider === provider);
+  if (!info) return 'unknown';
+  return info.preflight.binary !== null && info.preflight.loggedIn === false ? 'out' : 'in';
+}
+
+/** `loginState` over the store's list, re-rendering when the list changes. */
+export function useLoginState(): (provider: Provider) => LoginState {
+  const providers = useProviderStore((s) => s.providers);
+  return (provider) => loginState(providers, provider);
 }
 
 /** `isReady` over the store's list, for a component that re-renders when the list changes. */
@@ -185,6 +210,9 @@ export async function startLogin(provider: Provider, projectPath: string | null)
 /** Check the waited-for CLIs each time the window regains focus; listen only while there are any. */
 function followFocus() {
   if (typeof window === 'undefined') return;
+  /** When each CLI was last checked on a focus: a window focused often checks it at most once a
+   * while (`FOCUS_RECHECK_MS`). */
+  const lastChecked: Partial<Record<Provider, number>> = {};
   const onFocus = () => {
     const store = useProviderStore.getState();
     const now = Date.now();
@@ -193,7 +221,11 @@ function followFocus() {
     if (waited.length !== Object.keys(store.started).length) {
       useProviderStore.setState({ started: keep(store.started, (p) => waited.includes(p)) });
     }
-    for (const provider of focusTargets(store, now)) void store.recheck(provider);
+    for (const provider of focusTargets(store, now)) {
+      if (now - (lastChecked[provider] ?? 0) < FOCUS_RECHECK_MS) continue;
+      lastChecked[provider] = now;
+      void store.recheck(provider);
+    }
   };
   let listening = false;
   useProviderStore.subscribe((state) => {

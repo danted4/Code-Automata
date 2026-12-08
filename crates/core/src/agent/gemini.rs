@@ -184,7 +184,7 @@ impl LineParser for GeminiParser {
                     && rate_limit.is_none()
                     && text
                         .as_deref()
-                        .is_some_and(|t| auth::logged_out_text(Provider::Gemini, t));
+                        .is_some_and(|t| auth::logged_out_result(Provider::Gemini, t));
                 out.push(Parsed::Result(ResultInfo {
                     subtype: Some(if ok { "success" } else { "error" }.into()),
                     is_error: !ok,

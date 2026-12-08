@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { api } from '@/lib/api';
 import { planReviewState, type PlanReviewState } from '@/lib/planning';
+import { shortLabel } from '@/lib/task-view';
 import { act, useTask } from '@/store/task-store';
 import type { TaskModalProps } from './modal-props';
 import { PlanMarkdown } from './plan-markdown';
@@ -273,7 +274,9 @@ function StateNotice({ state }: { state: PlanReviewState }) {
           ? `The revision failed: ${state.status.error.replace(/\.$/, '')}. Retry it from the task card.`
           : state.status.kind === 'ready'
             ? 'The revision has not started. Press Start on the task card to write it.'
-            : 'The revision stopped before it finished. Resume the task to continue it.';
+            : state.status.kind === 'logged_out'
+              ? `The revision stopped: ${shortLabel(state.status.provider)} is logged out. Log in, then resume the task.`
+              : 'The revision stopped before it finished. Resume the task to continue it.';
       break;
     case 'closed':
       text = `${state.message} There is nothing to review here.`;

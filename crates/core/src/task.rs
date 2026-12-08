@@ -835,8 +835,8 @@ pub enum RunState {
     /// The run's CLI hit its subscription's usage limit; resumes on its own at `Run::resets_at`
     /// (or on the user's "Resume now").
     RateLimited,
-    /// The run's CLI is not logged in (or its login expired); the session is kept, and the step
-    /// resumes once the user has logged in and pressed Resume.
+    /// The run's CLI is not logged in (or its login expired); nothing retries on its own. Resume
+    /// (once the user has logged in) continues a dev step's session and starts another step again.
     LoggedOut,
     Done,
 }
@@ -977,7 +977,7 @@ impl Attention {
     pub fn text(self) -> String {
         match self {
             Attention::Login(provider) => {
-                format!("{} is logged out", crate::agent::provider_label(provider))
+                format!("{} is logged out", crate::agent::short_label(provider))
             }
             Attention::Reply => "The planner asked a question".into(),
             Attention::PlanApproval => "The plan is ready for your approval".into(),

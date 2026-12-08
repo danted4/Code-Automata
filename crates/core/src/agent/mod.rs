@@ -300,6 +300,14 @@ pub fn provider_label(provider: Provider) -> &'static str {
     }
 }
 
+/// The CLI's name in a sentence ("Gemini is logged out"), without the offer's "(experimental)".
+pub fn short_label(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Gemini => "Gemini",
+        other => provider_label(other),
+    }
+}
+
 /// The order providers are offered in the app. Mock is left out; it exists for tests and dev
 /// builds only.
 pub const APP_PROVIDERS: [Provider; 5] = [

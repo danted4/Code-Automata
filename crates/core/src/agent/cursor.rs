@@ -155,7 +155,7 @@ impl LineParser for CursorParser {
                     && rate_limit.is_none()
                     && text
                         .as_deref()
-                        .is_some_and(|t| auth::logged_out_text(Provider::Cursor, t));
+                        .is_some_and(|t| auth::logged_out_result(Provider::Cursor, t));
                 out.push(Parsed::Result(ResultInfo {
                     subtype: msg.get("subtype").and_then(Value::as_str).map(String::from),
                     is_error,

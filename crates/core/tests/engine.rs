@@ -2646,6 +2646,29 @@ async fn a_usage_limit_holds_every_task_on_that_cli_until_the_reset_then_resumes
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_task_on_its_own_api_key_fails_on_a_refused_key_instead_of_waiting_for_a_login() {
+    let env = Env::new().await;
+    let engine = env.engine().await;
+    let mut agent = env.agent(
+        1,
+        vec![
+            json!({ "whenPrompt": "(dev-1)", "onceFile": env.once("key"), "steps": [
+                { "loggedOut": { "text": "Invalid API key · Please run /login" } }
+            ]}),
+        ],
+    );
+    agent
+        .options
+        .insert("useApiKeyFromEnv".into(), serde_json::Value::Bool(true));
+    let task = engine.create_task("Keyed", "", agent, false).await.unwrap();
+    engine.start(&task.id).await.unwrap();
+    let failed = wait_state(&engine, &task.id, RunState::Failed).await;
+    let error = failed.run.as_ref().unwrap().error.clone().unwrap();
+    assert!(error.contains("Invalid API key"), "{error}");
+    assert_eq!(failed.attention(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_working_phase_keeps_its_agent_and_a_logged_out_step_moves_at_once() {
     let env = Env::new().await;
     let engine = env.engine().await;

@@ -130,6 +130,23 @@ impl LineParser for StreamJson {
     /// '--effort'` on stderr and no result: say which flag and what to do, not only that it
     /// exited.
     fn finish(&mut self, stderr_tail: &[String]) -> Option<ResultInfo> {
+        // Stopped before any result because it is not logged in.
+        let provider = if self.amp {
+            Provider::Amp
+        } else {
+            Provider::Claude
+        };
+        if let Some(line) = stderr_tail
+            .iter()
+            .find(|l| auth::logged_out_text(provider, l))
+        {
+            return Some(ResultInfo {
+                is_error: true,
+                logged_out: true,
+                text: Some(line.trim().to_string()),
+                ..ResultInfo::default()
+            });
+        }
         if self.amp {
             return None;
         }
@@ -248,7 +265,7 @@ impl StreamJson {
                     .is_some_and(auth::claude_auth_error)
                 || text
                     .as_deref()
-                    .is_some_and(|t| auth::logged_out_text(provider, t)));
+                    .is_some_and(|t| auth::logged_out_result(provider, t)));
         ResultInfo {
             subtype: msg.get("subtype").and_then(Value::as_str).map(String::from),
             is_error,

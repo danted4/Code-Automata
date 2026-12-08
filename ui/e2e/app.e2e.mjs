@@ -740,7 +740,7 @@ test('18. a run that loses its login waits for the user, then resumes its sessio
     js(
       `document.querySelector('[data-testid="task-card-${halted.id}"] [data-testid="task-logged-out"]').innerText`
     ),
-    /logged in again/
+    /checks logged in now/
   );
   cardAction('Signed out', 'resume');
   await untilCard('Signed out', 'in review', inReview, 30_000);

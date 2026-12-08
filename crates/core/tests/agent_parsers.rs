@@ -530,3 +530,36 @@ fn expired_logins_and_missing_ones_are_told_from_other_errors() {
     };
     assert!(r.logged_out);
 }
+
+#[test]
+fn a_login_read_from_stderr_only_in_the_cli_own_words() {
+    use ca_core::agent::codex::CodexParser;
+    // Amp and Claude Code may stop before any result, saying so on stderr.
+    let r = StreamJson::amp()
+        .finish(&["Not logged in. Run `amp login` first.".to_string()])
+        .unwrap();
+    assert!(r.logged_out);
+    let r = StreamJson::default()
+        .finish(&["Not logged in · Please run /login".to_string()])
+        .unwrap();
+    assert!(r.logged_out);
+    // An MCP server's 401 on stderr is not Codex's login.
+    assert!(
+        CodexParser::default()
+            .finish(&["mcp client: 401 Unauthorized".to_string()])
+            .is_none()
+    );
+    // A successful result that talks about logins is a success.
+    let mut claude = StreamJson::default();
+    let ok = claude.parse(
+        &serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "result": "Added a login page; users who are not logged in see it."
+        })
+        .to_string(),
+    );
+    let Some(Parsed::Result(r)) = ok.into_iter().next() else {
+        panic!("no result")
+    };
+    assert!(r.succeeded() && !r.logged_out);
+}

@@ -8,7 +8,7 @@ import type { DecisionNode } from '@/lib/api/types/DecisionNode';
 import type { NodeStatus } from '@/lib/api/types/NodeStatus';
 import type { Task } from '@/lib/api/types/Task';
 import type { TurnQuestion } from '@/lib/api/types/TurnQuestion';
-import { PROVIDER_LABELS, isWorking, rateLimitText, type TaskStatus } from '@/lib/task-view';
+import { isWorking, rateLimitText, shortLabel, type TaskStatus } from '@/lib/task-view';
 
 /** Where the discussion stands for the user. */
 export type DiscussionState =
@@ -106,7 +106,7 @@ export function haltText(subject: string, status: TaskStatus): string {
       return `${subject} is rate-limited, ${when.charAt(0).toLowerCase()}${when.slice(1)}.`;
     }
     case 'logged_out':
-      return `${subject} stopped: ${PROVIDER_LABELS[status.provider] ?? status.provider} is logged out.`;
+      return `${subject} stopped: ${shortLabel(status.provider)} is logged out.`;
     default:
       return `${subject} is not running.`;
   }

@@ -20,6 +20,8 @@ import {
   primaryAction,
   progress,
   type Progress,
+  type LoginState,
+  loggedOutText,
   PROVIDER_LABELS,
   rateLimitText,
   repoChips,
@@ -30,7 +32,7 @@ import {
 } from '@/lib/task-view';
 import { runTaskAction } from '@/store/task-actions';
 import { useProjectStore } from '@/store/project-store';
-import { startLogin, useIsReady } from '@/store/provider-store';
+import { startLogin, useLoginState, useProviderStore } from '@/store/provider-store';
 import { useSyncStore } from '@/store/project-sync';
 import { useTaskViewStore, type TaskView } from '@/store/task-view-store';
 
@@ -108,9 +110,9 @@ export function TaskCard({ task }: { task: Task }) {
 
   const status = taskStatus(task);
   const chips = repoChips(task);
-  const isReady = useIsReady();
+  const login = useLoginState();
   const projectPath = useProjectStore((s) => s.projectPath);
-  const action = primaryAction(status, isReady);
+  const action = primaryAction(status, login);
   const badge = statusBadge(status);
   const rework = reworkLabel(task, reworkLimit);
   const dev = progress(task, 'dev');
@@ -127,16 +129,25 @@ export function TaskCard({ task }: { task: Task }) {
         return setView('decision');
       case 'human_review':
         return setView('review');
-      case 'log_in':
+      case 'log_in': {
+        if (busy) return;
+        setBusy(true);
         // In a browser the details show the command to run.
-        if (status.kind === 'logged_out' && (await startLogin(status.provider, projectPath)))
-          return;
-        return setView('details');
+        const opened =
+          status.kind === 'logged_out' && (await startLogin(status.provider, projectPath));
+        setBusy(false);
+        if (!opened) setView('details');
+        return;
+      }
       case null:
         return;
     }
     setBusy(true);
-    await runTaskAction(task.id, action);
+    const done = await runTaskAction(task.id, action);
+    // Refused as still logged out: check the CLI again, so the card says so.
+    if (!done && status.kind === 'logged_out') {
+      void useProviderStore.getState().recheck(status.provider);
+    }
     setBusy(false);
   };
 
@@ -278,16 +289,7 @@ export function TaskCard({ task }: { task: Task }) {
             </p>
           )}
           {status.kind === 'logged_out' && (
-            <p
-              data-testid="task-logged-out"
-              className="text-xs line-clamp-3"
-              style={{ color: 'var(--color-warning)' }}
-              title={status.error}
-            >
-              {action === 'resume'
-                ? `${PROVIDER_LABELS[status.provider] ?? status.provider} is logged in again. Resume continues the same session.`
-                : status.error}
-            </p>
+            <LoggedOutLine status={status} login={login(status.provider)} />
           )}
           {rework && (
             <Badge
@@ -335,5 +337,24 @@ export function TaskCard({ task }: { task: Task }) {
         </CardContent>
       </Card>
     </>
+  );
+}
+
+/** A logged-out card: the CLI's own words, then what to do as its last check stands. */
+function LoggedOutLine({
+  status,
+  login,
+}: {
+  status: Extract<TaskStatus, { kind: 'logged_out' }>;
+  login: LoginState;
+}) {
+  const { said, next } = loggedOutText(status, login);
+  return (
+    <div data-testid="task-logged-out" className="space-y-0.5 text-xs">
+      <p className="line-clamp-2" style={{ color: 'var(--color-warning)' }} title={status.error}>
+        {said}
+      </p>
+      <p style={{ color: 'var(--color-text-secondary)' }}>{next}</p>
+    </div>
   );
 }

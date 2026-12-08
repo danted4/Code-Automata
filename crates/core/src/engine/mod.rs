@@ -361,6 +361,17 @@ impl Inner {
 
 /// A halted run continues: a dev subtask from its partial work (queued, in the same agent session
 /// when there is one); any other step starts again.
+/// Why a logged-out step cannot resume yet: its CLI still says it is not logged in. A login state
+/// that could not be read is let through (the run says soon enough).
+fn still_logged_out(provider: crate::task::Provider, logged_in: Option<bool>) -> Option<String> {
+    (logged_in == Some(false)).then(|| {
+        format!(
+            "{} is still logged out: log in first",
+            crate::agent::short_label(provider)
+        )
+    })
+}
+
 /// Which phase's agent cannot change now: `Some(Some(kind))` while a step of `kind` works (none
 /// for the checks, which run no agent), `Some(None)` while the driver is between steps (the next
 /// one may start with any agent), `None` when nothing works.
@@ -1086,7 +1097,7 @@ impl Engine {
         let task = self.inner.load(id).await?;
         if task.run.as_ref().is_some_and(|r| r.state.is_resumable()) {
             return Err(CoreError::Invalid(
-                "this task is paused, interrupted, failed or rate-limited; resume it instead"
+                "this task is paused, interrupted, failed, rate-limited or logged out; resume it instead"
                     .into(),
             ));
         }
@@ -1377,19 +1388,28 @@ impl Engine {
             self.settle(id, "resuming").await?;
         }
         let task = self.inner.load(id).await?;
+        // The logged-out run that was checked; the check may take seconds, so the run is looked
+        // at again before it resumes (a move or a delete meanwhile wins).
+        let mut checked = None;
         if let Some(run) = task.run.as_ref().filter(|r| r.state == RunState::LoggedOut) {
             let agent = task.agents.for_kind(run.kind);
             let check = crate::agent::preflight::check_agent(agent, &self.inner.bins).await;
-            if check.logged_in == Some(false) {
-                return Err(CoreError::Invalid(format!(
-                    "{} is still logged out: log in first",
-                    crate::agent::provider_label(agent.provider)
-                )));
+            if let Some(refusal) = still_logged_out(agent.provider, check.logged_in) {
+                return Err(CoreError::Invalid(refusal));
             }
+            checked = Some(run.id.clone());
         }
         self.inner.cancel_wakeup(id);
         self.inner
             .update(id, |t| {
+                if let Some(run_id) = &checked
+                    && !t
+                        .run
+                        .as_ref()
+                        .is_some_and(|r| &r.id == run_id && r.state == RunState::LoggedOut)
+                {
+                    return Ok(());
+                }
                 if let Some(run) = &t.run
                     && run.state == RunState::RateLimited
                 {
@@ -1689,6 +1709,16 @@ mod tests {
             );
         }
         assert_eq!(phase_word(RunKind::SubtaskGen), "planning");
+    }
+
+    #[test]
+    fn a_resume_is_refused_only_while_the_cli_says_logged_out() {
+        assert_eq!(
+            still_logged_out(Provider::Gemini, Some(false)).as_deref(),
+            Some("Gemini is still logged out: log in first")
+        );
+        assert_eq!(still_logged_out(Provider::Claude, Some(true)), None);
+        assert_eq!(still_logged_out(Provider::Claude, None), None);
     }
 
     #[test]

@@ -29,7 +29,6 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
-import type { Provider } from '@/lib/api/types/Provider';
 import type { Task } from '@/lib/api/types/Task';
 import type { RepoChanges } from '@/lib/api/types/RepoChanges';
 import { ROOT_REPO, worktreePath } from '@/lib/review-summary';
@@ -41,7 +40,8 @@ import {
   primaryAction,
   progress,
   agentLines,
-  PROVIDER_LABELS,
+  type LoginState,
+  loggedOutText,
   rateLimitText,
   reworkLabel,
   statusBadge,
@@ -61,7 +61,7 @@ import {
 import { useSyncStore } from '@/store/project-sync';
 import { act, useTask } from '@/store/task-store';
 import { isCommand, runTaskAction } from '@/store/task-actions';
-import { isPending, useIsReady, useProviderStore } from '@/store/provider-store';
+import { isPending, useLoginState, useProviderStore } from '@/store/provider-store';
 import { LoginActions } from './agent-grid';
 import { EditTaskModal } from './edit-task-modal';
 import type { TaskModalProps } from './modal-props';
@@ -87,11 +87,11 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const [tab, setTab] = useState<DetailTab>(() => (task ? defaultTab(task) : 'runs'));
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const isReady = useIsReady();
+  const login = useLoginState();
   if (!task) return null;
 
   const status = taskStatus(task);
-  const action = primaryAction(status, isReady);
+  const action = primaryAction(status, login);
   const badge = statusBadge(status);
   const rework = reworkLabel(task, reworkLimit);
   const hint = actionHint(action);
@@ -101,7 +101,10 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const runAction = async () => {
     if (!command) return;
     setBusy(true);
-    await runTaskAction(task.id, action);
+    const done = await runTaskAction(task.id, action);
+    if (!done && status.kind === 'logged_out') {
+      void useProviderStore.getState().recheck(status.provider);
+    }
     setBusy(false);
   };
 
@@ -212,9 +215,10 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
           )}
           {status.kind === 'logged_out' && (
             <LoggedOutPanel
-              provider={status.provider}
-              error={status.error}
-              ready={action === 'resume'}
+              taskId={task.id}
+              status={status}
+              login={login(status.provider)}
+              resumeShown={action === 'resume'}
             />
           )}
           {status.kind === 'interrupted' && (
@@ -731,32 +735,56 @@ function ReviewTab({ task }: { task: Task }) {
 }
 
 /**
- * A run stopped because its CLI is not logged in: the CLI's message, then Log in (a terminal in the
- * app, the command to copy in a browser) and Check again, or, once the CLI is ready, a word that
- * Resume continues the same session.
+ * A run stopped because its CLI is not logged in: the CLI's own words, what to do, Log in (a
+ * terminal in the app, the command to copy in a browser) and Check again, and Resume, offered
+ * here whatever the page's check says (the engine refuses only a CLI that still says it is
+ * logged out, and says so).
  */
 function LoggedOutPanel({
-  provider,
-  error,
-  ready,
+  taskId,
+  status,
+  login,
+  resumeShown,
 }: {
-  provider: Provider;
-  error: string;
-  ready: boolean;
+  taskId: string;
+  status: Extract<ReturnType<typeof taskStatus>, { kind: 'logged_out' }>;
+  login: LoginState;
+  /** The header already offers Resume. */
+  resumeShown: boolean;
 }) {
+  const provider = status.provider;
   const info = useProviderStore((s) => s.providers?.find((p) => p.provider === provider));
   const pending = useProviderStore((s) => isPending(s, provider));
+  const [resuming, setResuming] = useState(false);
   useEffect(() => {
-    if (!useProviderStore.getState().providers) void useProviderStore.getState().load();
-  }, []);
+    void useProviderStore.getState().recheck(provider);
+  }, [provider]);
+  const { said, next } = loggedOutText(status, login);
+  const resume = async () => {
+    setResuming(true);
+    if (!(await runTaskAction(taskId, 'resume'))) {
+      void useProviderStore.getState().recheck(provider);
+    }
+    setResuming(false);
+  };
   return (
     <div data-testid="task-detail-logged-out" className="space-y-1.5 text-xs" style={secondary}>
-      <p>
-        {ready
-          ? `${PROVIDER_LABELS[provider] ?? provider} is logged in again. Resume continues the same session.`
-          : `${error}. Log in, then Resume continues the same session; or change this phase's agent.`}
-      </p>
-      {!ready && info && <LoginActions info={info} pending={pending} />}
+      <p style={{ color: 'var(--color-warning)' }}>{said}</p>
+      <p>{next}</p>
+      {info && <LoginActions info={info} pending={pending} always />}
+      {!resumeShown && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 text-xs"
+          disabled={resuming}
+          onClick={() => void resume()}
+          data-testid="task-detail-logged-out-resume"
+        >
+          Resume
+        </Button>
+      )}
     </div>
   );
 }

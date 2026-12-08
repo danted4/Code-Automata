@@ -224,7 +224,7 @@ impl LineParser for CodexParser {
                     .and_then(Value::as_str)
                     .map(String::from)
                     .or_else(|| self.last_error.clone());
-                out.push(Parsed::Result(self.failure(message)));
+                out.push(Parsed::Result(self.failure(message, true)));
             }
             _ => {}
         }
@@ -243,19 +243,25 @@ impl LineParser for CodexParser {
                     .iter()
                     .find(|l| auth::logged_out_text(Provider::Codex, l))
             })?;
-        Some(self.failure(Some((*message).clone())))
+        Some(self.failure(Some((*message).clone()), false))
     }
 }
 
 impl CodexParser {
-    fn failure(&self, message: Option<String>) -> ResultInfo {
+    /// A failed turn (`own`: Codex's own `turn.failed`, which may name an API refusal) or a line
+    /// read after it ended.
+    fn failure(&self, message: Option<String>, own: bool) -> ResultInfo {
         let rate_limit = message
             .as_deref()
             .and_then(|m| limits::codex_text(m, &limits::local_now()));
         let logged_out = rate_limit.is_none()
-            && message
-                .as_deref()
-                .is_some_and(|m| auth::logged_out_text(Provider::Codex, m));
+            && message.as_deref().is_some_and(|m| {
+                if own {
+                    auth::logged_out_result(Provider::Codex, m)
+                } else {
+                    auth::logged_out_text(Provider::Codex, m)
+                }
+            });
         ResultInfo {
             subtype: Some("turn_failed".into()),
             is_error: true,
