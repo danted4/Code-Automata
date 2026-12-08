@@ -20,7 +20,9 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import type { Phase } from '@/lib/api/types/Phase';
 import type { Task } from '@/lib/api/types/Task';
-import { PHASES } from '@/lib/task-view';
+import type { Provider } from '@/lib/api/types/Provider';
+import { loggedOutProviders, PHASES } from '@/lib/task-view';
+import { useProviderStore } from '@/store/provider-store';
 import { act, useTaskStore } from '@/store/task-store';
 import { useSyncStore } from '@/store/project-sync';
 import { useSidebarWidth } from '@/store/sidebar-store';
@@ -44,6 +46,16 @@ export function KanbanBoard() {
   const streamError = useSyncStore((s) => s.streamError);
   const [activeTask, setActiveTask] = useState<Task | null>(null);
   const sidebarWidth = useSidebarWidth();
+
+  // A task stopped for a login: its CLI is checked again when the window regains focus (the user
+  // coming back from logging in), so its card's Log in becomes Resume.
+  const waitingFor = loggedOutProviders(tasks).join(',');
+  useEffect(() => {
+    const store = useProviderStore.getState();
+    const providers = waitingFor ? (waitingFor.split(',') as Provider[]) : [];
+    store.setWatched(providers);
+    if (providers.length && !store.providers) void store.load();
+  }, [waitingFor]);
 
   // The connection's state as one toast at the bottom right, replaced as it changes and gone when
   // it is fine again. A refused project or tasks that cannot load are fatal and stay; connecting

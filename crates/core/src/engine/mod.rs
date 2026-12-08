@@ -1282,12 +1282,14 @@ impl Engine {
         Ok(paused)
     }
 
-    /// Continue a paused, interrupted, failed or rate-limited task. A dev subtask continues from its
-    /// partial work (in the same agent session when there is one); any other step starts again.
+    /// Continue a paused, interrupted, failed, rate-limited or logged-out task. A dev subtask
+    /// continues from its partial work (in the same agent session when there is one); any other
+    /// step starts again.
     ///
     /// Resuming a rate-limited task ("Resume now") forgets its CLI's limit, so the next run really
     /// tries instead of waiting again; only when the task still uses that CLI (one moved to another
-    /// CLI must not free the limited one for everyone else).
+    /// CLI must not free the limited one for everyone else). A logged-out task's CLI is checked
+    /// first: one still logged out is refused, rather than a run that would fail at once.
     pub async fn resume(&self, id: &str) -> Result<()> {
         if self.is_running(id) {
             let task = self.inner.load(id).await?;
@@ -1296,6 +1298,17 @@ impl Engine {
             }
             // A driver on its way out (for example after a pause): let it finish, then resume.
             self.settle(id, "resuming").await?;
+        }
+        let task = self.inner.load(id).await?;
+        if let Some(run) = task.run.as_ref().filter(|r| r.state == RunState::LoggedOut) {
+            let agent = task.agents.for_kind(run.kind);
+            let check = crate::agent::preflight::check_agent(agent, &self.inner.bins).await;
+            if check.logged_in == Some(false) {
+                return Err(CoreError::Invalid(format!(
+                    "{} is still logged out: log in first",
+                    crate::agent::provider_label(agent.provider)
+                )));
+            }
         }
         self.inner.cancel_wakeup(id);
         self.inner

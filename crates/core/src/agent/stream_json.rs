@@ -13,8 +13,10 @@
 
 use serde_json::Value;
 
+use super::auth;
 use super::limits::{self, RateLimit};
 use super::{AgentEvent, Denial, LineParser, Parsed, ResultInfo};
+use crate::task::Provider;
 
 /// Tool result summaries are cut to this many characters; the full text stays in the log.
 const SUMMARY_CHARS: usize = 300;
@@ -232,6 +234,21 @@ impl StreamJson {
             }),
             (true, None, false, _) => None,
         };
+        let provider = if self.amp {
+            Provider::Amp
+        } else {
+            Provider::Claude
+        };
+        let logged_out = is_error
+            && rate_limit.is_none()
+            && (msg.get("api_error_status").and_then(Value::as_u64) == Some(401)
+                || msg
+                    .get("api_error")
+                    .and_then(Value::as_str)
+                    .is_some_and(auth::claude_auth_error)
+                || text
+                    .as_deref()
+                    .is_some_and(|t| auth::logged_out_text(provider, t)));
         ResultInfo {
             subtype: msg.get("subtype").and_then(Value::as_str).map(String::from),
             is_error,
@@ -250,6 +267,7 @@ impl StreamJson {
                 .and_then(|n| u32::try_from(n).ok()),
             cost_usd: msg.get("total_cost_usd").and_then(Value::as_f64),
             rate_limit,
+            logged_out,
             denials: denials(msg),
         }
     }

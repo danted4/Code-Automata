@@ -34,6 +34,7 @@
 //! | `{"spawnChild": {"sleepMs", "pidFile"}}` | start a copy of this binary that sleeps for `sleepMs` (inheriting stdout) and write its pid; every platform |
 //! | `{"result": {"subtype", "text", "isError", "structured", "costUsd"}}` | the final result line (`costUsd`, default 0, is reported as Claude Code reports it: the session's running total; `denials` is passed through as `permission_denials`) |
 //! | `{"rateLimit": {"inSecs": n, "type", "text"}}` | Claude's usage-limit ending: a rejected `rate_limit_event` of `type` (default `five_hour`) resetting in `n` seconds (no `inSecs`: no reset time) and an error result saying `text` (default "You've hit your session limit") |
+//! | `{"loggedOut": {"text"}}` | Claude's ending without a login: an error result saying `text` (default "Not logged in · Please run /login") with `api_error` `no_credential` |
 //! | `{"exit": n}` | exit now with code n |
 //! | `{"hang": true}` | never finish |
 //!
@@ -311,6 +312,23 @@ fn run() -> i32 {
                 "result": text,
                 "session_id": session_id,
                 "num_turns": steps.len(),
+            }));
+        } else if let Some(logged_out) = step.get("loggedOut") {
+            // Claude Code's ending without a login, as captured (`claude-logged-out.ndjson`).
+            let text = logged_out
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("Not logged in · Please run /login");
+            emit(&json!({
+                "type": "result",
+                "subtype": "success",
+                "is_error": true,
+                "result": text,
+                "api_error": "no_credential",
+                "api_error_status": null,
+                "session_id": session_id,
+                "num_turns": steps.len(),
+                "total_cost_usd": 0,
             }));
         } else if let Some(code) = step.get("exit").and_then(Value::as_i64) {
             return i32::try_from(code).unwrap_or(1);

@@ -29,6 +29,8 @@ import {
   type TaskStatus,
 } from '@/lib/task-view';
 import { runTaskAction } from '@/store/task-actions';
+import { useProjectStore } from '@/store/project-store';
+import { startLogin, useIsReady } from '@/store/provider-store';
 import { useSyncStore } from '@/store/project-sync';
 import { useTaskViewStore, type TaskView } from '@/store/task-view-store';
 
@@ -106,7 +108,9 @@ export function TaskCard({ task }: { task: Task }) {
 
   const status = taskStatus(task);
   const chips = repoChips(task);
-  const action = primaryAction(status);
+  const isReady = useIsReady();
+  const projectPath = useProjectStore((s) => s.projectPath);
+  const action = primaryAction(status, isReady);
   const badge = statusBadge(status);
   const rework = reworkLabel(task, reworkLimit);
   const dev = progress(task, 'dev');
@@ -123,6 +127,11 @@ export function TaskCard({ task }: { task: Task }) {
         return setView('decision');
       case 'human_review':
         return setView('review');
+      case 'log_in':
+        // In a browser the details show the command to run.
+        if (status.kind === 'logged_out' && (await startLogin(status.provider, projectPath)))
+          return;
+        return setView('details');
       case null:
         return;
     }
@@ -266,6 +275,18 @@ export function TaskCard({ task }: { task: Task }) {
           {status.kind === 'interrupted' && (
             <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
               Stopped when the app closed. Resume continues where it left off.
+            </p>
+          )}
+          {status.kind === 'logged_out' && (
+            <p
+              data-testid="task-logged-out"
+              className="text-xs line-clamp-3"
+              style={{ color: 'var(--color-warning)' }}
+              title={status.error}
+            >
+              {action === 'resume'
+                ? `${PROVIDER_LABELS[status.provider] ?? status.provider} is logged in again. Resume continues the same session.`
+                : status.error}
             </p>
           )}
           {rework && (

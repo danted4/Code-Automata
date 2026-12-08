@@ -6,12 +6,14 @@
  * returns from the terminal, and on "Check again".
  */
 
+import { toast } from 'sonner';
 import { create } from 'zustand';
 
 import { api, errorMessage } from '@/lib/api';
 import type { Provider } from '@/lib/api/types/Provider';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
 import { readiness } from '@/lib/agent-form';
+import { native } from '@/lib/native';
 
 interface ProviderStore {
   /** Null until the first list has loaded. */
@@ -37,6 +39,29 @@ interface ProviderStore {
 export function isReady(providers: ProviderInfo[] | null, provider: Provider | null): boolean {
   const info = providers?.find((p) => p.provider === provider);
   return info ? readiness(info.preflight).ready : false;
+}
+
+/** `isReady` over the store's list, for a component that re-renders when the list changes. */
+export function useIsReady(): (provider: Provider | null) => boolean {
+  const providers = useProviderStore((s) => s.providers);
+  return (provider) => isReady(providers, provider);
+}
+
+/**
+ * Log a CLI in from the app: a terminal running its login, then the CLI is checked again each
+ * time the window regains focus. False when there is no terminal to open here (a plain browser:
+ * show the command instead) or it could not be opened (said in a toast).
+ */
+export async function startLogin(provider: Provider, projectPath: string | null): Promise<boolean> {
+  const open = native?.loginInTerminal;
+  if (!open || !projectPath) return false;
+  const result = await open(provider, projectPath);
+  if (!result.success) {
+    toast.error(result.error ?? 'The terminal could not be opened.');
+    return false;
+  }
+  useProviderStore.getState().watchLogin(provider);
+  return true;
 }
 
 /** The CLIs to check again when the window regains focus. */

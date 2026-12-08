@@ -5,6 +5,7 @@ import type { Task } from '@/lib/api/types/Task';
 import {
   ACTION_LABELS,
   agentLines,
+  loggedOutProviders,
   primaryAction,
   progress,
   rateLimitText,
@@ -81,6 +82,30 @@ describe('taskStatus and primaryAction', () => {
     expect(primaryAction(limited)).toBe('resume_now');
     expect(ACTION_LABELS.resume_now).toBe('Resume now');
     expect(statusBadge(limited).label).toBe('Rate-limited');
+  });
+
+  it('offers Log in for a logged-out run until its CLI is ready, then Resume', () => {
+    const t = task({ phase: 'in_progress', subtasks: [sub({})] });
+    const out = taskStatus({
+      ...t,
+      run: run({ state: 'logged_out', provider: 'codex', error: 'Codex is logged out: 401' }),
+    });
+    expect(out).toEqual({
+      kind: 'logged_out',
+      provider: 'codex',
+      error: 'Codex is logged out: 401',
+    });
+    expect(primaryAction(out)).toBe('log_in');
+    expect(primaryAction(out, (p) => p === 'codex')).toBe('resume');
+    expect(primaryAction(out, (p) => p === 'claude')).toBe('log_in');
+    expect(ACTION_LABELS.log_in).toBe('Log in');
+    expect(statusBadge(out).label).toBe('Logged out');
+    // A run that recorded no CLI is the phase's agent's.
+    const noProvider = taskStatus({ ...t, run: run({ state: 'logged_out' }) });
+    expect(noProvider.kind === 'logged_out' && noProvider.provider).toBe('claude');
+    expect(
+      loggedOutProviders([{ ...t, run: run({ state: 'logged_out', provider: 'codex' }) }, t])
+    ).toEqual(['codex']);
   });
 
   it('says when a rate-limited task resumes, naming the day when it is not today', () => {
@@ -204,7 +229,13 @@ describe('reworkLabel and progress', () => {
       });
     expect(progress(run('dev-2', 'dev', 'running'), 'dev').running).toBe('working');
     expect(progress(run('dev-2', 'dev', 'running'), 'qa').running).toBeNull();
-    for (const state of ['paused', 'interrupted', 'failed', 'rate_limited'] as const) {
+    for (const state of [
+      'paused',
+      'interrupted',
+      'failed',
+      'rate_limited',
+      'logged_out',
+    ] as const) {
       expect(progress(run('dev-2', 'dev', state), 'dev').running).toBe('stopped');
     }
     // A recorded run is no run.

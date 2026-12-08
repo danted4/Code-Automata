@@ -8,6 +8,7 @@
 //! refused. A run with no `result` event crashed, timed out or was stopped.
 
 pub mod amp;
+pub mod auth;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
@@ -179,6 +180,8 @@ pub enum OutcomeKind {
         /// Whom else the limit holds back.
         scope: limits::LimitScope,
     },
+    /// The CLI is not logged in, or its login expired: the user logs in and resumes.
+    LoggedOut { message: String },
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -328,6 +331,8 @@ pub struct ResultInfo {
     pub cost_usd: Option<f64>,
     /// The run ended because the CLI's usage limit was reached (see `limits`).
     pub rate_limit: Option<limits::RateLimit>,
+    /// The run ended because the CLI is not logged in (see `auth`); a usage limit wins.
+    pub logged_out: bool,
     /// Tool calls the CLI's permission check refused (Claude Code reports them).
     pub denials: Vec<Denial>,
 }

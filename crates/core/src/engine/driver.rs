@@ -1170,6 +1170,13 @@ async fn handle_stop(ctx: &Ctx<'_>, outcome: &Outcome) -> Result<bool> {
             "the agent exited without finishing (exit code {})",
             exit_code.map_or("unknown".into(), |c| c.to_string())
         ),
+        OutcomeKind::LoggedOut { message } => {
+            // The session is kept: once the user has logged in, Resume continues it.
+            let name = crate::agent::provider_label(ctx.agent.provider);
+            let message = format!("{name} is logged out: {}", message.trim());
+            set_run_state(ctx, RunState::LoggedOut, Some(&message)).await?;
+            return Ok(false);
+        }
         OutcomeKind::RateLimited {
             resets_at,
             message,

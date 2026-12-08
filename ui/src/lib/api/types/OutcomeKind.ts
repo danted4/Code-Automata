@@ -5,4 +5,4 @@ export type OutcomeKind = { "kind": "completed" } | { "kind": "agent_error", mes
 /**
  * Whom else the limit holds back.
  */
-scope: LimitScope, };
+scope: LimitScope, } | { "kind": "logged_out", message: string, };

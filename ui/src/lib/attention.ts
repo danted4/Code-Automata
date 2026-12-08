@@ -5,10 +5,12 @@
  */
 
 import type { Task } from '@/lib/api/types/Task';
+import { PROVIDER_LABELS, RUN_PHASE } from '@/lib/task-view';
 
-export type Attention = 'reply' | 'plan_approval' | 'decision' | 'human_review';
+export type Attention = 'login' | 'reply' | 'plan_approval' | 'decision' | 'human_review';
 
 export const ATTENTION_TEXT: Record<Attention, string> = {
+  login: 'An agent is logged out',
   reply: 'The planner asked a question',
   plan_approval: 'The plan is ready for your approval',
   decision: 'Review needs your decision',
@@ -20,6 +22,7 @@ export function attention(task: Task): Attention | null {
   // A diagram fix runs while the plan stays reviewable: it still waits for approval.
   const fixing =
     task.phase === 'planning' && p.stage === 'plan_ready' && (p.diagramFix ?? []).length > 0;
+  if (task.run?.state === 'logged_out') return 'login';
   if (task.run && !fixing) return null;
   switch (task.phase) {
     case 'planning':
@@ -41,6 +44,7 @@ export function attention(task: Task): Attention | null {
 
 /** The task dialog where each kind of waiting is answered (`store/task-view-store.ts`). */
 export const ATTENTION_VIEW: Record<Attention, string> = {
+  login: 'details',
   reply: 'discussion',
   plan_approval: 'plan',
   decision: 'decision',
@@ -65,5 +69,13 @@ export function attentionToast(
   if (onScreen?.taskId === next.id && now === 'plan_approval' && onScreen.view === 'discussion') {
     return null;
   }
-  return { title: ATTENTION_TEXT[now], description: next.title };
+  return { title: attentionText(next, now), description: next.title };
+}
+
+/** The toast's words, naming the CLI a task waits to be logged in (as `Attention::text`). */
+export function attentionText(task: Task, kind: Attention): string {
+  if (kind !== 'login') return ATTENTION_TEXT[kind];
+  const run = task.run;
+  const provider = run?.provider ?? (run ? task.agents[RUN_PHASE[run.kind]].provider : null);
+  return provider ? `${PROVIDER_LABELS[provider] ?? provider} is logged out` : ATTENTION_TEXT.login;
 }

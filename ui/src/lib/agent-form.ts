@@ -129,7 +129,8 @@ export function agentLockedReason(run: Run | null | undefined): string | null {
     case 'failed':
       return 'The agent cannot change while a failed step is waiting to be retried.';
     case 'rate_limited':
-      return null; // a task waiting out one CLI's limit may move to another
+    case 'logged_out':
+      return null; // a task waiting on one CLI may move to another
     case 'done':
       return 'The agent cannot change while a step is still being recorded.';
   }

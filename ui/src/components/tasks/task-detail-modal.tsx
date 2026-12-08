@@ -29,6 +29,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
+import type { Provider } from '@/lib/api/types/Provider';
 import type { Task } from '@/lib/api/types/Task';
 import type { RepoChanges } from '@/lib/api/types/RepoChanges';
 import { ROOT_REPO, worktreePath } from '@/lib/review-summary';
@@ -40,6 +41,7 @@ import {
   primaryAction,
   progress,
   agentLines,
+  PROVIDER_LABELS,
   rateLimitText,
   reworkLabel,
   statusBadge,
@@ -59,6 +61,8 @@ import {
 import { useSyncStore } from '@/store/project-sync';
 import { act, useTask } from '@/store/task-store';
 import { isCommand, runTaskAction } from '@/store/task-actions';
+import { useIsReady, useProviderStore } from '@/store/provider-store';
+import { LoginActions } from './agent-grid';
 import { EditTaskModal } from './edit-task-modal';
 import type { TaskModalProps } from './modal-props';
 import { PlanMarkdown } from './plan-markdown';
@@ -83,10 +87,11 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const [tab, setTab] = useState<DetailTab>(() => (task ? defaultTab(task) : 'runs'));
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const isReady = useIsReady();
   if (!task) return null;
 
   const status = taskStatus(task);
-  const action = primaryAction(status);
+  const action = primaryAction(status, isReady);
   const badge = statusBadge(status);
   const rework = reworkLabel(task, reworkLimit);
   const hint = actionHint(action);
@@ -204,6 +209,13 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
               {status.error}. {rateLimitText(status.resumesAt, status.estimated)} on its own;
               “Resume now” tries straight away.
             </p>
+          )}
+          {status.kind === 'logged_out' && (
+            <LoggedOutPanel
+              provider={status.provider}
+              error={status.error}
+              ready={action === 'resume'}
+            />
           )}
           {status.kind === 'interrupted' && (
             <p data-testid="task-detail-interrupted" className="text-xs" style={secondary}>
@@ -365,6 +377,7 @@ const HALTED_LABELS: Record<string, string> = {
   interrupted: 'Interrupted on this subtask',
   failed: 'Failed on this subtask',
   rate_limited: 'Waiting for the usage limit on this subtask',
+  logged_out: 'Waiting for a login on this subtask',
 };
 
 function SubtaskItem({
@@ -713,6 +726,37 @@ function ReviewTab({ task }: { task: Task }) {
         <FindingsList findings={review.findings ?? []} empty="No findings so far." />
         <DenialsNote task={task} />
       </section>
+    </div>
+  );
+}
+
+/**
+ * A run stopped because its CLI is not logged in: the CLI's message, then Log in (a terminal in the
+ * app, the command to copy in a browser) and Check again, or, once the CLI is ready, a word that
+ * Resume continues the same session.
+ */
+function LoggedOutPanel({
+  provider,
+  error,
+  ready,
+}: {
+  provider: Provider;
+  error: string;
+  ready: boolean;
+}) {
+  const info = useProviderStore((s) => s.providers?.find((p) => p.provider === provider));
+  const pending = useProviderStore((s) => s.pending.includes(provider));
+  useEffect(() => {
+    if (!useProviderStore.getState().providers) void useProviderStore.getState().load();
+  }, []);
+  return (
+    <div data-testid="task-detail-logged-out" className="space-y-1.5 text-xs" style={secondary}>
+      <p>
+        {ready
+          ? `${PROVIDER_LABELS[provider] ?? provider} is logged in again. Resume continues the same session.`
+          : `${error}. Log in, then Resume continues the same session; or change this phase's agent.`}
+      </p>
+      {!ready && info && <LoginActions info={info} pending={pending} />}
     </div>
   );
 }

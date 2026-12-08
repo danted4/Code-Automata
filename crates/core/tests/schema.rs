@@ -515,6 +515,29 @@ async fn a_schema_3_file_gets_its_findings_as_a_ledger() {
 }
 
 #[tokio::test]
+async fn a_logged_out_run_is_resumable_and_has_no_reset_time() {
+    assert_refused(
+        |t| {
+            let run = t.run.as_mut().unwrap();
+            run.state = RunState::LoggedOut;
+            run.resets_at = Some(1_764_000_000);
+        },
+        "a logged-out run with a reset time",
+    )
+    .await;
+    let (_repo, project, store, id) = store_with_example().await;
+    let task = store
+        .update(&id, |t| {
+            t.run.as_mut().unwrap().state = RunState::LoggedOut;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(task.run.unwrap().state.is_resumable());
+    assert_eq!(read_task_json(&project, &id)["run"]["state"], "logged_out");
+}
+
+#[tokio::test]
 async fn only_a_rate_limited_run_has_a_reset_time() {
     assert_refused(
         |t| t.run.as_mut().unwrap().resets_at = Some(1_764_000_000),

@@ -55,6 +55,8 @@ export function outcomeProblem(outcome: Outcome): string | null {
       return outcome.exitCode == null ? 'Crashed' : `Crashed (exit code ${outcome.exitCode})`;
     case 'rate_limited':
       return outcome.message ? `Usage limit: ${outcome.message}` : 'Usage limit';
+    case 'logged_out':
+      return outcome.message ? `Not logged in: ${outcome.message}` : 'Not logged in';
   }
 }
 

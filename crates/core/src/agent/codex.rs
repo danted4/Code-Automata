@@ -26,12 +26,12 @@
 
 use serde_json::{Value, json};
 
-use super::limits;
 use super::mcp::{self, RunFile, toml_string};
 use super::stream_json::summarize;
 use super::{
     Access, AgentEvent, CommandSpec, LineParser, Parsed, ResultInfo, RunRequest, option_bool,
 };
+use super::{auth, limits};
 use crate::error::{CoreError, Result};
 use crate::task::Provider;
 
@@ -213,6 +213,7 @@ impl LineParser for CodexParser {
                     turns: None,
                     cost_usd: None,
                     rate_limit: None,
+                    logged_out: false,
                     denials: Vec::new(),
                 }));
             }
@@ -230,15 +231,19 @@ impl LineParser for CodexParser {
         out
     }
 
-    /// A run that ended on an `error` line without a turn result (a usage limit can).
+    /// A run that ended on an `error` line without a turn result (a usage limit can, and so can
+    /// a missing or expired login).
     fn finish(&mut self, stderr_tail: &[String]) -> Option<ResultInfo> {
-        let message = self
-            .last_error
+        let lines: Vec<&String> = self.last_error.iter().chain(stderr_tail).collect();
+        let message = lines
             .iter()
-            .chain(stderr_tail)
-            .find(|l| limits::codex_text(l, &limits::local_now()).is_some())?
-            .clone();
-        Some(self.failure(Some(message)))
+            .find(|l| limits::codex_text(l, &limits::local_now()).is_some())
+            .or_else(|| {
+                lines
+                    .iter()
+                    .find(|l| auth::logged_out_text(Provider::Codex, l))
+            })?;
+        Some(self.failure(Some((*message).clone())))
     }
 }
 
@@ -247,12 +252,17 @@ impl CodexParser {
         let rate_limit = message
             .as_deref()
             .and_then(|m| limits::codex_text(m, &limits::local_now()));
+        let logged_out = rate_limit.is_none()
+            && message
+                .as_deref()
+                .is_some_and(|m| auth::logged_out_text(Provider::Codex, m));
         ResultInfo {
             subtype: Some("turn_failed".into()),
             is_error: true,
             text: message,
             session_id: self.thread.clone(),
             rate_limit,
+            logged_out,
             ..ResultInfo::default()
         }
     }

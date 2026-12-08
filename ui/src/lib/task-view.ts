@@ -4,6 +4,8 @@
  */
 
 import type { Phase } from '@/lib/api/types/Phase';
+import type { Provider } from '@/lib/api/types/Provider';
+import type { RunKind } from '@/lib/api/types/RunKind';
 import type { RunState } from '@/lib/api/types/RunState';
 import type { Subtask } from '@/lib/api/types/Subtask';
 import type { Task } from '@/lib/api/types/Task';
@@ -33,6 +35,8 @@ export type TaskStatus =
    * CLI gave no reset time, so that is a retry.
    */
   | { kind: 'rate_limited'; resumesAt: number; estimated: boolean; error: string }
+  /** The CLI is not logged in (or its login expired): the user logs in, then resumes. */
+  | { kind: 'logged_out'; provider: Provider; error: string }
   /** The planning discussion waits for the user's reply. */
   | { kind: 'needs_reply' }
   | { kind: 'needs_plan_review' }
@@ -49,6 +53,7 @@ export type PrimaryAction =
   | 'resume'
   | 'retry'
   | 'resume_now'
+  | 'log_in'
   | 'discuss'
   | 'review_plan'
   | 'decide'
@@ -103,6 +108,12 @@ export function taskStatus(task: Task): TaskStatus {
           estimated: run.resetEstimated ?? false,
           error: run.error || 'The agent hit its usage limit.',
         };
+      case 'logged_out':
+        return {
+          kind: 'logged_out',
+          provider: run.provider ?? task.agents[RUN_PHASE[run.kind]].provider,
+          error: run.error || 'The agent is not logged in.',
+        };
       case 'done':
         break; // a finished run record is not left behind; treat as no run
     }
@@ -121,8 +132,17 @@ export function taskStatus(task: Task): TaskStatus {
   return { kind: 'ready' };
 }
 
-export function primaryAction(status: TaskStatus): PrimaryAction {
+/**
+ * The card's one action. A logged-out task offers Log in until its CLI checks ready (`ready`, from
+ * the shared CLI store), then Resume.
+ */
+export function primaryAction(
+  status: TaskStatus,
+  ready: (provider: Provider) => boolean = () => false
+): PrimaryAction {
   switch (status.kind) {
+    case 'logged_out':
+      return ready(status.provider) ? 'resume' : 'log_in';
     case 'working':
       return 'pause';
     case 'paused':
@@ -152,6 +172,7 @@ export const ACTION_LABELS: Record<Exclude<PrimaryAction, null>, string> = {
   resume: 'Resume',
   retry: 'Retry',
   resume_now: 'Resume now',
+  log_in: 'Log in',
   discuss: 'Continue discussion',
   review_plan: 'Review plan',
   decide: 'Decide',
@@ -203,10 +224,29 @@ function runningAs(state: RunState): Progress['running'] {
     case 'interrupted':
     case 'failed':
     case 'rate_limited':
+    case 'logged_out':
       return 'stopped';
     case 'done':
       return null;
   }
+}
+
+/** Which phase's agent a run of each kind uses (`PhaseAgents::for_kind`). */
+export const RUN_PHASE: Record<RunKind, 'planning' | 'dev' | 'qa'> = {
+  plan: 'planning',
+  subtask_gen: 'planning',
+  dev: 'dev',
+  qa: 'qa',
+  checks: 'qa',
+};
+
+/** The CLIs that tasks stopped for a login wait for, each once, sorted. */
+export function loggedOutProviders(tasks: Task[]): Provider[] {
+  const providers = tasks.flatMap((t) => {
+    const status = taskStatus(t);
+    return status.kind === 'logged_out' ? [status.provider] : [];
+  });
+  return [...new Set(providers)].sort();
 }
 
 /** Whether the task has an agent or the checks working right now. */
@@ -248,6 +288,8 @@ export function statusBadge(status: TaskStatus): { label: string; bg: string } {
       return { label: 'Failed', bg: 'var(--color-status-blocked)' };
     case 'rate_limited':
       return { label: 'Rate-limited', bg: 'var(--color-warning)' };
+    case 'logged_out':
+      return { label: 'Logged out', bg: 'var(--color-warning)' };
     case 'needs_reply':
       return { label: 'Your turn', bg: 'var(--color-info)' };
     case 'needs_plan_review':

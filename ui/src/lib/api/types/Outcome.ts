@@ -33,4 +33,4 @@ leftRunning?: Array<string>, } & ({ "kind": "completed" } | { "kind": "agent_err
 /**
  * Whom else the limit holds back.
  */
-scope: LimitScope, });
+scope: LimitScope, } | { "kind": "logged_out", message: string, });

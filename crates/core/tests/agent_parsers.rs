@@ -446,3 +446,87 @@ fn a_live_claude_run_with_a_refused_call_reports_it() {
     assert_eq!(r.denials[0].tool, "Bash");
     assert_eq!(r.denials[0].input, "echo hello > out.txt");
 }
+
+#[test]
+fn a_claude_run_without_a_login_says_so() {
+    // Captured from Claude Code 2.1.339 with an empty CLAUDE_CONFIG_DIR, trimmed.
+    let r = parse("claude-logged-out", StreamJson::default())
+        .result
+        .unwrap();
+    assert!(!r.succeeded());
+    assert!(r.logged_out);
+    assert!(r.rate_limit.is_none());
+    assert_eq!(r.text.as_deref(), Some("Not logged in · Please run /login"));
+}
+
+#[test]
+fn expired_logins_and_missing_ones_are_told_from_other_errors() {
+    use ca_core::agent::codex::CodexParser;
+    use ca_core::agent::gemini::GeminiParser;
+    let line = |v: serde_json::Value| v.to_string();
+    // Claude: an expired token is an API 401.
+    let mut claude = StreamJson::default();
+    let expired = claude.parse(&line(serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": true,
+        "result": "API Error: 401 OAuth token has expired. Please run /login",
+        "api_error_status": 401
+    })));
+    let Some(Parsed::Result(r)) = expired.into_iter().next() else {
+        panic!("no result")
+    };
+    assert!(r.logged_out);
+    // A usage limit is not a login.
+    let mut claude = StreamJson::default();
+    let limit = claude.parse(&line(serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": true,
+        "result": "You've hit your session limit · resets 3pm"
+    })));
+    let Some(Parsed::Result(r)) = limit.into_iter().next() else {
+        panic!("no result")
+    };
+    assert!(!r.logged_out);
+    assert!(r.rate_limit.is_some());
+    // An ordinary error is neither.
+    let mut claude = StreamJson::default();
+    let plain = claude.parse(&line(serde_json::json!({
+        "type": "result", "subtype": "error_during_execution", "is_error": true,
+        "result": "Something broke"
+    })));
+    let Some(Parsed::Result(r)) = plain.into_iter().next() else {
+        panic!("no result")
+    };
+    assert!(!r.logged_out);
+    // Codex: a failed turn, and an error line without one.
+    let mut codex = CodexParser::default();
+    let failed = codex.parse(&line(serde_json::json!({
+        "type": "turn.failed", "error": { "message": "unexpected status 401 Unauthorized" }
+    })));
+    let Some(Parsed::Result(r)) = failed.into_iter().next() else {
+        panic!("no result")
+    };
+    assert!(r.logged_out);
+    let r = CodexParser::default()
+        .finish(&["Error: Not logged in".to_string()])
+        .unwrap();
+    assert!(r.logged_out);
+    assert!(CodexParser::default().finish(&["boom".into()]).is_none());
+    // Cursor reports it on stderr; Gemini's missing sign-in is a login too.
+    let r = CursorParser::default()
+        .finish(&["Error: Authentication required. Please run 'agent login'".to_string()])
+        .unwrap();
+    assert!(r.logged_out);
+    let r = GeminiParser::default()
+        .finish(&["Please set an Auth method in your settings.json".to_string()])
+        .unwrap();
+    assert!(r.logged_out);
+    // Amp's error field.
+    let mut amp = StreamJson::amp();
+    let out = amp.parse(&line(serde_json::json!({
+        "type": "result", "subtype": "error_during_execution", "is_error": true,
+        "error": "Not logged in. Run `amp login`."
+    })));
+    let Some(Parsed::Result(r)) = out.into_iter().next() else {
+        panic!("no result")
+    };
+    assert!(r.logged_out);
+}

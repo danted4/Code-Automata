@@ -2637,6 +2637,67 @@ async fn a_usage_limit_holds_every_task_on_that_cli_until_the_reset_then_resumes
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_logged_out_run_waits_for_the_user_then_resumes_its_session() {
+    let env = Env::new().await;
+    let engine = env.engine().await;
+    let agent = env.agent(
+        1,
+        vec![
+            json!({ "whenPrompt": "(dev-1)", "onceFile": env.once("logged-out"), "steps": [
+                { "text": "working" },
+                { "loggedOut": {} }
+            ]}),
+        ],
+    );
+    let task = engine.create_task("Alpha", "", agent, false).await.unwrap();
+    engine.start(&task.id).await.unwrap();
+
+    let halted = wait_state(&engine, &task.id, RunState::LoggedOut).await;
+    let runs = env.records().len();
+    let run = halted.run.as_ref().unwrap();
+    assert_eq!(run.kind, RunKind::Dev);
+    assert!(run.session_id.is_some(), "the session is kept: {run:?}");
+    assert!(
+        run.error
+            .as_deref()
+            .unwrap()
+            .starts_with("Mock is logged out: Not logged in"),
+        "{run:?}"
+    );
+    assert_eq!(
+        halted.attention(),
+        Some(ca_core::task::Attention::Login(ca_core::Provider::Mock))
+    );
+    assert_eq!(
+        ca_core::task::Attention::Login(ca_core::Provider::Claude).text(),
+        "Claude Code is logged out"
+    );
+    // Nothing retries on its own, and the resumed session is not thrown away for a fresh one.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let still = TaskStore::new(engine.project())
+        .load(&task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        still.run.as_ref().map(|r| r.state),
+        Some(RunState::LoggedOut)
+    );
+    assert_eq!(env.records().len(), runs, "another run started");
+
+    engine.resume(&task.id).await.unwrap();
+    let done = wait_phase(&engine, &task.id, Phase::HumanReview).await;
+    assert!(done.run.is_none(), "{:?}", done.run);
+    assert!(
+        env.records()
+            .iter()
+            .skip(runs)
+            .any(|r| r["resume"] == json!(true) || r["args"].to_string().contains("--resume")),
+        "the subtask did not continue its session"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn pausing_a_rate_limited_task_stops_it_resuming_on_its_own() {
     let env = Env::new().await;
     let limits = Arc::new(RateLimits::default());

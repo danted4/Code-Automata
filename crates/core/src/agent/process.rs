@@ -488,6 +488,7 @@ impl Supervisor {
                         message,
                         scope: limit.scope.clone(),
                     },
+                    None if info.logged_out => OutcomeKind::LoggedOut { message },
                     None => OutcomeKind::AgentError { message },
                 }
             }
