@@ -625,3 +625,28 @@ fn only_claude_code_reports_a_running_session_total() {
         assert!(!reports_session_total(p), "{p:?} would be counted per run");
     }
 }
+
+#[test]
+fn a_resumed_session_takes_a_changed_model_except_on_amp() {
+    // An edit on a halted step keeps its session only where the resumed run passes the model.
+    for (provider, flag) in [
+        (Provider::Claude, "--model"),
+        (Provider::Codex, "-m"),
+        (Provider::Gemini, "-m"),
+        (Provider::Cursor, "--model"),
+    ] {
+        let mut agent = AgentConfig::new(provider);
+        agent.model = Some("next-model".into());
+        let mut req = request(agent);
+        req.resume = Some("5b0c1d2e-3f40-4a51-b627-38394a5b6c7d".into());
+        let spec = build(&req);
+        assert_eq!(value_after(&spec, flag), Some("next-model"), "{provider:?}");
+        assert!(ca_core::agent::capabilities(provider).model_on_resume);
+    }
+    let mut amp = AgentConfig::new(Provider::Amp);
+    amp.model = Some("next-model".into());
+    let mut req = request(amp);
+    req.resume = Some("T-1".into());
+    assert!(!build(&req).args.iter().any(|a| a == "next-model"));
+    assert!(!ca_core::agent::capabilities(Provider::Amp).model_on_resume);
+}

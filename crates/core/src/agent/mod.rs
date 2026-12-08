@@ -231,6 +231,9 @@ pub struct Capabilities {
     pub structured_output: bool,
     /// `resume` continues the previous session.
     pub resume: bool,
+    /// A resumed session takes the model (and effort) the run passes; Amp's thread keeps the ones
+    /// it started with, so a changed model needs a fresh one.
+    pub model_on_resume: bool,
 }
 
 pub fn capabilities(provider: Provider) -> Capabilities {
@@ -241,18 +244,21 @@ pub fn capabilities(provider: Provider) -> Capabilities {
             enforced_review: false,
             structured_output: true,
             resume: true,
+            model_on_resume: true,
         },
         Provider::Cursor => Capabilities {
             enforced_read_only: true,
             enforced_review: false,
             structured_output: false,
             resume: true,
+            model_on_resume: true,
         },
         Provider::Amp => Capabilities {
             enforced_read_only: false,
             enforced_review: false,
             structured_output: false,
             resume: true,
+            model_on_resume: false,
         },
         Provider::Codex => Capabilities {
             // The read-only OS sandbox.
@@ -260,6 +266,7 @@ pub fn capabilities(provider: Provider) -> Capabilities {
             enforced_review: false,
             structured_output: true,
             resume: true,
+            model_on_resume: true,
         },
         Provider::Gemini => Capabilities {
             // Headless, a tool that needs approval is refused.
@@ -267,12 +274,14 @@ pub fn capabilities(provider: Provider) -> Capabilities {
             enforced_review: false,
             structured_output: false,
             resume: true,
+            model_on_resume: true,
         },
         Provider::Mock => Capabilities {
             enforced_read_only: false,
             enforced_review: false,
             structured_output: true,
             resume: true,
+            model_on_resume: true,
         },
     }
 }

@@ -1983,7 +1983,7 @@ async fn triage_broken_discards_the_partial_work_and_redoes_the_subtask() {
 // Round-1 review regressions ----------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_session_resume_starts_fresh_next_time_and_the_agent_cannot_change_mid_step() {
+async fn a_failed_session_resume_starts_fresh_next_time_and_a_halted_step_takes_agent_edits() {
     let env = Env::new().await;
     let agent = env.agent(
         1,
@@ -1996,7 +1996,7 @@ async fn a_failed_session_resume_starts_fresh_next_time_and_the_agent_cannot_cha
     );
     let engine = env.engine().await;
     let task = engine
-        .create_task("Session", "", agent, false)
+        .create_task("Session", "", agent.clone(), false)
         .await
         .unwrap();
     engine.start(&task.id).await.unwrap();
@@ -2029,10 +2029,19 @@ async fn a_failed_session_resume_starts_fresh_next_time_and_the_agent_cannot_cha
         "agents".into(),
         json!({ "planning": cursor, "dev": cursor, "qa": cursor }),
     );
-    assert!(
-        engine.patch_task(&task.id, &patch).await.is_err(),
-        "switching agent under a halted step must be refused"
+    let moved = engine.patch_task(&task.id, &patch).await.unwrap();
+    assert_eq!(moved.agents.dev.provider, Provider::Cursor);
+    assert_eq!(
+        moved.run.as_ref().map(|r| r.state),
+        Some(RunState::Paused),
+        "an edit does not resume a paused step"
     );
+    // And back, for the rest of this test.
+    patch.insert(
+        "agents".into(),
+        serde_json::to_value(ca_core::task::PhaseAgents::same(agent)).unwrap(),
+    );
+    engine.patch_task(&task.id, &patch).await.unwrap();
 
     // Resume on the stored session fails...
     engine.resume(&task.id).await.unwrap();
@@ -2633,6 +2642,93 @@ async fn a_usage_limit_holds_every_task_on_that_cli_until_the_reset_then_resumes
             && r["prompt"].as_str().unwrap().contains("Alpha")
             || r["args"].to_string().contains("--resume")),
         "no resumed invocation"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_working_phase_keeps_its_agent_and_a_logged_out_step_moves_at_once() {
+    let env = Env::new().await;
+    let engine = env.engine().await;
+    let agent = env.agent(
+        1,
+        vec![
+            hang_once(&env, "(dev-1)", vec![]),
+            json!({ "whenPrompt": "You were interrupted", "onceFile": env.once("out"), "steps": [
+                { "loggedOut": {} }
+            ]}),
+        ],
+    );
+    let task = engine
+        .create_task("Phases", "", agent.clone(), false)
+        .await
+        .unwrap();
+    engine.start(&task.id).await.unwrap();
+    wait_for(
+        &TaskStore::new(engine.project()),
+        &task.id,
+        "dev-1 running",
+        |t| {
+            t.run
+                .as_ref()
+                .is_some_and(|r| r.kind == RunKind::Dev && r.pid.is_some())
+        },
+    )
+    .await;
+
+    let patch = |agents: ca_core::task::PhaseAgents| {
+        let mut p = serde_json::Map::new();
+        p.insert("agents".into(), serde_json::to_value(agents).unwrap());
+        p
+    };
+    let mut reviewer = agent.clone();
+    reviewer.model = Some("mock-review".into());
+    let mut qa_only = ca_core::task::PhaseAgents::same(agent.clone());
+    qa_only.qa = reviewer.clone();
+    let edited = engine
+        .patch_task(&task.id, &patch(qa_only.clone()))
+        .await
+        .unwrap();
+    assert_eq!(edited.agents.qa.model.as_deref(), Some("mock-review"));
+    assert_eq!(
+        edited.run.as_ref().map(|r| r.state),
+        Some(RunState::Running)
+    );
+
+    let mut dev_too = qa_only.clone();
+    dev_too.dev = reviewer;
+    let refused = engine
+        .patch_task(&task.id, &patch(dev_too))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("development agent cannot change"),
+        "{refused}"
+    );
+
+    // The hung run is stopped; the resumed one finds the CLI logged out.
+    engine.pause(&task.id).await.unwrap();
+    engine.resume(&task.id).await.unwrap();
+    wait_state(&engine, &task.id, RunState::LoggedOut).await;
+    // Moving development to another CLI goes on at once (here one that is not installed).
+    let mut other = qa_only;
+    other.dev = AgentConfig::new(Provider::Cursor);
+    engine.patch_task(&task.id, &patch(other)).await.unwrap();
+    let moved = wait_for(
+        &TaskStore::new(engine.project()),
+        &task.id,
+        "the step to move",
+        |t| {
+            t.run.as_ref().is_some_and(|r| {
+                r.state == RunState::Failed && r.provider == Some(Provider::Cursor)
+            })
+        },
+    )
+    .await;
+    assert!(
+        moved.run.as_ref().unwrap().session_id.is_none(),
+        "another CLI got the old session"
     );
 }
 
