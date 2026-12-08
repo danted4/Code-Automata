@@ -29,6 +29,7 @@ function info(provider: 'claude' | 'codex', over: Partial<Preflight> = {}): Prov
   return {
     provider,
     label: provider === 'claude' ? 'Claude Code' : 'Codex',
+    login: null,
     preflight: {
       provider,
       binary: `/bin/${provider}`,

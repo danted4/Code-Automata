@@ -9,6 +9,13 @@
 //!   app's child processes otherwise get none).
 //! * Linux: the chosen terminal with its working-directory flag, else `x-terminal-emulator` started
 //!   in the folder.
+//!
+//! "Log in" runs a CLI's login command in such a terminal (`launch_command_for`), which stays open
+//! when the command ends: PowerShell with `-NoExit` on Windows; elsewhere `sh -c` ending in "Press
+//! Enter to close", given to the terminal's command flag, or for Terminal and iTerm (which take no
+//! command) a throwaway owner-only `.command` script handed to `open -a`, which removes itself;
+//! an AppleScript would make macOS ask for permission to control the terminal. Warp takes neither,
+//! so the next terminal found is used.
 
 use std::path::{Path, PathBuf};
 
@@ -222,6 +229,236 @@ pub async fn open(
         .chain(TerminalId::for_this_os().iter().copied())
         .find_map(|id| launch_for(id, folder, &system_exists, &search))
         .ok_or_else(|| "no terminal app was found".to_string())?;
+    spawn(&launch, folder, bins, &[])
+}
+
+/// How to run a command in a terminal: the launch, and for macOS's Terminal and iTerm the script
+/// to write first (its path is in the launch's arguments).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLaunch {
+    pub launch: Launch,
+    pub script: Option<(PathBuf, String)>,
+}
+
+/// How `id` runs `command` (the program, then its arguments) at `folder`, leaving the window open
+/// when it ends, if it is installed and can run one. `script` is where a `.command` script would
+/// go (macOS Terminal and iTerm).
+pub fn launch_command_for(
+    id: TerminalId,
+    folder: &Path,
+    command: &[String],
+    env_remove: &[String],
+    script: &Path,
+    exists: &dyn Fn(&Path) -> bool,
+    search: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<CommandLaunch> {
+    let dir = folder.to_string_lossy().into_owned();
+    let plain = |launch: Launch| {
+        Some(CommandLaunch {
+            launch,
+            script: None,
+        })
+    };
+    if cfg!(windows) {
+        let ps = search("pwsh").or_else(|| search("powershell"))?;
+        let ps_args = vec![
+            "-NoExit".to_string(),
+            "-Command".to_string(),
+            powershell_line(command),
+        ];
+        return match id {
+            TerminalId::WindowsTerminal => {
+                let wt = search("wt")?;
+                let mut args = vec!["-d".to_string(), dir, ps.to_string_lossy().into_owned()];
+                args.extend(ps_args);
+                plain(Launch {
+                    program: wt,
+                    args,
+                    cwd: false,
+                    new_console: false,
+                })
+            }
+            TerminalId::Powershell => plain(Launch {
+                program: ps,
+                args: ps_args,
+                cwd: true,
+                new_console: true,
+            }),
+            _ => None,
+        };
+    }
+    let line = sh_line(command, env_remove);
+    let sh = |before: &[&str]| -> Vec<String> {
+        before
+            .iter()
+            .map(|a| a.to_string())
+            .chain(["sh".to_string(), "-c".to_string(), line.clone()])
+            .collect()
+    };
+    if cfg!(target_os = "macos") {
+        let bundle = mac_bundle(id).iter().map(Path::new).find(|p| exists(p))?;
+        let bundle = bundle.to_string_lossy().into_owned();
+        let open = PathBuf::from("/usr/bin/open");
+        let launch = |args: Vec<String>| Launch {
+            program: open.clone(),
+            args,
+            cwd: false,
+            new_console: false,
+        };
+        let head = |rest: Vec<String>| -> Vec<String> {
+            ["-na".to_string(), bundle.clone(), "--args".to_string()]
+                .into_iter()
+                .chain(rest)
+                .collect()
+        };
+        return match id {
+            TerminalId::Terminal | TerminalId::Iterm => {
+                let text = format!(
+                    "#!/bin/sh\nrm -f \"$0\"\ncd {} || exit 1\n{line}\n",
+                    sh_quote(&dir)
+                );
+                Some(CommandLaunch {
+                    launch: launch(vec![
+                        "-a".into(),
+                        bundle.clone(),
+                        script.to_string_lossy().into_owned(),
+                    ]),
+                    script: Some((script.to_path_buf(), text)),
+                })
+            }
+            TerminalId::Ghostty => plain(launch(head(
+                [format!("--working-directory={dir}"), "-e".into()]
+                    .into_iter()
+                    .chain(sh(&[]))
+                    .collect(),
+            ))),
+            TerminalId::Wezterm => plain(launch(head(
+                ["start".into(), "--cwd".into(), dir.clone(), "--".into()]
+                    .into_iter()
+                    .chain(sh(&[]))
+                    .collect(),
+            ))),
+            TerminalId::Kitty => plain(launch(head(
+                ["--directory".into(), dir.clone()]
+                    .into_iter()
+                    .chain(sh(&[]))
+                    .collect(),
+            ))),
+            _ => None,
+        };
+    }
+    let (name, args): (&str, Vec<String>) = match id {
+        TerminalId::Default => ("x-terminal-emulator", sh(&["-e"])),
+        TerminalId::Gnome => (
+            "gnome-terminal",
+            sh(&[format!("--working-directory={dir}").as_str(), "--"]),
+        ),
+        TerminalId::Konsole => ("konsole", sh(&["--workdir", dir.as_str(), "-e"])),
+        TerminalId::Kitty => ("kitty", sh(&["--directory", dir.as_str()])),
+        TerminalId::Wezterm => ("wezterm", sh(&["start", "--cwd", dir.as_str(), "--"])),
+        TerminalId::Alacritty => (
+            "alacritty",
+            sh(&["--working-directory", dir.as_str(), "-e"]),
+        ),
+        _ => return None,
+    };
+    search(name).and_then(|program| {
+        plain(Launch {
+            program,
+            args,
+            cwd: true,
+            new_console: false,
+        })
+    })
+}
+
+/// The command for `sh -c`: without the variables the agents go without, then a pause so the
+/// window stays open to read.
+fn sh_line(command: &[String], env_remove: &[String]) -> String {
+    let unset: String = env_remove
+        .iter()
+        .map(|v| format!("-u {} ", sh_quote(v)))
+        .collect();
+    let cmd: Vec<String> = command.iter().map(|a| sh_quote(a)).collect();
+    let env = if unset.is_empty() {
+        String::new()
+    } else {
+        format!("env {unset}")
+    };
+    format!(
+        "{env}{}; echo; printf 'Press Enter to close. '; read _",
+        cmd.join(" ")
+    )
+}
+
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The command for PowerShell's `-Command`: the call operator and each part single-quoted. No `;`,
+/// which Windows Terminal would read as the start of its own next command.
+fn powershell_line(command: &[String]) -> String {
+    let parts: Vec<String> = command
+        .iter()
+        .map(|a| format!("'{}'", a.replace('\'', "''")))
+        .collect();
+    format!("& {}", parts.join(" "))
+}
+
+/// Run `command` (the program, then its arguments) in `chosen` if it can, else in the first
+/// terminal found that can, at `folder`, leaving the window open when it ends.
+pub async fn run_command(
+    chosen: Option<TerminalId>,
+    folder: &Path,
+    command: &[String],
+    env_remove: &[String],
+    bins: &Binaries,
+) -> Result<(), String> {
+    let search = |n: &str| bins.search(n);
+    let script = std::env::temp_dir().join(format!(
+        "code-automata-login-{}.command",
+        &ca_core::util::uuid_v4()[..8]
+    ));
+    let plan = chosen
+        .into_iter()
+        .chain(TerminalId::for_this_os().iter().copied())
+        .find_map(|id| {
+            launch_command_for(
+                id,
+                folder,
+                command,
+                env_remove,
+                &script,
+                &system_exists,
+                &search,
+            )
+        })
+        .ok_or_else(|| "no terminal app that can run a command was found".to_string())?;
+    if let Some((path, text)) = &plan.script {
+        write_script(path, text).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    }
+    spawn(&plan.launch, folder, bins, env_remove)
+}
+
+/// A new owner-only executable file (refused if one is already there).
+fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o700);
+    }
+    options.open(path)?.write_all(text.as_bytes())
+}
+
+fn spawn(
+    launch: &Launch,
+    folder: &Path,
+    bins: &Binaries,
+    env_remove: &[String],
+) -> Result<(), String> {
     let mut cmd = ca_core::proc::command(&launch.program);
     cmd.args(&launch.args)
         .stdin(std::process::Stdio::null())
@@ -232,6 +469,9 @@ pub async fn open(
     }
     if let Some(path) = bins.path_var() {
         cmd.env("PATH", path);
+    }
+    for var in env_remove {
+        cmd.env_remove(var);
     }
     #[cfg(windows)]
     if launch.new_console {
@@ -301,5 +541,170 @@ mod tests {
         assert_eq!(wt.args, ["-d", r"C:\w\t"]);
         let ps = launch_for(TerminalId::Powershell, folder, &|_| false, &found).unwrap();
         assert!(ps.new_console && ps.cwd);
+    }
+
+    fn login() -> Vec<String> {
+        vec![
+            "/opt/my tools/claude".to_string(),
+            "auth".into(),
+            "login".into(),
+        ]
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_runs_the_login_in_powershell_that_stays_open() {
+        let folder = Path::new(r"C:\w\p");
+        let found = |n: &str| Some(PathBuf::from(format!(r"C:\bin\{n}.exe")));
+        let script = Path::new(r"C:\t\x.command");
+        let none = |_: &Path| false;
+        let wt = launch_command_for(
+            TerminalId::WindowsTerminal,
+            folder,
+            &login(),
+            &[],
+            script,
+            &none,
+            &found,
+        )
+        .unwrap();
+        assert_eq!(wt.script, None);
+        assert_eq!(
+            wt.launch.args,
+            [
+                "-d",
+                r"C:\w\p",
+                r"C:\bin\pwsh.exe",
+                "-NoExit",
+                "-Command",
+                "& '/opt/my tools/claude' 'auth' 'login'"
+            ]
+        );
+        let ps = launch_command_for(
+            TerminalId::Powershell,
+            folder,
+            &login(),
+            &[],
+            script,
+            &none,
+            &found,
+        )
+        .unwrap();
+        assert!(ps.launch.new_console && ps.launch.cwd);
+        assert_eq!(ps.launch.args[0], "-NoExit");
+        // A quote in a path is doubled, and there is no `;` for Windows Terminal to split on.
+        let quoted = powershell_line(&["C:\\it's\\codex.exe".into(), "login".into()]);
+        assert_eq!(quoted, "& 'C:\\it''s\\codex.exe' 'login'");
+        assert!(!quoted.contains(';'));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_terminal_gets_a_script_and_ghostty_a_command() {
+        let folder = Path::new("/w/p");
+        let script = Path::new("/tmp/x.command");
+        let all = |_: &Path| true;
+        let none = |_: &str| None;
+        let keys = ["ANTHROPIC_API_KEY".to_string()];
+        let terminal = launch_command_for(
+            TerminalId::Terminal,
+            folder,
+            &login(),
+            &keys,
+            script,
+            &all,
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            terminal.launch.args,
+            [
+                "-a",
+                "/System/Applications/Utilities/Terminal.app",
+                "/tmp/x.command"
+            ]
+        );
+        let (path, text) = terminal.script.unwrap();
+        assert_eq!(path, script);
+        assert!(
+            text.starts_with("#!/bin/sh\nrm -f \"$0\"\ncd '/w/p' || exit 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "env -u 'ANTHROPIC_API_KEY' '/opt/my tools/claude' 'auth' 'login'; echo;"
+            ),
+            "{text}"
+        );
+        let ghostty = launch_command_for(
+            TerminalId::Ghostty,
+            folder,
+            &login(),
+            &[],
+            script,
+            &all,
+            &none,
+        )
+        .unwrap();
+        assert_eq!(ghostty.script, None);
+        let args = ghostty.launch.args;
+        assert_eq!(
+            &args[..5],
+            [
+                "-na",
+                "/Applications/Ghostty.app",
+                "--args",
+                "--working-directory=/w/p",
+                "-e"
+            ]
+        );
+        assert_eq!(&args[5..7], ["sh", "-c"]);
+        assert_eq!(
+            launch_command_for(TerminalId::Warp, folder, &login(), &[], script, &all, &none),
+            None
+        );
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn linux_terminals_run_the_login_through_sh() {
+        let folder = Path::new("/w/p");
+        let found = |n: &str| Some(PathBuf::from(format!("/usr/bin/{n}")));
+        let script = Path::new("/tmp/x.command");
+        let gnome = launch_command_for(
+            TerminalId::Gnome,
+            folder,
+            &login(),
+            &[],
+            script,
+            &|_| false,
+            &found,
+        )
+        .unwrap();
+        assert_eq!(
+            &gnome.launch.args[..4],
+            ["--working-directory=/w/p", "--", "sh", "-c"]
+        );
+        assert_eq!(
+            gnome.launch.args[4],
+            "'/opt/my tools/claude' 'auth' 'login'; echo; printf 'Press Enter to close. '; read _"
+        );
+        let konsole = launch_command_for(
+            TerminalId::Konsole,
+            folder,
+            &login(),
+            &[],
+            script,
+            &|_| false,
+            &found,
+        )
+        .unwrap();
+        assert_eq!(&konsole.launch.args[..4], ["--workdir", "/w/p", "-e", "sh"]);
+        assert!(gnome.launch.cwd);
+    }
+
+    #[test]
+    fn a_quote_in_a_path_survives_sh() {
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
     }
 }

@@ -1,6 +1,6 @@
 /**
  * Desktop-only actions: the folder and file pickers, finding installed editors, opening a worktree,
- * the app's own settings and update check, and the window's light or dark title bar.
+ * a terminal running a CLI's login, the app's own settings and update check, and the window's light or dark title bar.
  *
  * In the desktop app these are its own commands (`crates/app/src/native.rs`), which check every
  * path against the projects the server has open. In a plain browser (`yarn dev`, the e2e suite)
@@ -8,6 +8,7 @@
  */
 
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { Provider } from '@/lib/api/types/Provider';
 
 export type EditorId = 'cursor' | 'vscode';
 
@@ -86,6 +87,11 @@ export interface NativeApi {
   getAvailableTerminals: () => Promise<AvailableTerminal[]>;
   /** A terminal at the folder (a worktree, or a workspace task's folder). */
   openInTerminal: (path: string) => Promise<OpenEditorResult>;
+  /**
+   * A terminal running the CLI's login (the file the agents run), at the open project's folder; it
+   * stays open when the command ends.
+   */
+  loginInTerminal: (provider: Provider, projectPath: string) => Promise<OpenEditorResult>;
   getAppSettings: () => Promise<AppSettings>;
   setAppSettings: (settings: AppSettings) => Promise<void>;
   checkForUpdates: () => Promise<UpdateCheck>;
@@ -132,6 +138,8 @@ export function tauriNative(call: Invoke, channel: MakeChannel = tauriChannel): 
     openFolder: (worktreePath) => open('reveal_folder', { worktreePath }),
     getAvailableTerminals: () => call<AvailableTerminal[]>('available_terminals'),
     openInTerminal: (path) => open('open_in_terminal', { path }),
+    loginInTerminal: (provider, projectPath) =>
+      open('login_in_terminal', { provider, path: projectPath }),
     getAppSettings: () => call<AppSettings>('get_app_settings'),
     setAppSettings: (settings) => call<void>('set_app_settings', { settings }),
     checkForUpdates: () => call<UpdateCheck>('check_for_updates'),

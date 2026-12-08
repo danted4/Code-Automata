@@ -14,6 +14,7 @@ pub mod cursor;
 pub mod env;
 pub mod gemini;
 pub mod limits;
+pub mod login;
 pub mod mcp;
 pub mod mock;
 pub mod models;

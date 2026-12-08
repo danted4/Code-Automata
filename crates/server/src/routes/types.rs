@@ -34,6 +34,9 @@ pub struct ProviderInfo {
     pub provider: Provider,
     pub label: String,
     pub preflight: Preflight,
+    /// The command that logs this CLI in, from the file found (for a plain browser to show and
+    /// copy; the app runs it in a terminal). None when no file was found or it needs no login.
+    pub login: Option<String>,
 }
 
 /// The CLI file the user chose for an agent, if any (kept per machine, not per project).

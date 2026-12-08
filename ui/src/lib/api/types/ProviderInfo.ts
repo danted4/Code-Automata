@@ -2,4 +2,9 @@
 import type { Preflight } from "./Preflight";
 import type { Provider } from "./Provider";
 
-export type ProviderInfo = { provider: Provider, label: string, preflight: Preflight, };
+export type ProviderInfo = { provider: Provider, label: string, preflight: Preflight, 
+/**
+ * The command that logs this CLI in, from the file found (for a plain browser to show and
+ * copy; the app runs it in a terminal). None when no file was found or it needs no login.
+ */
+login: string | null, };

@@ -10,7 +10,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { api, errorMessage } from '@/lib/api';
+import { api } from '@/lib/api';
+import { useProviderStore } from '@/store/provider-store';
 import type { Preflight } from '@/lib/api/types/Preflight';
 import type { Provider } from '@/lib/api/types/Provider';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
@@ -43,38 +44,18 @@ export type ProvidersState = {
   replace: (info: ProviderInfo) => void;
 };
 
-/** The server's providers with their preflight, fetched when the calling component mounts. */
+/**
+ * The server's providers with their preflight, from the shared store (`store/provider-store.ts`),
+ * checked again each time a calling dialog mounts.
+ */
 export function useProviders(): ProvidersState {
-  const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-
+  const providers = useProviderStore((s) => s.providers);
+  const error = useProviderStore((s) => s.error);
   useEffect(() => {
-    let cancelled = false;
-    api
-      .providers()
-      .then((list) => {
-        if (!cancelled) setProviders(list);
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setError(errorMessage(e));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [attempt]);
-
-  return {
-    providers,
-    error,
-    retry: () => {
-      setProviders(null);
-      setError(null);
-      setAttempt((a) => a + 1);
-    },
-    replace: (info) =>
-      setProviders((list) => list?.map((p) => (p.provider === info.provider ? info : p)) ?? list),
-  };
+    void useProviderStore.getState().load();
+  }, []);
+  const store = useProviderStore.getState();
+  return { providers, error, retry: store.retry, replace: store.replace };
 }
 
 type Row = { provider: Provider; label: string; preflight: Preflight | null };

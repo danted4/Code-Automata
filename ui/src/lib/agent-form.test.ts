@@ -38,7 +38,7 @@ function preflight(over: Partial<Preflight> = {}): Preflight {
 }
 
 function info(provider: ProviderInfo['provider'], over: Partial<Preflight> = {}): ProviderInfo {
-  return { provider, label: provider, preflight: preflight({ provider, ...over }) };
+  return { provider, label: provider, login: null, preflight: preflight({ provider, ...over }) };
 }
 
 function task(over: Partial<Task> = {}): Task {
@@ -241,6 +241,7 @@ describe('per-phase agents', () => {
   const claudeInfo = (ready: boolean) => ({
     provider: 'claude' as const,
     label: 'Claude Code',
+    login: null,
     preflight: {
       provider: 'claude' as const,
       binary: ready ? '/bin/claude' : null,
@@ -255,6 +256,7 @@ describe('per-phase agents', () => {
   const mockInfo = {
     provider: 'mock' as const,
     label: 'Mock',
+    login: null,
     preflight: { ...claudeInfo(true).preflight, provider: 'mock' as const },
   };
 

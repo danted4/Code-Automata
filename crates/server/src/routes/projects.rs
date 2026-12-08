@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use ca_core::Provider;
 use ca_core::agent::models::ModelList;
-use ca_core::agent::preflight;
+use ca_core::agent::{login, preflight};
 
 use super::Body;
 use super::types::{
@@ -38,24 +38,50 @@ pub async fn providers(State(state): State<Arc<AppState>>) -> Json<Vec<ProviderI
     // Each check starts a CLI and may take a second, so they run at once.
     let handles: Vec<_> = offered
         .iter()
-        .map(|(provider, _)| {
-            let (provider, bins) = (*provider, state.config.bins.clone());
-            tokio::spawn(async move { preflight::check(provider, &bins).await })
+        .map(|(provider, label)| {
+            let (provider, label, bins) = (*provider, *label, state.config.bins.clone());
+            tokio::spawn(async move { info(provider, label, &bins).await })
         })
         .collect();
-    let mut providers = Vec::with_capacity(offered.len());
-    for ((provider, label), handle) in offered.into_iter().zip(handles) {
-        let preflight = match handle.await {
-            Ok(report) => report,
+    let mut providers = Vec::with_capacity(handles.len());
+    for handle in handles {
+        match handle.await {
+            Ok(info) => providers.push(info),
             Err(e) => std::panic::resume_unwind(e.into_panic()),
-        };
-        providers.push(ProviderInfo {
-            provider,
-            label: label.to_string(),
-            preflight,
-        });
+        }
     }
     Json(providers)
+}
+
+/// One agent checked again: what the page asks after the user logs a CLI in.
+pub async fn provider(
+    State(state): State<Arc<AppState>>,
+    Path(provider): Path<String>,
+) -> Result<Json<ProviderInfo>, ApiError> {
+    let provider: Provider = serde_json::from_value(serde_json::Value::String(provider))
+        .map_err(|_| ApiError::bad_request("no such agent"))?;
+    let label = offered(&state)
+        .into_iter()
+        .find(|(p, _)| *p == provider)
+        .map(|(_, label)| label)
+        .ok_or_else(|| ApiError::bad_request("this agent is not offered"))?;
+    Ok(Json(info(provider, label, &state.config.bins).await))
+}
+
+/// An agent's check, with the command that logs it in.
+async fn info(provider: Provider, label: &str, bins: &ca_core::agent::Binaries) -> ProviderInfo {
+    let preflight = preflight::check(provider, bins).await;
+    let login = preflight
+        .binary
+        .as_deref()
+        .and_then(|binary| login::command(provider, binary, bins))
+        .map(|cmd| cmd.display());
+    ProviderInfo {
+        provider,
+        label: label.to_string(),
+        preflight,
+        login,
+    }
 }
 
 /// How long a CLI's model list is kept before asking it again.
@@ -144,9 +170,5 @@ pub async fn choose_cli(
         ca_core::CoreError::Invalid(message) => ApiError::bad_request(message),
         other => other.into(),
     })?;
-    Ok(Json(ProviderInfo {
-        provider,
-        label: label.to_string(),
-        preflight: preflight::check(provider, bins).await,
-    }))
+    Ok(Json(info(provider, label, bins).await))
 }
