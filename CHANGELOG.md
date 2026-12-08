@@ -4,6 +4,26 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.4.0
+
+One place to choose a task's agents, logging a CLI in from the app, a task that waits for you when a CLI's login runs out, and agents you can change while a task is stopped. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Added
+
+- **One agent picker.** The task dialogs show "Agents on this machine" first: a tile per CLI with whether it is ready, the file the app runs, its version and login, and what to do about a problem. Below it, one row per phase (Planning, Development, QA review) picks a CLI, a model and an effort. "Use the same agent for planning, development and QA" folds the three rows into one; unticking brings your per-phase choices back. A row's list shows the ready CLIs first, then installed ones that are not ready and why; a CLI that is not installed is chosen from its tile. Settings' Agent CLIs section shows the same tiles.
+- **Log in from the app.** A CLI that is not logged in has a Log in button, on its tile and on any row that uses it. It opens your terminal (the one chosen in Settings) running that CLI's own login (`claude auth login`, `codex login`, `agent login`, `amp login`, or `gemini`), from the same file the agents run; the window stays open when it ends. Coming back to the app checks that CLI again, and there is a Check again button. In a plain browser the command is shown to copy.
+- **A task waits when its CLI's login runs out.** A run that ends because the CLI is not logged in (or its login expired) no longer fails: the card says "Logged out", you get a notification, and its button is Log in. Once the CLI checks logged in again, the button becomes Resume, which continues the same session where it stopped. Resume checks first, and says so if the CLI is still logged out.
+
+### Changed
+
+- **Change a task's agents while it is stopped, or while another phase works.** Only the agent of the step that is working right now is locked (its row shows a lock). You can change QA's agent while development runs, and a paused, interrupted, failed, rate-limited or logged-out step takes the new agent when it resumes: on another CLI it starts fresh, with development's work so far handed over; a new model on the same CLI keeps the session. A logged-out or rate-limited step moved to another CLI goes on at once.
+
+### Fixed
+
+- **"Change the task's agents" could not be followed.** A step that failed because its model was not available suggested changing the agents, but the task refused any change until the step was retried.
+
+---
+
 ## 3.3.8
 
 Effort control for every agent that has one, a start without the white flash, and fixes for what the first real outside task turned up: cost counted again, findings raised twice, QA files left in /tmp, refused tool calls nobody saw, and dev servers left running. If you have an earlier 3.x installed, it offers this update when it starts.

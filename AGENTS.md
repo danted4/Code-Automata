@@ -58,7 +58,7 @@ yarn typecheck
 yarn test           # Vitest
 yarn build          # typecheck + vite build into ui/dist
 yarn format         # Prettier
-yarn e2e            # after `cargo build` and `yarn build`: seventeen agent-browser scenarios
+yarn e2e            # after `cargo build` and `yarn build`: eighteen agent-browser scenarios
 yarn demo           # the README's video and screenshots, into ui/e2e/artifacts/demo/
 ```
 
