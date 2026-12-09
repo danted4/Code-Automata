@@ -11,7 +11,7 @@
   </p>
 </div>
 
-https://github.com/user-attachments/assets/83f820b1-f9dd-4412-8dcb-5edf5dd48a4a
+https://github.com/user-attachments/assets/af04cdb4-0442-4d41-940c-514637d5e9c7
 
 <p align="center"><strong>A coding harness for AI agents, built for work you would merge:</strong> they plan with you, build in their own worktrees, and review the change before you do.</p>
 
