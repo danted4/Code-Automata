@@ -319,7 +319,7 @@ export function PhaseAgentPicker({
           </Label>
         </div>
       )}
-      {providers && lock && value.same && (
+      {providers && !noneInstalled && lock && value.same && (
         <p
           className="text-xs"
           style={{ color: 'var(--color-text-muted)' }}
@@ -510,7 +510,8 @@ function NotReadyNote({ id, text, info }: { id: string; text: string; info?: Pro
           disabled={starting}
           onClick={async () => {
             setStarting(true);
-            // In a browser, or with no terminal, the tile above then shows the command to run.
+            // In a browser, or with no terminal, the tile above then shows the command to run
+            // (the box of tiles opens when a login starts: MachineAgents).
             if (!(await startLogin(info.provider, projectPath))) {
               useProviderStore.getState().watchLogin(info.provider);
             }
@@ -526,13 +527,28 @@ function NotReadyNote({ id, text, info }: { id: string; text: string; info?: Pro
 
 /**
  * "Agents on this machine", folded by default: its header shows a tick or a warning per CLI and
- * how many are ready; a click opens the tiles (and the header keeps only the count). It starts
- * open when no CLI is ready, since then the tiles say what to do. Decided once, when the list
- * first arrives, so it never folds under a login the user started from it.
+ * how many are ready; a click opens the tiles (and the header keeps only the count). It opens on
+ * its own when no CLI is ready (at first, or after a check), since then the tiles say what to
+ * do, and when a login starts from a phase row, since the tile is where its command and its
+ * progress show. It never folds on its own, so never under a login the user started.
  */
 export function MachineAgents({ list }: { list: ProviderInfo[] }) {
   const ready = list.filter((p) => readiness(p.preflight).ready).length;
+  /** The listed CLIs whose login was started, or whose terminal could not be opened. */
+  const logins = useProviderStore((s) =>
+    list
+      .filter((p) => p.provider in s.started || s.noTerminal.includes(p.provider))
+      .map((p) => p.provider)
+      .join(' ')
+  );
   const [open, setOpen] = useState(() => ready === 0);
+  // What the last render saw, to open on a change (React's adjust-state-while-rendering).
+  const [seen, setSeen] = useState({ ready, logins });
+  if (seen.ready !== ready || seen.logins !== logins) {
+    const loginStarted = logins.split(' ').some((p) => p && !seen.logins.split(' ').includes(p));
+    setSeen({ ready, logins });
+    if ((ready === 0 && seen.ready !== 0) || loginStarted) setOpen(true);
+  }
   const id = useId();
   return (
     <div
@@ -562,6 +578,7 @@ export function MachineAgents({ list }: { list: ProviderInfo[] }) {
                     data-testid={`agent-machine-icon-${p.provider}`}
                     data-ready={r.ready}
                   >
+                    <span className="sr-only">{`${p.label}: ${r.label}`}</span>
                     <Icon
                       aria-hidden
                       className="h-4 w-4"

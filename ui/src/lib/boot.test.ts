@@ -68,7 +68,11 @@ describe('the start-up skeleton in index.html', () => {
     // in the columns or in the rows that hold them.
     expect(css).not.toMatch(/\.boot-col \{[^}]*align-self/);
     expect(css).not.toMatch(/\.boot-board \{[^}]*align-items/);
-    expect(read('../components/kanban/column.tsx')).not.toMatch(/self-(start|center|end|baseline)/);
+    const column = read('../components/kanban/column.tsx').match(
+      /data-testid=\{`kanban-column-\$\{phase\}`\}\s+className="([^"]*)"/
+    );
+    expect(column?.[1]).toContain('w-80');
+    expect(column?.[1]).not.toMatch(/self-(start|center|end|baseline)|h-fit|h-min|h-auto|max-h-/);
     const row = read('../components/kanban/board.tsx').match(
       /data-testid="board-columns"\s+className="([^"]*)"/
     );
