@@ -595,14 +595,18 @@ async fn probe(pid: u32, mark: &Mark) -> Probe {
         Mark::Env(needle) => needle.as_str(),
         #[cfg(not(target_os = "linux"))]
         Mark::Started(started) => {
-            let pid = pid.to_string();
-            let Some(out) = listing("/bin/ps", &["-o", "stat=,lstart=", "-p", &pid]).await else {
-                return Probe::Unknown;
-            };
-            let words: Vec<&str> = out.split_whitespace().collect();
-            let ours =
-                words.len() == 6 && !words[0].starts_with('Z') && words[1..].join(" ") == *started;
-            return if ours { Probe::Ours } else { Probe::Gone };
+            let text = pid.to_string();
+            let out = listing("/bin/ps", &["-o", "stat=,lstart=", "-p", &text]).await;
+            return probe_from(
+                out,
+                || pid_exists(pid),
+                |out| {
+                    let words: Vec<&str> = out.split_whitespace().collect();
+                    words.len() == 6
+                        && !words[0].starts_with('Z')
+                        && words[1..].join(" ") == *started
+                },
+            );
         }
     };
     #[cfg(target_os = "linux")]
@@ -622,20 +626,58 @@ async fn probe(pid: u32, mark: &Mark) -> Probe {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let pid = pid.to_string();
-        let Some(out) = listing(
+        let text = pid.to_string();
+        let out = listing(
             "/bin/ps",
-            &["-E", "-ww", "-o", "stat=,command=", "-p", &pid],
+            &["-E", "-ww", "-o", "stat=,command=", "-p", &text],
         )
-        .await
-        else {
-            return Probe::Unknown;
-        };
-        let mut words = out.split_whitespace();
-        let ours =
-            words.next().is_some_and(|stat| !stat.starts_with('Z')) && words.any(|w| w == needle);
-        if ours { Probe::Ours } else { Probe::Gone }
+        .await;
+        probe_from(
+            out,
+            || pid_exists(pid),
+            |out| {
+                let mut words = out.split_whitespace();
+                words.next().is_some_and(|stat| !stat.starts_with('Z'))
+                    && words.any(|w| w == needle)
+            },
+        )
     }
+}
+
+/// A probe from `ps`'s output for one pid (macOS). No output at all means either that the pid is
+/// gone or that `ps` failed (it exits non-zero both ways, its error going to stderr), so the
+/// kernel is asked (`exists`): only a pid it does not know is gone, else the check is unknown.
+/// Output that does not match (`ours`) is another process or a zombie: the one found is gone.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn probe_from(
+    out: Option<String>,
+    exists: impl FnOnce() -> bool,
+    ours: impl FnOnce(&str) -> bool,
+) -> Probe {
+    match out {
+        None => Probe::Unknown,
+        Some(out) if out.trim().is_empty() => {
+            if exists() {
+                Probe::Unknown
+            } else {
+                Probe::Gone
+            }
+        }
+        Some(out) if ours(&out) => Probe::Ours,
+        Some(_) => Probe::Gone,
+    }
+}
+
+/// Whether the kernel still knows `pid` (signal 0; "no such process" is the only no).
+#[cfg(all(unix, not(target_os = "linux")))]
+fn pid_exists(pid: u32) -> bool {
+    use nix::errno::Errno;
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    !matches!(kill(Pid::from_raw(raw), None), Err(Errno::ESRCH))
 }
 
 /// SIGTERM to each, then SIGKILL to whichever still lives after `grace`. Each is checked to still
@@ -859,6 +901,7 @@ mod tests {
 }
 
 #[cfg(all(test, unix, not(target_os = "linux")))]
+#[allow(clippy::unwrap_used)]
 mod macos_tests {
     use super::*;
 
@@ -889,5 +932,43 @@ mod macos_tests {
         let mut chosen: Vec<u32> = chosen_rows(&rows[1..]).into_iter().collect();
         chosen.sort();
         assert!(chosen.is_empty(), "{chosen:?}");
+    }
+
+    #[test]
+    fn a_failed_ps_is_unknown_and_only_a_pid_the_kernel_lacks_is_gone() {
+        let never = |_: &str| -> bool { panic!("no output to match") };
+        // ps could not run or timed out.
+        assert_eq!(probe_from(None, || true, never), Probe::Unknown);
+        // No output: ps failed while the pid lives, or the pid is gone.
+        assert_eq!(
+            probe_from(Some(String::new()), || true, never),
+            Probe::Unknown
+        );
+        assert_eq!(probe_from(Some(" \n".into()), || false, never), Probe::Gone);
+        // Output: the process found, or another one now (or a zombie).
+        assert_eq!(
+            probe_from(Some("S x".into()), || true, |_| true),
+            Probe::Ours
+        );
+        assert_eq!(
+            probe_from(Some("S x".into()), || true, |_| false),
+            Probe::Gone
+        );
+    }
+
+    #[tokio::test]
+    async fn probes_a_reaped_pid_as_gone_and_a_live_one_by_its_mark() {
+        let mut child = command("/usr/bin/true").spawn().unwrap();
+        let reaped = child.id().unwrap();
+        child.wait().await.unwrap();
+        assert!(!pid_exists(reaped));
+        assert_eq!(probe(reaped, &Mark::Started("x".into())).await, Probe::Gone);
+        let me = std::process::id();
+        assert!(pid_exists(me));
+        // This process, by a start time it does not have: not the one found.
+        assert_eq!(
+            probe(me, &Mark::Started("Thu Jan  1 00:00:00 1970".into())).await,
+            Probe::Gone
+        );
     }
 }
