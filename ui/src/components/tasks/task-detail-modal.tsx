@@ -40,6 +40,8 @@ import {
   primaryAction,
   progress,
   agentLines,
+  type LoginState,
+  loggedOutText,
   rateLimitText,
   reworkLabel,
   statusBadge,
@@ -59,6 +61,8 @@ import {
 import { useSyncStore } from '@/store/project-sync';
 import { act, useTask } from '@/store/task-store';
 import { isCommand, runTaskAction } from '@/store/task-actions';
+import { isPending, useLoginState, useProviderStore } from '@/store/provider-store';
+import { LoginActions } from './agent-grid';
 import { EditTaskModal } from './edit-task-modal';
 import type { TaskModalProps } from './modal-props';
 import { PlanMarkdown } from './plan-markdown';
@@ -83,10 +87,11 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const [tab, setTab] = useState<DetailTab>(() => (task ? defaultTab(task) : 'runs'));
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const login = useLoginState();
   if (!task) return null;
 
   const status = taskStatus(task);
-  const action = primaryAction(status);
+  const action = primaryAction(status, login);
   const badge = statusBadge(status);
   const rework = reworkLabel(task, reworkLimit);
   const hint = actionHint(action);
@@ -96,7 +101,10 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const runAction = async () => {
     if (!command) return;
     setBusy(true);
-    await runTaskAction(task.id, action);
+    const done = await runTaskAction(task.id, action);
+    if (!done && status.kind === 'logged_out') {
+      void useProviderStore.getState().recheck(status.provider);
+    }
     setBusy(false);
   };
 
@@ -147,17 +155,24 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
                 .map((l) => (l.phase ? `${l.phase}: ${l.text}` : l.text))
                 .join(' · ')}
             </span>
-            {status.kind === 'working' && (
-              <span
-                data-testid="task-detail-activity"
-                className="flex items-center gap-1"
-                style={secondary}
-              >
-                <Loader2 className="w-3 h-3 animate-spin" />
-                {status.label}
-              </span>
-            )}
-            <div className="ml-auto flex items-center gap-2">
+          </div>
+          {/* A row of its own at a fixed height, the activity taking what the buttons leave: its
+              text changing, or going between steps, never moves the buttons. */}
+          <div className="flex min-h-8 items-center gap-2 text-xs">
+            <div className="flex min-w-0 flex-1 items-center">
+              {status.kind === 'working' && (
+                <span
+                  data-testid="task-detail-activity"
+                  className="flex min-w-0 items-center gap-1"
+                  style={secondary}
+                  title={status.label}
+                >
+                  <Loader2 className="w-3 h-3 shrink-0 animate-spin" />
+                  <span className="truncate">{status.label}</span>
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 data-testid="task-detail-edit"
                 variant="outline"
@@ -204,6 +219,14 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
               {status.error}. {rateLimitText(status.resumesAt, status.estimated)} on its own;
               “Resume now” tries straight away.
             </p>
+          )}
+          {status.kind === 'logged_out' && (
+            <LoggedOutPanel
+              taskId={task.id}
+              status={status}
+              login={login(status.provider)}
+              resumeShown={action === 'resume'}
+            />
           )}
           {status.kind === 'interrupted' && (
             <p data-testid="task-detail-interrupted" className="text-xs" style={secondary}>
@@ -365,6 +388,7 @@ const HALTED_LABELS: Record<string, string> = {
   interrupted: 'Interrupted on this subtask',
   failed: 'Failed on this subtask',
   rate_limited: 'Waiting for the usage limit on this subtask',
+  logged_out: 'Waiting for a login on this subtask',
 };
 
 function SubtaskItem({
@@ -713,6 +737,61 @@ function ReviewTab({ task }: { task: Task }) {
         <FindingsList findings={review.findings ?? []} empty="No findings so far." />
         <DenialsNote task={task} />
       </section>
+    </div>
+  );
+}
+
+/**
+ * A run stopped because its CLI is not logged in: the CLI's own words, what to do, Log in (a
+ * terminal in the app, the command to copy in a browser) and Check again, and Resume, offered
+ * here whatever the page's check says (the engine refuses only a CLI that still says it is
+ * logged out, and says so).
+ */
+function LoggedOutPanel({
+  taskId,
+  status,
+  login,
+  resumeShown,
+}: {
+  taskId: string;
+  status: Extract<ReturnType<typeof taskStatus>, { kind: 'logged_out' }>;
+  login: LoginState;
+  /** The header already offers Resume. */
+  resumeShown: boolean;
+}) {
+  const provider = status.provider;
+  const info = useProviderStore((s) => s.providers?.find((p) => p.provider === provider));
+  const pending = useProviderStore((s) => isPending(s, provider));
+  const [resuming, setResuming] = useState(false);
+  useEffect(() => {
+    void useProviderStore.getState().recheck(provider);
+  }, [provider]);
+  const { said, next } = loggedOutText(status, login);
+  const resume = async () => {
+    setResuming(true);
+    if (!(await runTaskAction(taskId, 'resume'))) {
+      void useProviderStore.getState().recheck(provider);
+    }
+    setResuming(false);
+  };
+  return (
+    <div data-testid="task-detail-logged-out" className="space-y-1.5 text-xs" style={secondary}>
+      <p style={{ color: 'var(--color-warning)' }}>{said}</p>
+      <p>{next}</p>
+      {info && <LoginActions info={info} pending={pending} always />}
+      {!resumeShown && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 text-xs"
+          disabled={resuming}
+          onClick={() => void resume()}
+          data-testid="task-detail-logged-out-resume"
+        >
+          Resume
+        </Button>
+      )}
     </div>
   );
 }

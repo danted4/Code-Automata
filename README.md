@@ -11,7 +11,7 @@
   </p>
 </div>
 
-https://github.com/user-attachments/assets/83f820b1-f9dd-4412-8dcb-5edf5dd48a4a
+https://github.com/user-attachments/assets/af04cdb4-0442-4d41-940c-514637d5e9c7
 
 <p align="center"><strong>A coding harness for AI agents, built for work you would merge:</strong> they plan with you, build in their own worktrees, and review the change before you do.</p>
 
@@ -20,13 +20,15 @@ _"Ever since the first MVP was shipped, Code-Automata™ has started modifying i
 | | |
 |---|---|
 | ![A new task with an agent per phase](docs/images/screenshots/new-task-agents.png) | ![The planning discussion](docs/images/screenshots/discussion.png) |
-| A new task: an agent and model per phase, plan review on | The planning discussion: one question at a time, with its recommendation, and the decisions beside it |
+| A new task: the agents on this machine, then a CLI, model and effort per phase | The planning discussion: one question at a time, with its recommendation, and the decisions beside it |
 | ![Reviewing the plan](docs/images/screenshots/plan-review.png) | ![The task's subtasks](docs/images/screenshots/task-details.png) |
 | The plan to approve, edit or send back | Eight subtasks, development under way |
 | ![An agent's run, live](docs/images/screenshots/agent-run.png) | ![The board](docs/images/screenshots/board.png) |
 | A development run as it happens: searches, edits, tests | Four tasks: one in discussion, three in development |
 | ![Human review](docs/images/screenshots/human-review.png) | ![MCP servers and project memory](docs/images/screenshots/settings-mcp-memory.png) |
 | Human review: what the agents learned, what was built, checks, QA | Settings: MCP servers for agents, and what agents learned |
+| ![The agent CLIs on this computer](docs/images/screenshots/settings-agent-clis.png) | ![Prompt templates](docs/images/screenshots/settings-prompts.png) |
+| Settings: each agent CLI, where it is and whether it is ready | Settings: the prompt templates, one customised, each with Reset to default |
 
 ---
 

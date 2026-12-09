@@ -122,8 +122,11 @@ export async function startPreview() {
   return { stop: () => stopChild(child) };
 }
 
-/** A `ca-server` with the mock agent playing `rules` for every mock task; `extraArgs` go last. */
-export async function startServer(rules, extraArgs = []) {
+/**
+ * A `ca-server` with the mock agent playing `rules` for every mock task; `extraArgs` go last. `env`
+ * is laid over this process's environment, and a variable set to `undefined` is left out.
+ */
+export async function startServer(rules, extraArgs = [], env = {}) {
   const dir = tempDir('ca-e2e-scenario-');
   const scenario = path.join(dir, 'scenario.json');
   writeFileSync(
@@ -150,7 +153,15 @@ export async function startServer(rules, extraArgs = []) {
       '200',
       ...extraArgs,
     ],
-    { env: { ...process.env, CODE_AUTOMATA_MOCK_AGENT: path.join(BIN, `mock-agent${EXE}`) } }
+    {
+      env: Object.fromEntries(
+        Object.entries({
+          ...process.env,
+          CODE_AUTOMATA_MOCK_AGENT: path.join(BIN, `mock-agent${EXE}`),
+          ...env,
+        }).filter(([, value]) => value !== undefined)
+      ),
+    }
   );
   await started(child, /listening on/, 'ca-server');
   return { scenarioDir: dir, stop: () => stopChild(child) };
@@ -324,10 +335,10 @@ export async function createTask(title, { description = '', approval = false } =
   await until('the agent choice', () => exists('agent-same'), Boolean, 60_000);
   // One agent for every phase (the default is one per phase when Claude Code is ready).
   sameAgentForAllPhases();
-  await until('the agent list', () => exists('agent-option-mock'), Boolean, 60_000);
+  await until('the one agent row', () => exists('agent-provider-all'), Boolean, 60_000);
   fill('new-task-title', title);
   if (description) fill('new-task-description', description);
-  click('agent-option-mock');
+  select('agent-provider-all', 'mock');
   if (approval) click('new-task-plan-approval');
   click('new-task-submit');
   await until('the new task card', () => card(title));

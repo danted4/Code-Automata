@@ -34,6 +34,11 @@ export const api = {
   openProject: (path: string) =>
     request<OpenProjectResponse>('POST', '/api/projects/open', { body: { path }, project: path }),
   providers: () => request<ProviderInfo[]>('GET', '/api/providers', { project: null }),
+  /** One agent checked again, as after the user logs its CLI in. */
+  provider: (provider: Provider) =>
+    request<ProviderInfo>('GET', `/api/providers/${encodeURIComponent(provider)}`, {
+      project: null,
+    }),
   /** The models a CLI offers: its own list where it can give one, else the app's. */
   models: (provider: Provider) =>
     request<ModelList>('GET', `/api/providers/${encodeURIComponent(provider)}/models`, {

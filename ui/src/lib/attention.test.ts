@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '@/lib/api/types/Task';
-import { attention, attentionToast } from './attention';
+import { attention, attentionText, attentionToast } from './attention';
 
 function task(over: Partial<Task> = {}): Task {
   return {
@@ -22,6 +22,30 @@ function task(over: Partial<Task> = {}): Task {
 }
 
 describe('attention', () => {
+  it('asks for a login when a run stopped logged out, naming its CLI', () => {
+    const out = task({
+      phase: 'in_progress',
+      run: {
+        id: 'r',
+        kind: 'dev',
+        state: 'logged_out',
+        provider: 'codex',
+        attempt: 1,
+        startedAt: 0,
+        updatedAt: 0,
+      },
+    });
+    expect(attention(out)).toBe('login');
+    expect(attentionText(out, 'login')).toBe('Codex is logged out');
+    const was = task({ phase: 'in_progress' });
+    expect(attentionToast(was, out)).toEqual({
+      title: 'Codex is logged out',
+      description: 'Paging',
+    });
+    // Not while its details are open for that task.
+    expect(attentionToast(was, out, { taskId: 'task-1', view: 'details' })).toBeNull();
+  });
+
   it('names what the task waits for, as the engine does', () => {
     expect(attention(task())).toBe('reply');
     expect(

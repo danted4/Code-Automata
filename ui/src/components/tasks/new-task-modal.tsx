@@ -24,6 +24,7 @@ import { api, errorMessage } from '@/lib/api';
 import {
   type PhaseDrafts,
   agentsFromDrafts,
+  canCreate,
   defaultDrafts,
   loadLastDrafts,
   saveLastDrafts,
@@ -87,7 +88,8 @@ function NewTaskForm({
   // Until the user picks, the agents are the last choice or the first ready CLI.
   const drafts = chosen ?? (providers ? defaultDrafts(providers, loadLastDrafts(storage())) : null);
   const agents = drafts ? agentsFromDrafts(drafts) : null;
-  const canSubmit = !creating && title.trim() !== '' && agents !== null;
+  // With no CLI installed there is nothing to run the task with.
+  const canSubmit = !creating && canCreate(title, agents, providers);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

@@ -21,4 +21,9 @@ structured_output: boolean,
 /**
  * `resume` continues the previous session.
  */
-resume: boolean, };
+resume: boolean, 
+/**
+ * A resumed session takes the model (and effort) the run passes; Amp's thread keeps the ones
+ * it started with, so a changed model needs a fresh one.
+ */
+model_on_resume: boolean, };

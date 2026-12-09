@@ -30,6 +30,7 @@ describe('native', () => {
       check_for_updates: 'up_to_date',
       available_terminals: [{ id: 'terminal', label: 'Terminal', available: true }],
       open_in_terminal: { success: true },
+      login_in_terminal: { success: true },
     });
     const api = tauriNative(call);
     expect(await api.openFolderDialog()).toBe('/repo');
@@ -47,6 +48,7 @@ describe('native', () => {
       { id: 'terminal', label: 'Terminal', available: true },
     ]);
     expect(await api.openInTerminal('/repo/wt')).toEqual({ success: true });
+    expect(await api.loginInTerminal('claude', '/repo')).toEqual({ success: true });
     expect(calls).toEqual([
       ['pick_folder', undefined],
       ['pick_file', { title: 'Choose the claude file' }],
@@ -59,6 +61,7 @@ describe('native', () => {
       ['check_for_updates', undefined],
       ['available_terminals', undefined],
       ['open_in_terminal', { path: '/repo/wt' }],
+      ['login_in_terminal', { provider: 'claude', path: '/repo' }],
     ]);
   });
 

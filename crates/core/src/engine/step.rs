@@ -1193,6 +1193,7 @@ mod tests {
             RunState::Interrupted,
             RunState::Failed,
             RunState::RateLimited,
+            RunState::LoggedOut,
         ] {
             t.run = Some(Run::new(RunKind::Dev, state, Some("dev-1".into())));
             assert_eq!(next_step(&t, &s), Step::Halted, "{state:?}");

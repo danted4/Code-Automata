@@ -10,11 +10,10 @@ import type { Provider } from '@/lib/api/types/Provider';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
 import type { Run } from '@/lib/api/types/Run';
 import type { Task } from '@/lib/api/types/Task';
+import { RUN_PHASE } from '@/lib/task-view';
 
 /** The agent part of a form, as typed. `provider` is null until the providers have loaded. */
 export type AgentDraft = { provider: Provider | null; model: string; mode: string };
-
-export const EMPTY_AGENT_DRAFT: AgentDraft = { provider: null, model: '', mode: '' };
 
 /**
  * The values each provider's `mode` takes: Claude Code's and Codex's effort, Amp's mode. Cursor's
@@ -76,15 +75,68 @@ export function readiness(p: Preflight): Readiness {
   return { ready: false, label: 'Not ready' };
 }
 
-/** The first ready provider, else the first one offered, else null. */
-export function defaultProvider(providers: ProviderInfo[]): Provider | null {
-  const ready = providers.find((p) => readiness(p.preflight).ready);
-  return (ready ?? providers[0])?.provider ?? null;
+/** One CLI in a phase row's dropdown: its name, and why it is not ready when it is not. */
+export type ProviderChoice = { provider: Provider; label: string };
+
+/**
+ * A phase row's CLI dropdown: the ready CLIs, then the ones that are not (each with why: a check
+ * that reads the login wrong must not block a CLI that works). CLIs not installed are left out
+ * (they are chosen in the grid), except `current`, which is always listed, so a select never
+ * shows another CLI than the task has (one not installed, or no longer offered).
+ */
+export function providerChoices(
+  providers: ProviderInfo[],
+  current: Provider | null
+): { ready: ProviderChoice[]; notReady: ProviderChoice[] } {
+  const ready: ProviderChoice[] = [];
+  const notReady: ProviderChoice[] = [];
+  for (const p of providers) {
+    const r = readiness(p.preflight);
+    if (r.ready) ready.push({ provider: p.provider, label: p.label });
+    else if (p.preflight.binary !== null || p.provider === current) {
+      notReady.push({ provider: p.provider, label: `${p.label}: ${r.label.toLowerCase()}` });
+    }
+  }
+  if (current && !providers.some((p) => p.provider === current)) {
+    notReady.push({ provider: current, label: `${current}: not offered` });
+  }
+  return { ready, notReady };
 }
 
-/** The same agent for every phase. */
-export function sameForAll(agent: AgentConfig): PhaseAgents {
-  return { planning: agent, dev: agent, qa: agent };
+/**
+ * What a row says when its CLI is not ready: why, and how sure that is (a login that could not be
+ * read may still work). Null when it is ready.
+ */
+export function notReadyText(info: ProviderInfo | undefined, provider: Provider): string | null {
+  const name = (info?.label ?? provider).replace(/ \(experimental\)$/, '');
+  if (!info) return `${name} is not offered here: choose another CLI.`;
+  const p = info.preflight;
+  if (readiness(p).ready) return null;
+  if (p.binary === null) return `${name} is not installed: choose its file above.`;
+  if (p.loggedIn === false) return `${name} is not logged in. Its runs will fail until it is.`;
+  if (p.loggedIn === null) return `${name}'s login could not be checked; it may still work.`;
+  return `${name} has a problem: see its tile above.`;
+}
+
+/** Whether a new task can be created: a title, an agent for every phase, a CLI installed. */
+export function canCreate(
+  title: string,
+  agents: PhaseAgents | null,
+  providers: ProviderInfo[] | null
+): boolean {
+  return title.trim() !== '' && agents !== null && !!providers && anyInstalled(providers);
+}
+
+/** Whether any CLI is installed: without one the rows cannot choose anything. */
+export function anyInstalled(providers: ProviderInfo[]): boolean {
+  return providers.some((p) => p.preflight.binary !== null);
+}
+
+/** The first ready provider, else the first installed one, else the first offered, else null. */
+export function defaultProvider(providers: ProviderInfo[]): Provider | null {
+  const ready = providers.find((p) => readiness(p.preflight).ready);
+  const installed = providers.find((p) => p.preflight.binary !== null);
+  return (ready ?? installed ?? providers[0])?.provider ?? null;
 }
 
 export function draftFromAgent(agent: AgentConfig): AgentDraft {
@@ -115,24 +167,22 @@ function sameAgent(a: AgentConfig, b: AgentConfig): boolean {
   );
 }
 
-/** Why the agent cannot change right now, or null when it can. */
-export function agentLockedReason(run: Run | null | undefined): string | null {
-  if (!run) return null;
-  switch (run.state) {
-    case 'queued':
-    case 'running':
-      return 'The agent cannot change while it is working on this task.';
-    case 'paused':
-      return 'The agent cannot change while the task is paused mid-step. Resume it and let the step finish first.';
-    case 'interrupted':
-      return 'The agent cannot change while a step is interrupted. Resume it and let the step finish first.';
-    case 'failed':
-      return 'The agent cannot change while a failed step is waiting to be retried.';
-    case 'rate_limited':
-      return null; // a task waiting out one CLI's limit may move to another
-    case 'done':
-      return 'The agent cannot change while a step is still being recorded.';
-  }
+/**
+ * Which phase's agent cannot change now, and why: the phase whose step is working (queued,
+ * running, or its result being recorded), as the engine decides (`patch_task`). Every other
+ * phase's agent can change, and so can a halted step's (it resumes with the new one). The checks
+ * run no agent, so they hold none.
+ */
+export type AgentLock = { phase: AgentPhase; reason: string };
+
+export function agentLock(run: Run | null | undefined): AgentLock | null {
+  if (!run || run.kind === 'checks') return null;
+  if (run.state !== 'queued' && run.state !== 'running' && run.state !== 'done') return null;
+  const phase = RUN_PHASE[run.kind];
+  return {
+    phase,
+    reason: `The ${AGENT_PHASE_LABELS[phase].toLowerCase()} agent cannot change while it is working on this task.`,
+  };
 }
 
 /** The task's phases, each with its own agent. */
@@ -166,6 +216,27 @@ export function draftsFromAgents(agents: PhaseAgents): PhaseDrafts {
 /** All three phases on one draft. */
 export function sameDrafts(draft: AgentDraft): PhaseDrafts {
   return { same: true, planning: draft, dev: draft, qa: draft };
+}
+
+/**
+ * Ticking "the same agent for all phases": every phase takes development's choice. `kept` is
+ * what the rows held, so unticking can bring it back.
+ */
+export function mergeDrafts(drafts: PhaseDrafts): { merged: PhaseDrafts; kept: PhaseDrafts } {
+  return { merged: sameDrafts(drafts.dev), kept: drafts };
+}
+
+/**
+ * Unticking it: the per-phase choices held before ticking, unless the merged row was changed
+ * meanwhile (`changed`), when every phase starts from that new choice.
+ */
+export function splitDrafts(
+  drafts: PhaseDrafts,
+  kept: PhaseDrafts | null,
+  changed: boolean
+): PhaseDrafts {
+  if (kept && !changed) return { ...kept, same: false };
+  return { ...drafts, same: false };
 }
 
 /** The draft each phase uses: the development one for all when `same`. */
@@ -293,8 +364,8 @@ export type TaskPatch = Partial<
 
 /**
  * The fields of `form` that differ from `task`. The agents are compared after both sides go
- * through the same normalisation, so an untouched form never produces an agent change, and they
- * are left out entirely while a run holds them.
+ * through the same normalisation, so an untouched form never produces an agent change; the phase
+ * whose step is working keeps its agent (`agentLock`).
  */
 export function taskChanges(task: Task, form: TaskForm): TaskPatch {
   const changes: TaskPatch = {};
@@ -305,12 +376,32 @@ export function taskChanges(task: Task, form: TaskForm): TaskPatch {
   if (form.requirePlanApproval !== task.requirePlanApproval) {
     changes.requirePlanApproval = form.requirePlanApproval;
   }
-  if (agentLockedReason(task.run) === null) {
-    const next = agentsFromDrafts(form.agents, task.agents);
-    const current = agentsFromDrafts(draftsFromAgents(task.agents), task.agents);
-    if (next && current && AGENT_PHASES.some((ph) => !sameAgent(next[ph], current[ph]))) {
-      changes.agents = next;
-    }
+  const next = agentsFromDrafts(form.agents, task.agents);
+  const current = agentsFromDrafts(draftsFromAgents(task.agents), task.agents);
+  // The working phase keeps the agent it runs with, whatever the form shows, and is not compared.
+  const lock = agentLock(task.run);
+  const free = AGENT_PHASES.filter((ph) => ph !== lock?.phase);
+  if (next && current && free.some((ph) => !sameAgent(next[ph], current[ph]))) {
+    if (lock) next[lock.phase] = task.agents[lock.phase];
+    changes.agents = next;
   }
   return changes;
+}
+
+/**
+ * The form's agents with the working phase put back as the task has it (all of them while one
+ * agent stands for every phase), and whether that undid a change: the step started while the
+ * dialog was open.
+ */
+export function keepLockedPhase(
+  drafts: PhaseDrafts,
+  agents: PhaseAgents,
+  lock: AgentLock | null
+): { drafts: PhaseDrafts; undone: boolean } {
+  if (!lock) return { drafts, undone: false };
+  const task = draftsFromAgents(agents);
+  const undone = !sameDraft(drafts[lock.phase], task[lock.phase]);
+  // One agent for every phase that is the working phase's own: nothing to put back.
+  if (drafts.same) return { drafts: undone ? task : drafts, undone };
+  return { drafts: undone ? { ...drafts, [lock.phase]: task[lock.phase] } : drafts, undone };
 }

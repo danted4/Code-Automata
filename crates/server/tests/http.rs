@@ -1684,6 +1684,30 @@ async fn model_lists_come_from_the_cli_or_the_app() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_agent_is_checked_again_on_its_own() {
+    let h = Harness::new(true);
+    let repo = Repo::new().await;
+    let p = &repo.path;
+    let mock = h.ok("GET", "/api/providers/mock", p, None).await;
+    assert_eq!(mock["provider"], "mock");
+    assert_eq!(mock["preflight"]["loggedIn"], true);
+    // The mock agent needs no login.
+    assert_eq!(mock["login"], Value::Null);
+    let (status, _) = h.call("GET", "/api/providers/gpt", p, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let plain = Harness::new(false);
+    let (status, _) = plain.call("GET", "/api/providers/mock", p, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Every listed agent carries its login command once a file is found.
+    let list = h.ok("GET", "/api/providers", p, None).await;
+    for info in list.as_array().unwrap() {
+        if info["preflight"]["binary"].is_null() {
+            assert_eq!(info["login"], Value::Null, "{info}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn mcp_servers_are_saved_checked_and_imported() {
     let h = Harness::new(true);
     let repo = Repo::new().await;

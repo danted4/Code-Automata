@@ -108,7 +108,7 @@ pub async fn check_agent(agent: &AgentConfig, bins: &Binaries) -> Preflight {
                     .get("loggedIn")?
                     .as_bool()
             }),
-            "run `claude` and log in",
+            "run `claude auth login`",
         ),
         Provider::Cursor => (
             run(&["status"]).await.and_then(|o| {

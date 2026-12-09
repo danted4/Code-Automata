@@ -359,6 +359,79 @@ impl Inner {
     }
 }
 
+/// Why a logged-out step cannot resume yet: its CLI still says it is not logged in. A login state
+/// that could not be read is let through (the run says soon enough).
+fn still_logged_out(provider: crate::task::Provider, logged_in: Option<bool>) -> Option<String> {
+    (logged_in == Some(false)).then(|| {
+        format!(
+            "{} is still logged out: log in first",
+            crate::agent::short_label(provider)
+        )
+    })
+}
+
+/// Whether the task still has the logged-out run whose CLI was checked (`checked`; none checked:
+/// nothing to compare).
+fn still_the_checked_run(task: &Task, checked: Option<&str>) -> bool {
+    checked.is_none_or(|id| {
+        task.run
+            .as_ref()
+            .is_some_and(|r| r.id == id && r.state == RunState::LoggedOut)
+    })
+}
+
+/// Which phase's agent cannot change now: `Some(Some(kind))` while a step of `kind` works,
+/// `Some(None)` while the driver is between steps (the next one may start with any agent), `None`
+/// when nothing works or the checks run (no agent).
+fn locked_phase(task: &Task, driving: bool) -> Option<Option<RunKind>> {
+    match task.run.as_ref() {
+        // The checks run no agent, and the driver reads the task again before the next step.
+        Some(run) if run.kind == RunKind::Checks => None,
+        Some(run) if run.state.is_active() || run.state == RunState::Done => Some(Some(run.kind)),
+        Some(_) => None,
+        None if driving => Some(None),
+        None => None,
+    }
+}
+
+/// After an agent edit (`old`: the agents before it), forget each session the CLI that made it
+/// cannot resume as the task now asks: the halted run's (decided by the CLI that ran it) and the
+/// planning discussion's, with or without a run (planning waits for a reply or an approval with
+/// none). Another CLI never resumes a session anyway (the driver filters by provider).
+fn drop_unresumable_sessions(t: &mut Task, old: &PhaseAgents) {
+    if let Some(run) = t.run.as_mut().filter(|r| r.state.is_resumable())
+        && let Some(made_by) = run.provider
+    {
+        let kind = run.kind;
+        if drops_session(made_by, old.for_kind(kind), t.agents.for_kind(kind)) {
+            run.session_id = None;
+        }
+    }
+    if let Some(session) = &t.planning.discussion.session
+        && drops_session(session.provider, &old.planning, &t.agents.planning)
+    {
+        t.planning.discussion.session = None;
+    }
+}
+
+/// Whether a session `made_by` a CLI must go when the agent changes from `old` to `new`: the agent
+/// changed, it is still that CLI, and that CLI takes no model on resume (Amp).
+fn drops_session(
+    made_by: crate::task::Provider,
+    old: &crate::task::AgentConfig,
+    new: &crate::task::AgentConfig,
+) -> bool {
+    old != new && new.provider == made_by && !crate::agent::capabilities(made_by).model_on_resume
+}
+
+fn phase_word(kind: RunKind) -> &'static str {
+    match kind {
+        RunKind::Plan | RunKind::SubtaskGen => "planning",
+        RunKind::Dev => "development",
+        RunKind::Qa | RunKind::Checks => "QA",
+    }
+}
+
 /// A halted run continues: a dev subtask from its partial work (queued, in the same agent session
 /// when there is one); any other step starts again.
 fn resume_run(t: &mut Task) {
@@ -576,34 +649,61 @@ impl Engine {
         self.inner.store.list().await
     }
 
-    /// A user edit (title, description, agents, plan approval). The agents cannot change while
-    /// the task is running or halted mid-step, since a resume continues with the agent that
-    /// started; a rate-limited run is the exception, so a task can move off a limited CLI (a
-    /// session is only resumed by the CLI that created it).
+    /// A user edit (title, description, agents, plan approval). Only the agent of the phase whose
+    /// step is working (queued, running, or its result being recorded) cannot change: that run
+    /// goes on with the agent that started it. Every other phase's agent can, and so can a halted
+    /// step's (paused, interrupted, failed, rate-limited, logged out): it resumes with the new
+    /// agent, in a fresh session when the CLI changed (a session is only resumed by the CLI that
+    /// made it) or the CLI cannot take a model on resume (Amp). A rate-limited or logged-out step
+    /// moved to another CLI goes on at once.
     pub async fn patch_task(
         &self,
         id: &str,
         patch: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<Task> {
-        if patch.contains_key("agents") {
+        let before = self.inner.load(id).await?;
+        let next: Option<PhaseAgents> = patch
+            .get("agents")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        if next.is_some() && self.is_running(id) && !before.has_active_run() {
             // A driver on its way out (it just wrote `rate_limited` or `paused`) is given a few
             // seconds, as other commands give it, instead of refusing the edit.
-            if self.is_running(id) {
-                let _ = tokio::time::timeout(SETTLE_WAIT, self.wait_idle(id)).await;
-            }
-            let task = self.inner.load(id).await?;
-            let rate_limited = task
-                .run
-                .as_ref()
-                .is_some_and(|r| r.state == RunState::RateLimited);
-            if self.is_running(id) || (task.run.is_some() && !rate_limited) {
-                return Err(CoreError::Invalid(
-                    "the agents cannot change while a step is running or halted".into(),
-                ));
-            }
+            let _ = tokio::time::timeout(SETTLE_WAIT, self.wait_idle(id)).await;
         }
-        let approval_before = self.inner.load(id).await?.require_plan_approval;
-        let task = self.inner.store.apply_patch(id, patch).await?;
+        let driving = self.is_running(id);
+        // The lock is checked, the patch applied and any session the new agent cannot resume
+        // dropped in one update, so no step can start in between.
+        let task = self
+            .inner
+            .store
+            .update(id, |t| {
+                let old = t.agents.clone();
+                if let Some(next) = &next
+                    && let Some(phase) = locked_phase(t, driving)
+                {
+                    let changed = match phase {
+                        Some(kind) => old.for_kind(kind) != next.for_kind(kind),
+                        // Between two steps: the next one may start with either agent.
+                        None => old != *next,
+                    };
+                    if changed {
+                        return Err(CoreError::Invalid(match phase {
+                            Some(kind) => format!(
+                                "the {} agent cannot change while it is working on this task",
+                                phase_word(kind)
+                            ),
+                            None => {
+                                "a step is starting; change the agents again in a moment".into()
+                            }
+                        }));
+                    }
+                }
+                crate::transitions::apply_patch(t, patch)?;
+                drop_unresumable_sessions(t, &old);
+                Ok(())
+            })
+            .await?;
+        let approval_before = before.require_plan_approval;
         self.inner.emit(EngineEvent::TaskChanged {
             task_id: id.to_string(),
         });
@@ -619,27 +719,32 @@ impl Engine {
             self.spawn_driver(id);
             return Ok(task);
         }
-        // Moved off the limited CLI (or model) onto one that is free: go on now.
+        // Moved off the limited CLI (or model) onto one that is free, or off a CLI that is logged
+        // out onto another: go on now.
         if let Some(run) = task
             .run
             .as_ref()
-            .filter(|r| r.state == RunState::RateLimited)
+            .filter(|r| matches!(r.state, RunState::RateLimited | RunState::LoggedOut))
         {
             let agent = task.agents.for_kind(run.kind);
-            let same_model = match &run.limit_scope {
-                Some(LimitScope::Model(Some(family))) => model_family(agent) == *family,
-                _ => true,
+            let moved = match run.state {
+                RunState::LoggedOut => run.provider.is_some_and(|p| p != agent.provider),
+                _ => {
+                    let same_model = match &run.limit_scope {
+                        Some(LimitScope::Model(Some(family))) => model_family(agent) == *family,
+                        _ => true,
+                    };
+                    (run.provider != Some(agent.provider) || !same_model)
+                        && self.inner.limits.active(agent, now_secs()).is_none()
+                }
             };
-            let moved = run.provider != Some(agent.provider) || !same_model;
-            if moved && self.inner.limits.active(agent, now_secs()).is_none() {
+            if moved {
+                let state = run.state;
                 self.inner.cancel_wakeup(id);
                 let task = self
                     .inner
                     .update(id, |t| {
-                        if t.run
-                            .as_ref()
-                            .is_some_and(|r| r.state == RunState::RateLimited)
-                        {
+                        if t.run.as_ref().is_some_and(|r| r.state == state) {
                             resume_run(t);
                         }
                         Ok(())
@@ -1009,7 +1114,7 @@ impl Engine {
         let task = self.inner.load(id).await?;
         if task.run.as_ref().is_some_and(|r| r.state.is_resumable()) {
             return Err(CoreError::Invalid(
-                "this task is paused, interrupted, failed or rate-limited; resume it instead"
+                "this task is paused, interrupted, failed, rate-limited or logged out; resume it instead"
                     .into(),
             ));
         }
@@ -1282,12 +1387,14 @@ impl Engine {
         Ok(paused)
     }
 
-    /// Continue a paused, interrupted, failed or rate-limited task. A dev subtask continues from its
-    /// partial work (in the same agent session when there is one); any other step starts again.
+    /// Continue a paused, interrupted, failed, rate-limited or logged-out task. A dev subtask
+    /// continues from its partial work (in the same agent session when there is one); any other
+    /// step starts again.
     ///
     /// Resuming a rate-limited task ("Resume now") forgets its CLI's limit, so the next run really
     /// tries instead of waiting again; only when the task still uses that CLI (one moved to another
-    /// CLI must not free the limited one for everyone else).
+    /// CLI must not free the limited one for everyone else). A logged-out task's CLI is checked
+    /// first: one still logged out is refused, rather than a run that would fail at once.
     pub async fn resume(&self, id: &str) -> Result<()> {
         if self.is_running(id) {
             let task = self.inner.load(id).await?;
@@ -1297,9 +1404,27 @@ impl Engine {
             // A driver on its way out (for example after a pause): let it finish, then resume.
             self.settle(id, "resuming").await?;
         }
+        let task = self.inner.load(id).await?;
+        // The logged-out run that was checked; the check may take seconds, so the run is looked
+        // at again before it resumes (a move or a delete meanwhile wins).
+        let mut checked = None;
+        if let Some(run) = task.run.as_ref().filter(|r| r.state == RunState::LoggedOut) {
+            let agent = task.agents.for_kind(run.kind);
+            let check = crate::agent::preflight::check_agent(agent, &self.inner.bins).await;
+            if let Some(refusal) = still_logged_out(agent.provider, check.logged_in) {
+                return Err(CoreError::Invalid(refusal));
+            }
+            checked = Some(run.id.clone());
+        }
+        // Set when the checked run was moved, deleted or changed meanwhile: nothing resumes.
+        let gone = std::sync::atomic::AtomicBool::new(false);
         self.inner.cancel_wakeup(id);
         self.inner
             .update(id, |t| {
+                if !still_the_checked_run(t, checked.as_deref()) {
+                    gone.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
                 if let Some(run) = &t.run
                     && run.state == RunState::RateLimited
                 {
@@ -1312,6 +1437,9 @@ impl Engine {
                 Ok(())
             })
             .await?;
+        if gone.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         self.spawn_driver(id);
         Ok(())
     }
@@ -1564,4 +1692,98 @@ fn require_plan_ready(t: &mut Task) -> Result<()> {
     }
     t.planning.diagram_fix.clear();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::{AgentConfig, Provider, Run};
+
+    fn task_with(run: Option<Run>) -> Task {
+        let mut t = Task::new("T", "", PhaseAgents::same(AgentConfig::new(Provider::Mock)));
+        t.run = run;
+        t
+    }
+
+    #[test]
+    fn only_a_working_step_locks_its_phase() {
+        let run = |kind, state| Some(Run::new(kind, state, None));
+        assert_eq!(locked_phase(&task_with(None), false), None);
+        assert_eq!(locked_phase(&task_with(None), true), Some(None));
+        let dev = task_with(run(RunKind::Dev, RunState::Running));
+        assert_eq!(locked_phase(&dev, true), Some(Some(RunKind::Dev)));
+        let checks = task_with(run(RunKind::Checks, RunState::Running));
+        assert_eq!(locked_phase(&checks, true), None);
+        for halted in [
+            RunState::Paused,
+            RunState::Interrupted,
+            RunState::Failed,
+            RunState::RateLimited,
+            RunState::LoggedOut,
+        ] {
+            assert_eq!(
+                locked_phase(&task_with(run(RunKind::Dev, halted)), false),
+                None
+            );
+        }
+        assert_eq!(phase_word(RunKind::SubtaskGen), "planning");
+    }
+
+    #[test]
+    fn a_resume_is_refused_only_while_the_cli_says_logged_out() {
+        assert_eq!(
+            still_logged_out(Provider::Gemini, Some(false)).as_deref(),
+            Some("Gemini is still logged out: log in first")
+        );
+        assert_eq!(still_logged_out(Provider::Claude, Some(true)), None);
+        assert_eq!(still_logged_out(Provider::Claude, None), None);
+    }
+
+    #[test]
+    fn a_resume_goes_on_only_with_the_run_it_checked() {
+        let mut out = Run::new(RunKind::Dev, RunState::LoggedOut, None);
+        out.id = "run-1".into();
+        let t = task_with(Some(out.clone()));
+        assert!(still_the_checked_run(&t, Some("run-1")));
+        assert!(still_the_checked_run(&task_with(None), None));
+        // Moved (the run dropped), replaced, or resumed meanwhile.
+        assert!(!still_the_checked_run(&task_with(None), Some("run-1")));
+        let mut other = out.clone();
+        other.id = "run-2".into();
+        assert!(!still_the_checked_run(
+            &task_with(Some(other)),
+            Some("run-1")
+        ));
+        out.state = RunState::Queued;
+        assert!(!still_the_checked_run(&task_with(Some(out)), Some("run-1")));
+    }
+
+    #[test]
+    fn only_amp_drops_its_session_for_a_new_model() {
+        let with = |provider, model: &str| {
+            let mut a = AgentConfig::new(provider);
+            a.model = Some(model.into());
+            a
+        };
+        let amp = Provider::Amp;
+        assert!(drops_session(amp, &with(amp, "a"), &with(amp, "b")));
+        assert!(!drops_session(amp, &with(amp, "a"), &with(amp, "a")));
+        assert!(!drops_session(
+            Provider::Claude,
+            &with(Provider::Claude, "a"),
+            &with(Provider::Claude, "b")
+        ));
+        // Another CLI never resumes the session at all.
+        assert!(!drops_session(
+            amp,
+            &with(amp, "a"),
+            &with(Provider::Claude, "a")
+        ));
+        // Decided by the CLI that made the session: Amp, edited to Claude, then back to Amp.
+        assert!(drops_session(
+            amp,
+            &with(Provider::Claude, "a"),
+            &with(amp, "high")
+        ));
+    }
 }

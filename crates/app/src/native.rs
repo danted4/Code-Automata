@@ -128,6 +128,32 @@ pub async fn open_in_terminal(
     Ok(result.into())
 }
 
+/// Log a CLI in: a terminal at the open project's folder running its login command, from the file
+/// the agents run (the terminal chosen in the app settings when it can run a command, else the
+/// first found that can). The page then checks the CLI again when the window regains focus.
+#[tauri::command]
+pub async fn login_in_terminal(
+    app: AppHandle,
+    server: State<'_, Server>,
+    provider: ca_core::Provider,
+    path: String,
+) -> Result<OpenResult, String> {
+    let result = async {
+        let roots = server.state().await?.open_roots().await;
+        let folder = inside_open_project(&path, &roots)?;
+        let bins = server.bins().await?;
+        // Why there is none, as preflight says it (a chosen file that stopped working, say).
+        let login = ca_core::agent::login::find(provider, &bins)?;
+        let command: Vec<String> = std::iter::once(login.program.to_string_lossy().into_owned())
+            .chain(login.args)
+            .collect();
+        let chosen = crate::app_settings::load(&app).terminal;
+        terminals::run_command(chosen, &folder, &command, &login.env_remove, &bins).await
+    }
+    .await;
+    Ok(result.into())
+}
+
 /// Show a worktree in Finder, Explorer or the file manager: the folder is selected in its parent,
 /// never opened. Opening a folder on macOS launches it if it is an app bundle (`Tool.app`), and
 /// an agent can leave one in a worktree.

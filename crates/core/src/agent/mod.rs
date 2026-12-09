@@ -8,12 +8,14 @@
 //! refused. A run with no `result` event crashed, timed out or was stopped.
 
 pub mod amp;
+pub mod auth;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
 pub mod env;
 pub mod gemini;
 pub mod limits;
+pub mod login;
 pub mod mcp;
 pub mod mock;
 pub mod models;
@@ -178,6 +180,8 @@ pub enum OutcomeKind {
         /// Whom else the limit holds back.
         scope: limits::LimitScope,
     },
+    /// The CLI is not logged in, or its login expired: the user logs in and resumes.
+    LoggedOut { message: String },
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -227,6 +231,9 @@ pub struct Capabilities {
     pub structured_output: bool,
     /// `resume` continues the previous session.
     pub resume: bool,
+    /// A resumed session takes the model (and effort) the run passes; Amp's thread keeps the ones
+    /// it started with, so a changed model needs a fresh one.
+    pub model_on_resume: bool,
 }
 
 pub fn capabilities(provider: Provider) -> Capabilities {
@@ -237,18 +244,21 @@ pub fn capabilities(provider: Provider) -> Capabilities {
             enforced_review: false,
             structured_output: true,
             resume: true,
+            model_on_resume: true,
         },
         Provider::Cursor => Capabilities {
             enforced_read_only: true,
             enforced_review: false,
             structured_output: false,
             resume: true,
+            model_on_resume: true,
         },
         Provider::Amp => Capabilities {
             enforced_read_only: false,
             enforced_review: false,
             structured_output: false,
             resume: true,
+            model_on_resume: false,
         },
         Provider::Codex => Capabilities {
             // The read-only OS sandbox.
@@ -256,6 +266,7 @@ pub fn capabilities(provider: Provider) -> Capabilities {
             enforced_review: false,
             structured_output: true,
             resume: true,
+            model_on_resume: true,
         },
         Provider::Gemini => Capabilities {
             // Headless, a tool that needs approval is refused.
@@ -263,12 +274,14 @@ pub fn capabilities(provider: Provider) -> Capabilities {
             enforced_review: false,
             structured_output: false,
             resume: true,
+            model_on_resume: true,
         },
         Provider::Mock => Capabilities {
             enforced_read_only: false,
             enforced_review: false,
             structured_output: true,
             resume: true,
+            model_on_resume: true,
         },
     }
 }
@@ -284,6 +297,14 @@ pub fn provider_label(provider: Provider) -> &'static str {
         // with an API key, Vertex AI or a company plan, and has had no live run here.
         Provider::Gemini => "Gemini (experimental)",
         Provider::Mock => "Mock",
+    }
+}
+
+/// The CLI's name in a sentence ("Gemini is logged out"), without the offer's "(experimental)".
+pub fn short_label(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Gemini => "Gemini",
+        other => provider_label(other),
     }
 }
 
@@ -327,6 +348,8 @@ pub struct ResultInfo {
     pub cost_usd: Option<f64>,
     /// The run ended because the CLI's usage limit was reached (see `limits`).
     pub rate_limit: Option<limits::RateLimit>,
+    /// The run ended because the CLI is not logged in (see `auth`); a usage limit wins.
+    pub logged_out: bool,
     /// Tool calls the CLI's permission check refused (Claude Code reports them).
     pub denials: Vec<Denial>,
 }

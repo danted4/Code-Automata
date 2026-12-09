@@ -835,6 +835,9 @@ pub enum RunState {
     /// The run's CLI hit its subscription's usage limit; resumes on its own at `Run::resets_at`
     /// (or on the user's "Resume now").
     RateLimited,
+    /// The run's CLI is not logged in (or its login expired); nothing retries on its own. Resume
+    /// (once the user has logged in) continues a dev step's session and starts another step again.
+    LoggedOut,
     Done,
 }
 
@@ -868,7 +871,11 @@ impl RunState {
     pub fn is_resumable(self) -> bool {
         matches!(
             self,
-            RunState::Paused | RunState::Interrupted | RunState::Failed | RunState::RateLimited
+            RunState::Paused
+                | RunState::Interrupted
+                | RunState::Failed
+                | RunState::RateLimited
+                | RunState::LoggedOut
         )
     }
 }
@@ -953,6 +960,8 @@ impl Run {
 /// What a task waits for the user to do, if anything (what a notification says).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attention {
+    /// A run stopped because its CLI is not logged in.
+    Login(Provider),
     /// The planning discussion asked a question.
     Reply,
     /// A plan waits for approval.
@@ -965,12 +974,15 @@ pub enum Attention {
 
 impl Attention {
     /// The notification's words.
-    pub fn text(self) -> &'static str {
+    pub fn text(self) -> String {
         match self {
-            Attention::Reply => "The planner asked a question",
-            Attention::PlanApproval => "The plan is ready for your approval",
-            Attention::Decision => "Review needs your decision",
-            Attention::HumanReview => "Ready for your review",
+            Attention::Login(provider) => {
+                format!("{} is logged out", crate::agent::short_label(provider))
+            }
+            Attention::Reply => "The planner asked a question".into(),
+            Attention::PlanApproval => "The plan is ready for your approval".into(),
+            Attention::Decision => "Review needs your decision".into(),
+            Attention::HumanReview => "Ready for your review".into(),
         }
     }
 }
@@ -1281,9 +1293,15 @@ impl Task {
         self.run.as_ref().is_some_and(|r| r.state.is_active())
     }
 
-    /// What the task waits for the user to do now; `None` while an agent works, a run is halted,
-    /// or nothing is asked.
+    /// What the task waits for the user to do now; `None` while an agent works, a run is halted
+    /// (except for a login), or nothing is asked.
     pub fn attention(&self) -> Option<Attention> {
+        if let Some(run) = self.run.as_ref().filter(|r| r.state == RunState::LoggedOut) {
+            let provider = run
+                .provider
+                .unwrap_or_else(|| self.agents.for_kind(run.kind).provider);
+            return Some(Attention::Login(provider));
+        }
         // A diagram fix runs while the plan stays reviewable: it still waits for approval.
         let fixing = self.phase == Phase::Planning
             && self.planning.stage == PlanningStage::PlanReady

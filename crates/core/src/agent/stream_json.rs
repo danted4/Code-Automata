@@ -13,8 +13,10 @@
 
 use serde_json::Value;
 
+use super::auth;
 use super::limits::{self, RateLimit};
 use super::{AgentEvent, Denial, LineParser, Parsed, ResultInfo};
+use crate::task::Provider;
 
 /// Tool result summaries are cut to this many characters; the full text stays in the log.
 const SUMMARY_CHARS: usize = 300;
@@ -128,6 +130,23 @@ impl LineParser for StreamJson {
     /// '--effort'` on stderr and no result: say which flag and what to do, not only that it
     /// exited.
     fn finish(&mut self, stderr_tail: &[String]) -> Option<ResultInfo> {
+        // Stopped before any result because it is not logged in.
+        let provider = if self.amp {
+            Provider::Amp
+        } else {
+            Provider::Claude
+        };
+        if let Some(line) = stderr_tail
+            .iter()
+            .find(|l| auth::logged_out_text(provider, l))
+        {
+            return Some(ResultInfo {
+                is_error: true,
+                logged_out: true,
+                text: Some(line.trim().to_string()),
+                ..ResultInfo::default()
+            });
+        }
         if self.amp {
             return None;
         }
@@ -232,6 +251,27 @@ impl StreamJson {
             }),
             (true, None, false, _) => None,
         };
+        let provider = if self.amp {
+            Provider::Amp
+        } else {
+            Provider::Claude
+        };
+        // A refused key of the user's own (an API key, an apiKeyHelper) is not fixed by logging
+        // in, whatever status came with it.
+        let own_key = text
+            .as_deref()
+            .is_some_and(|t| t.to_lowercase().contains("external api key"));
+        let logged_out = is_error
+            && rate_limit.is_none()
+            && !own_key
+            && (msg.get("api_error_status").and_then(Value::as_u64) == Some(401)
+                || msg
+                    .get("api_error")
+                    .and_then(Value::as_str)
+                    .is_some_and(auth::claude_auth_error)
+                || text
+                    .as_deref()
+                    .is_some_and(|t| auth::logged_out_result(provider, t)));
         ResultInfo {
             subtype: msg.get("subtype").and_then(Value::as_str).map(String::from),
             is_error,
@@ -250,6 +290,7 @@ impl StreamJson {
                 .and_then(|n| u32::try_from(n).ok()),
             cost_usd: msg.get("total_cost_usd").and_then(Value::as_f64),
             rate_limit,
+            logged_out,
             denials: denials(msg),
         }
     }

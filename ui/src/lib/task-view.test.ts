@@ -5,6 +5,9 @@ import type { Task } from '@/lib/api/types/Task';
 import {
   ACTION_LABELS,
   agentLines,
+  loggedOutProviders,
+  loggedOutText,
+  shortLabel,
   primaryAction,
   progress,
   rateLimitText,
@@ -81,6 +84,57 @@ describe('taskStatus and primaryAction', () => {
     expect(primaryAction(limited)).toBe('resume_now');
     expect(ACTION_LABELS.resume_now).toBe('Resume now');
     expect(statusBadge(limited).label).toBe('Rate-limited');
+  });
+
+  it('offers Log in for a logged-out run while its CLI says so, else Resume', () => {
+    const t = task({ phase: 'in_progress', subtasks: [sub({})] });
+    const out = taskStatus({
+      ...t,
+      run: run({ state: 'logged_out', provider: 'codex', error: 'Codex is logged out: 401.' }),
+    });
+    expect(out).toEqual({
+      kind: 'logged_out',
+      provider: 'codex',
+      error: 'Codex is logged out: 401.',
+      continues: true,
+    });
+    expect(primaryAction(out)).toBe('log_in');
+    expect(primaryAction(out, () => 'out')).toBe('log_in');
+    // Logged in again, or a login state the check could not read: Resume, which the engine
+    // refuses only for a CLI that still says it is logged out.
+    expect(primaryAction(out, () => 'in')).toBe('resume');
+    expect(primaryAction(out, () => 'unclear')).toBe('resume');
+    expect(ACTION_LABELS.log_in).toBe('Log in');
+    expect(statusBadge(out).label).toBe('Logged out');
+    // A run that recorded no CLI is the phase's agent's; a planning or QA step starts again.
+    const noProvider = taskStatus({ ...t, run: run({ state: 'logged_out', kind: 'qa' }) });
+    expect(noProvider.kind === 'logged_out' && noProvider.provider).toBe('claude');
+    expect(noProvider.kind === 'logged_out' && noProvider.continues).toBe(false);
+    expect(
+      loggedOutProviders([{ ...t, run: run({ state: 'logged_out', provider: 'codex' }) }, t])
+    ).toEqual(['codex']);
+  });
+
+  it('says what a logged-out task waits for, the CLI words first', () => {
+    const status = {
+      kind: 'logged_out' as const,
+      provider: 'gemini' as const,
+      error: 'Gemini is logged out: Please set an Auth method.',
+      continues: true,
+    };
+    expect(loggedOutText(status, 'out')).toEqual({
+      said: 'Gemini is logged out: Please set an Auth method.',
+      next: "Log in, then resume continues the same session; or change this phase's agent.",
+    });
+    expect(loggedOutText({ ...status, continues: false }, 'in')).toEqual({
+      said: 'Gemini is logged out: Please set an Auth method.',
+      next: 'Gemini checks logged in now. Resume runs the step again.',
+    });
+    expect(loggedOutText(status, 'unclear').next).toBe(
+      "Its login could not be checked: Resume to try again, or change this phase's agent."
+    );
+    expect(shortLabel('gemini')).toBe('Gemini');
+    expect(shortLabel('claude')).toBe('Claude Code');
   });
 
   it('says when a rate-limited task resumes, naming the day when it is not today', () => {
@@ -204,7 +258,13 @@ describe('reworkLabel and progress', () => {
       });
     expect(progress(run('dev-2', 'dev', 'running'), 'dev').running).toBe('working');
     expect(progress(run('dev-2', 'dev', 'running'), 'qa').running).toBeNull();
-    for (const state of ['paused', 'interrupted', 'failed', 'rate_limited'] as const) {
+    for (const state of [
+      'paused',
+      'interrupted',
+      'failed',
+      'rate_limited',
+      'logged_out',
+    ] as const) {
       expect(progress(run('dev-2', 'dev', state), 'dev').running).toBe('stopped');
     }
     // A recorded run is no run.

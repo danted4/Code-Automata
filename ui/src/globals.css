@@ -229,3 +229,36 @@
     animation: none;
   }
 }
+
+/* The task dialogs' agent rows (tasks/agent-picker.tsx): ticking "the same agent for planning,
+   development and QA" folds Planning and QA into Development, whose label becomes "Agent";
+   unticking unfolds them. Nothing moves when the dialog opens (only a change transitions). */
+.agent-row-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 200ms ease,
+    opacity 180ms ease;
+}
+.agent-row-fold[data-folded='true'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+/* The clip box reaches 4px past the row, so focus rings and outlines are not cut; its padding
+   and negative margin cancel out, so a folded row takes no room. */
+.agent-row-fold > div {
+  overflow: hidden;
+  min-height: 0;
+  padding: 4px;
+  margin: -4px;
+}
+.agent-row-label {
+  transition: opacity 200ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-row-fold,
+  .agent-row-label {
+    transition: none;
+  }
+}

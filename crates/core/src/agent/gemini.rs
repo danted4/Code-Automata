@@ -25,12 +25,12 @@
 
 use serde_json::Value;
 
-use super::limits;
 use super::mcp::{self, RunFile};
 use super::stream_json::{str_field, summarize};
 use super::{
     Access, AgentEvent, CommandSpec, LineParser, Parsed, ResultInfo, RunRequest, option_bool,
 };
+use super::{auth, limits};
 use crate::error::Result;
 use crate::task::Provider;
 use crate::util::uuid_v4;
@@ -180,6 +180,11 @@ impl LineParser for GeminiParser {
                         .or_else(|| self.last_error.clone())
                 };
                 let rate_limit = text.as_deref().and_then(limits::gemini_text);
+                let logged_out = !ok
+                    && rate_limit.is_none()
+                    && text
+                        .as_deref()
+                        .is_some_and(|t| auth::logged_out_result(Provider::Gemini, t));
                 out.push(Parsed::Result(ResultInfo {
                     subtype: Some(if ok { "success" } else { "error" }.into()),
                     is_error: !ok,
@@ -189,6 +194,7 @@ impl LineParser for GeminiParser {
                     turns: None,
                     cost_usd: None,
                     rate_limit,
+                    logged_out,
                     denials: Vec::new(),
                 }));
             }
@@ -209,12 +215,12 @@ impl LineParser for GeminiParser {
                 ..ResultInfo::default()
             });
         }
-        let auth = lines.iter().any(|l| {
-            let l = l.to_lowercase();
-            l.contains("auth method") || l.contains("not signed in") || l.contains("login required")
-        });
-        auth.then(|| ResultInfo {
+        let signed_out = lines
+            .iter()
+            .any(|l| auth::logged_out_text(Provider::Gemini, l));
+        signed_out.then(|| ResultInfo {
             is_error: true,
+            logged_out: true,
             text: Some(
                 "Gemini CLI is not signed in: run `gemini` once and sign in with Google".into(),
             ),

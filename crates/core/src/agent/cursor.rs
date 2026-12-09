@@ -12,11 +12,11 @@
 
 use serde_json::Value;
 
-use super::limits;
 use super::stream_json::{str_field, summarize};
 use super::{
     Access, AgentEvent, CommandSpec, LineParser, Parsed, ResultInfo, RunRequest, option_bool,
 };
+use super::{auth, limits};
 use crate::error::Result;
 use crate::task::Provider;
 
@@ -151,6 +151,11 @@ impl LineParser for CursorParser {
                     .as_deref()
                     .filter(|_| is_error)
                     .and_then(limits::cursor_text);
+                let logged_out = is_error
+                    && rate_limit.is_none()
+                    && text
+                        .as_deref()
+                        .is_some_and(|t| auth::logged_out_result(Provider::Cursor, t));
                 out.push(Parsed::Result(ResultInfo {
                     subtype: msg.get("subtype").and_then(Value::as_str).map(String::from),
                     is_error,
@@ -163,6 +168,7 @@ impl LineParser for CursorParser {
                     turns: None,
                     cost_usd: None,
                     rate_limit,
+                    logged_out,
                     denials: Vec::new(),
                 }));
             }
@@ -174,16 +180,22 @@ impl LineParser for CursorParser {
     /// Cursor ends a run that hit its usage limit with an error on stderr (or an error line) and
     /// no result.
     fn finish(&mut self, stderr_tail: &[String]) -> Option<ResultInfo> {
-        let text = self
-            .last_error
+        let lines: Vec<&String> = self.last_error.iter().chain(stderr_tail).collect();
+        if let Some(text) = lines.iter().find(|l| limits::cursor_text(l).is_some()) {
+            return Some(ResultInfo {
+                is_error: true,
+                rate_limit: limits::cursor_text(text),
+                text: Some((*text).clone()),
+                ..ResultInfo::default()
+            });
+        }
+        let text = lines
             .iter()
-            .chain(stderr_tail)
-            .find(|l| limits::cursor_text(l).is_some())?
-            .clone();
+            .find(|l| auth::logged_out_text(Provider::Cursor, l))?;
         Some(ResultInfo {
             is_error: true,
-            rate_limit: limits::cursor_text(&text),
-            text: Some(text),
+            logged_out: true,
+            text: Some((*text).clone()),
             ..ResultInfo::default()
         })
     }

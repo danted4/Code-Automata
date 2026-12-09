@@ -44,6 +44,7 @@ import { ACTION_LABELS, agentLines, primaryAction, taskStatus } from '@/lib/task
 import { useProjectStore } from '@/store/project-store';
 import { act, useTask } from '@/store/task-store';
 import { isCommand, runTaskAction } from '@/store/task-actions';
+import { startLogin, useLoginState, useProviderStore } from '@/store/provider-store';
 import { useTaskViewStore } from '@/store/task-view-store';
 import type { TaskModalProps } from './modal-props';
 import { PlanMarkdown } from './plan-markdown';
@@ -69,6 +70,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const [entries, setEntries] = useState<DiscussionEntry[]>([]);
   const [sending, setSending] = useState(false);
   const [acting, setActing] = useState(false);
+  const login = useLoginState();
   const log = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // Whether the log is scrolled to its end (then it stays there as its content grows).
@@ -138,7 +140,7 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
   const lastAgent = entries.map((e) => e.by).lastIndexOf('agent');
   const groups = treeGroups(task);
   const cost = costText(task.usage?.planning);
-  const action = primaryAction(status);
+  const action = primaryAction(status, login);
 
   const canSend = !sending && state.kind === 'your_turn' && !!draft.trim();
   const send = async () => {
@@ -308,13 +310,34 @@ export function DiscussionModal({ taskId, open, onOpenChange }: TaskModalProps) 
                       status
                     )}
                   </p>
+                  {action === 'log_in' && status.kind === 'logged_out' && (
+                    <Button
+                      data-testid="discussion-stopped-action"
+                      disabled={acting}
+                      onClick={async () => {
+                        setActing(true);
+                        const opened = await startLogin(status.provider, projectPath);
+                        setActing(false);
+                        if (!opened) useTaskViewStore.getState().show(task.id, 'details');
+                      }}
+                      style={{
+                        background: 'var(--color-primary)',
+                        color: 'var(--color-primary-text)',
+                      }}
+                    >
+                      {ACTION_LABELS.log_in}
+                    </Button>
+                  )}
                   {isCommand(action) && (
                     <Button
                       data-testid="discussion-stopped-action"
                       disabled={acting}
                       onClick={async () => {
                         setActing(true);
-                        await runTaskAction(task.id, action);
+                        const done = await runTaskAction(task.id, action);
+                        if (!done && status.kind === 'logged_out') {
+                          void useProviderStore.getState().recheck(status.provider);
+                        }
                         setActing(false);
                       }}
                       style={{

@@ -461,12 +461,23 @@ async fn run_agent(
         removed: std::sync::Mutex::new(Vec::new()),
         agent,
     };
+    // Written only if the agents and the run are still what this step was decided from: an edit
+    // (or a pause) that landed since is read by the next pass of the driver instead, so a run never
+    // mixes the agent it records with another it starts.
+    let mut changed = false;
     let task = inner
         .update(id, |t| {
+            if t.agents != task.agents || t.run != task.run {
+                changed = true;
+                return Ok(());
+            }
             t.run = Some(run);
             Ok(())
         })
         .await?;
+    if changed {
+        return Ok(true);
+    }
     let sub = subtask_id.as_ref().and_then(|s| task.subtask(s)).cloned();
     let worktrees = inner.task_worktrees(&task)?;
     let layout = layout_for(inner, &worktrees).await;
@@ -645,10 +656,13 @@ async fn run_agent(
             let Attempt::Answer(out) =
                 attempt::<super::output::DiagramsOut>(&ctx, &task, prompt, None).await?
             else {
-                // A fix that failed leaves the diagram as code; the plan stays reviewable.
+                // A fix that failed, or found its CLI logged out, leaves the diagram as code; the
+                // plan stays reviewable (and the card keeps offering it).
                 let _ = inner
                     .update(id, |t| {
-                        if t.run.as_ref().is_some_and(|r| r.state == RunState::Failed) {
+                        if t.run.as_ref().is_some_and(|r| {
+                            matches!(r.state, RunState::Failed | RunState::LoggedOut)
+                        }) {
                             t.run = None;
                             t.planning.diagram_fix.clear();
                         }
@@ -1170,6 +1184,24 @@ async fn handle_stop(ctx: &Ctx<'_>, outcome: &Outcome) -> Result<bool> {
             "the agent exited without finishing (exit code {})",
             exit_code.map_or("unknown".into(), |c| c.to_string())
         ),
+        // A task that runs on an API key from the environment: a refused key is not fixed by
+        // logging in, so it fails with the CLI's words, as any other error.
+        OutcomeKind::LoggedOut { message }
+            if crate::agent::option_bool(&ctx.agent, "useApiKeyFromEnv") =>
+        {
+            format!("the agent reported an error: {message}")
+        }
+        OutcomeKind::LoggedOut { message } => {
+            // The session is kept for a dev step, which Resume continues; another step starts
+            // again. Either way the CLI's own words stay on the run.
+            let name = crate::agent::short_label(ctx.agent.provider);
+            let message = format!(
+                "{name} is logged out: {}",
+                message.trim().trim_end_matches('.')
+            );
+            set_run_state(ctx, RunState::LoggedOut, Some(&message)).await?;
+            return Ok(false);
+        }
         OutcomeKind::RateLimited {
             resets_at,
             message,
