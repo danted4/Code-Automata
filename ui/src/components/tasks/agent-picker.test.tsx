@@ -204,7 +204,7 @@ describe('PhaseAgentPicker', () => {
     expect(screen.getByTestId('agent-same').hasAttribute('disabled')).toBe(true);
   });
 
-  it('says when no CLI is installed', () => {
+  it('shows only the tiles and a line when no CLI is installed', () => {
     const missing = info('claude', { binary: null, source: null, loggedIn: null, problem: 'x' });
     render(
       <PhaseAgentPicker
@@ -214,7 +214,10 @@ describe('PhaseAgentPicker', () => {
       />
     );
     expect(screen.getByTestId('agent-none-installed')).toBeTruthy();
-    expect((screen.getByTestId('agent-provider-all') as HTMLSelectElement).disabled).toBe(true);
+    // Nothing to choose: no phase rows and no same-agent box, only the open tiles.
+    expect(screen.queryByTestId('agent-provider-all')).toBeNull();
+    expect(screen.queryByTestId('agent-same')).toBeNull();
+    expect(screen.getByTestId('agent-machine-toggle').getAttribute('aria-expanded')).toBe('true');
   });
 });
 

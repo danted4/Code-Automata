@@ -10,7 +10,7 @@ Tidier dialogs and Settings, and a start-up placeholder the shape of the board. 
 
 ### Changed
 
-- **"Agents on this machine" starts folded** in the task dialogs: its header shows a tick or a warning for each CLI (its name and state in the tooltip) and how many are ready; a click opens the tiles, and the header then keeps only the count. It starts open when no CLI is ready, since the tiles say what to do. Settings' Agent CLIs section still shows the tiles.
+- **"Agents on this machine" starts folded** in the task dialogs, a box whose header shows a tick or a warning for each CLI (its name and state in the tooltip) and how many are ready; a click opens the tiles, and the header then keeps only the count. It starts open when no CLI is ready, since the tiles say what to do. With no CLI installed at all, the dialog shows only the tiles and a line saying so: no phase rows with nothing to choose. Settings' Agent CLIs section still shows the tiles.
 - **The MCP server fields line up.** Every field has its label above it, the name, kind and remove button share one row at one height, the command (often a long path) has a row of its own, and the arguments and variables sit side by side below it.
 
 ### Fixed

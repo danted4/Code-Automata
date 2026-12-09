@@ -301,8 +301,9 @@ export function PhaseAgentPicker({
       )}
 
       {/* Shown once the agents are known: the default (one agent, or one per phase) depends on
-          which are ready, and the box must not flip under a click. */}
-      {providers && (
+          which are ready, and the box must not flip under a click. With no CLI installed there
+          is nothing to choose: only the tiles, and a line saying so. */}
+      {providers && !noneInstalled && (
         <div className="flex items-center gap-2 pt-1">
           <Checkbox
             id="agent-same"
@@ -330,46 +331,46 @@ export function PhaseAgentPicker({
 
       {providers && (
         <div data-testid="agent-phases">
-          {noneInstalled && (
+          {noneInstalled ? (
             <p
-              className="pb-2 text-xs"
+              className="text-xs"
               style={{ color: 'var(--color-warning)' }}
               data-testid="agent-none-installed"
             >
-              No agent is installed: choose one&apos;s file above.
+              No agent is installed: install one, or choose its file above.
             </p>
-          )}
-          {AGENT_PHASES.map((phase, i) => {
-            const folded = value.same && phase !== 'dev';
-            const merged = value.same && phase === 'dev';
-            // A folding row keeps showing its own choice while it goes.
-            const draft = folded ? (kept?.[phase] ?? value[phase]) : value[phase];
-            const locked = lock !== null && (value.same || lock.phase === phase);
-            return (
-              <div
-                key={phase}
-                className="agent-row-fold"
-                data-folded={folded}
-                aria-hidden={folded || undefined}
-                inert={folded || undefined}
-              >
-                <div>
-                  <div className={i === 0 ? '' : 'pt-2'}>
-                    <PhaseRow
-                      id={merged ? 'all' : phase}
-                      label={AGENT_PHASE_LABELS[phase]}
-                      merged={merged}
-                      draft={draft}
-                      providers={list}
-                      disabled={noneInstalled}
-                      lockReason={locked ? lock.reason : null}
-                      onChange={(d) => setPhase(phase, d)}
-                    />
+          ) : (
+            AGENT_PHASES.map((phase, i) => {
+              const folded = value.same && phase !== 'dev';
+              const merged = value.same && phase === 'dev';
+              // A folding row keeps showing its own choice while it goes.
+              const draft = folded ? (kept?.[phase] ?? value[phase]) : value[phase];
+              const locked = lock !== null && (value.same || lock.phase === phase);
+              return (
+                <div
+                  key={phase}
+                  className="agent-row-fold"
+                  data-folded={folded}
+                  aria-hidden={folded || undefined}
+                  inert={folded || undefined}
+                >
+                  <div>
+                    <div className={i === 0 ? '' : 'pt-2'}>
+                      <PhaseRow
+                        id={merged ? 'all' : phase}
+                        label={AGENT_PHASE_LABELS[phase]}
+                        merged={merged}
+                        draft={draft}
+                        providers={list}
+                        lockReason={locked ? lock.reason : null}
+                        onChange={(d) => setPhase(phase, d)}
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       )}
     </div>
@@ -383,7 +384,6 @@ function PhaseRow({
   merged,
   draft,
   providers,
-  disabled,
   lockReason,
   onChange,
 }: {
@@ -392,14 +392,13 @@ function PhaseRow({
   merged: boolean;
   draft: AgentDraft;
   providers: ProviderInfo[];
-  disabled: boolean;
   lockReason: string | null;
   onChange: (draft: AgentDraft) => void;
 }) {
   const choices = providerChoices(providers, draft.provider);
   const info = providers.find((p) => p.provider === draft.provider);
   const note = draft.provider ? notReadyText(info, draft.provider) : null;
-  const off = disabled || lockReason !== null;
+  const off = lockReason !== null;
   const hint = modeHint(draft.provider) ?? modelHint(draft.provider);
   return (
     <div className="space-y-1" data-testid={`agent-phase-${id}`}>
@@ -536,10 +535,14 @@ export function MachineAgents({ list }: { list: ProviderInfo[] }) {
   const [open, setOpen] = useState(() => ready === 0);
   const id = useId();
   return (
-    <div>
+    <div
+      className="rounded-md border"
+      style={{ borderColor: 'var(--color-border)' }}
+      data-testid="agent-machine"
+    >
       <button
         type="button"
-        className="flex w-full items-center justify-between gap-3 rounded-md py-1 text-left text-sm font-medium"
+        className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2.5 text-left text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen(!open)}
@@ -591,7 +594,7 @@ export function MachineAgents({ list }: { list: ProviderInfo[] }) {
         inert={!open || undefined}
       >
         <div>
-          <div className="pt-2">
+          <div className="px-3 pb-3 pt-1">
             <AgentGrid providers={list} />
           </div>
         </div>
