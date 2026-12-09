@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Preflight } from '@/lib/api/types/Preflight';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
 import { useProviderStore } from '@/store/provider-store';
-import { AgentGrid } from './agent-grid';
+import { AgentGrid, tileDetail } from './agent-grid';
 
 const mocks = vi.hoisted(() => ({ provider: vi.fn() }));
 vi.mock('@/lib/api', async (importActual) => {
@@ -61,6 +61,20 @@ describe('AgentGrid', () => {
     await waitFor(() =>
       expect(useProviderStore.getState().providers?.[1].preflight.loggedIn).toBe(true)
     );
+  });
+
+  it('keeps the version and login, or what to fix, in the readiness tooltip', () => {
+    const out = info('codex', { loggedIn: false, problem: 'not logged in: run `codex login`' });
+    const missing = info('codex', { binary: null, loggedIn: null, problem: 'not found' });
+    render(<AgentGrid providers={[info('claude'), out]} />);
+    expect(screen.getByTestId('agent-readiness-claude').title).toBe('1.0 · logged in');
+    expect(screen.getByTestId('agent-readiness-codex').title).toBe(
+      'Fix: not logged in: run `codex login`'
+    );
+    // Only the label carries it: a ready tile is its header and its file, no detail lines.
+    expect(screen.getByTestId('agent-tile-claude').children).toHaveLength(2);
+    expect(tileDetail(missing.preflight)).toBe('Fix: not found');
+    expect(tileDetail({ ...missing.preflight, problem: null })).toBeNull();
   });
 
   it('opens one file chooser under the grid for a CLI that was not found', () => {

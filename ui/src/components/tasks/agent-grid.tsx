@@ -1,12 +1,12 @@
 /**
- * "Agents on this machine": one tile per CLI with whether it is ready, the file the app runs, its
- * version and login, and what to do about a problem: Log in (a terminal in the app, the command to
- * copy in a browser), Check again, "Choose its file…" (one chooser at a time, full width under the
- * grid) or the copy found under another Node. Information only: the phase rows choose the agents.
- * Used by the task dialogs and Settings.
+ * "Agents on this machine": one compact tile per CLI with whether it is ready (its version and
+ * login, or what to fix, in that label's tooltip), the file the app runs, and what to do about a
+ * problem: Log in (a terminal in the app, the command to copy in a browser), Check again, "Choose
+ * its file…" (one chooser at a time, full width under the grid) or the copy found under another
+ * Node. Information only: the phase rows choose the agents. Used by the task dialogs and Settings.
  */
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, Copy, Loader2, Terminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { Provider } from '@/lib/api/types/Provider';
@@ -20,7 +20,6 @@ import { isPending, startLogin, useProviderStore } from '@/store/provider-store'
 import { CliPathChooser, OtherNodeOffer } from './cli-path-chooser';
 
 const muted = { color: 'var(--color-text-muted)' };
-const warning = { color: 'var(--color-warning)' };
 
 export function AgentGrid({
   providers,
@@ -98,17 +97,33 @@ function AgentTile({
   const r = readiness(p);
   const pending = useProviderStore((s) => isPending(s, info.provider));
   const source = sourceText(p.source);
+  const detail = tileDetail(p);
+  const choose = canChoose && (
+    <button
+      type="button"
+      className="text-xs underline"
+      style={{ color: 'var(--color-primary)' }}
+      onClick={onChoose}
+      aria-expanded={choosing}
+      data-testid={`agent-choose-${info.provider}`}
+    >
+      {p.binary ? 'Choose another file…' : 'Choose its file…'}
+    </button>
+  );
   return (
     <div
-      className="min-w-0 space-y-1 rounded-md border px-3 py-2.5"
+      className="min-w-0 space-y-1 rounded-md border px-3 py-2"
       style={{ borderColor: r.ready ? 'var(--color-border)' : 'var(--color-warning)' }}
       data-testid={`agent-tile-${info.provider}`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium">{info.label}</span>
+        {/* The version and login, or what to fix, in its tooltip (keyboard: focus it). */}
         <span
-          className="flex shrink-0 items-center gap-1 text-xs"
+          className="flex shrink-0 cursor-help items-center gap-1 rounded-sm text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           style={{ color: r.ready ? 'var(--color-success)' : 'var(--color-warning)' }}
+          title={detail ?? undefined}
+          tabIndex={detail ? 0 : undefined}
           data-testid={`agent-readiness-${info.provider}`}
           data-ready={r.ready}
         >
@@ -118,23 +133,22 @@ function AgentTile({
             <AlertTriangle className="h-3.5 w-3.5" />
           )}
           {r.label}
+          {detail && (
+            <span
+              className="sr-only"
+              data-testid={p.problem ? `agent-problem-${info.provider}` : undefined}
+            >
+              {`: ${detail}`}
+            </span>
+          )}
         </span>
       </div>
-      <div className="truncate font-mono text-xs" style={muted} title={p.binary ?? undefined}>
-        {p.binary ? `${p.binary}${source ? ` (${source})` : ''}` : 'CLI not found'}
-      </div>
       {p.binary && (
-        <div className="text-xs" style={muted}>
-          {p.version ? `${p.version} · ` : ''}
-          {loginText(p.loggedIn)}
+        <div className="truncate font-mono text-xs" style={muted} title={p.binary}>
+          {`${p.binary}${source ? ` (${source})` : ''}`}
         </div>
       )}
-      {p.problem && (
-        <div className="text-xs" style={warning} data-testid={`agent-problem-${info.provider}`}>
-          Fix: {p.problem}
-        </div>
-      )}
-      {!disabled && !r.ready && <LoginActions info={info} pending={pending} />}
+      {!disabled && !r.ready && <LoginActions info={info} pending={pending} extra={choose} />}
       {!disabled && p.otherNode && (
         <OtherNodeOffer
           provider={info.provider}
@@ -142,20 +156,19 @@ function AgentTile({
           onChosen={useProviderStore.getState().replace}
         />
       )}
-      {canChoose && (
-        <button
-          type="button"
-          className="text-xs underline"
-          style={{ color: 'var(--color-primary)' }}
-          onClick={onChoose}
-          aria-expanded={choosing}
-          data-testid={`agent-choose-${info.provider}`}
-        >
-          {p.binary ? 'Choose another file…' : 'Choose its file…'}
-        </button>
-      )}
+      {(disabled || r.ready) && choose}
     </div>
   );
+}
+
+/**
+ * The readiness label's tooltip: what to fix when the CLI has a problem, else its version and
+ * login.
+ */
+export function tileDetail(p: ProviderInfo['preflight']): string | null {
+  if (p.problem) return `Fix: ${p.problem}`;
+  if (!p.binary) return null;
+  return `${p.version ? `${p.version} · ` : ''}${loginText(p.loggedIn)}`;
 }
 
 /**
@@ -168,12 +181,15 @@ export function LoginActions({
   info,
   pending,
   always = false,
+  extra,
 }: {
   info: ProviderInfo;
   pending: boolean;
   /** Offer Log in whenever there is a command (a task stopped for a login), not only when the
    * CLI's check says it is not logged in. */
   always?: boolean;
+  /** Shown after the buttons on the same row (a tile's "Choose its file…"). */
+  extra?: ReactNode;
 }) {
   const inApp = Boolean(native?.loginInTerminal);
   /** The terminal could not be opened (here or from a row's Log in): the command is shown. */
@@ -205,7 +221,7 @@ export function LoginActions({
         </p>
       )}
       {showCommand && info.login && <CommandLine text={info.login} provider={info.provider} />}
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {login && (
           <Button
             type="button"
@@ -235,6 +251,7 @@ export function LoginActions({
           {checking && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           Check again
         </Button>
+        {extra && <span className="pl-1">{extra}</span>}
       </div>
     </div>
   );

@@ -11,6 +11,11 @@
  * (so the Changes tab shows the real line counts), and the tests they report are 3.2's real test
  * names. No model is called.
  *
+ * The server gets a home of its own (`DEMO_HOME`) whose login shell's PATH holds only stand-ins
+ * for Cursor and Amp (their real version lines, logged in) and the system's folders, so the
+ * agent tiles show the same machine on every recording and no path of the recording machine
+ * appears; Codex and Gemini show as not installed.
+ *
  * Writes `e2e/artifacts/demo/demo.mp4` and the screenshots next to it (`board.png` is the one the
  * README's hero image is made from).
  *
@@ -50,6 +55,8 @@ const RECORD = process.env.CA_DEMO_NO_VIDEO !== '1' && UNTIL === '';
 const OUT = path.join(ARTIFACTS, RECORD ? 'demo' : 'demo-check');
 const HOME = '/Users/Shared/code-automata-demo';
 const PROJECT = path.join(HOME, 'code-automata');
+const DEMO_HOME = path.join(HOME, 'home');
+const DEMO_BIN = path.join(HOME, 'bin');
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BEFORE = 'v3.1.2';
 const AFTER = 'HEAD';
@@ -71,15 +78,62 @@ function makeProject() {
   git('add', '-A');
   git('commit', '-q', '-m', 'Release 3.1.2');
   mkdirSync(path.join(PROJECT, '.code-automata'), { recursive: true });
-  // The app's default timeouts, and one quick check that really runs.
+  // The app's default timeouts, one quick check that really runs, and an MCP server for Settings
+  // to show (no run starts it: the stand-in agent ignores it).
   writeFileSync(
     path.join(PROJECT, '.code-automata', 'settings.json'),
     JSON.stringify({
       schema: 2,
       checks: [{ name: 'No whitespace errors', command: 'git diff --check main' }],
+      mcpServers: {
+        playwright: { type: 'stdio', command: 'npx', args: ['@playwright/mcp@latest'] },
+      },
     })
   );
 }
+
+/** A stand-in CLI: prints `answers[first argument]` and exits 0, or exits 1 for anything else. */
+function standIn(name, answers) {
+  const cases = Object.entries(answers)
+    .map(([arg, out]) => `  ${arg}) printf '%s\\n' '${out}' ;;`)
+    .join('\n');
+  const file = path.join(DEMO_BIN, name);
+  writeFileSync(file, `#!/bin/sh\ncase "$1" in\n${cases}\n  *) exit 1 ;;\nesac\n`, {
+    mode: 0o755,
+  });
+}
+
+/**
+ * The machine the server sees: a home whose login shell sets a PATH of the stand-ins and the
+ * system's folders, and nothing of the recording machine's (its CLIs, nvm, chosen files).
+ */
+function makeDemoHome() {
+  mkdirSync(DEMO_HOME, { recursive: true });
+  mkdirSync(DEMO_BIN, { recursive: true });
+  writeFileSync(
+    path.join(DEMO_HOME, '.zshrc'),
+    `export PATH="${DEMO_BIN}:/usr/bin:/bin:/usr/sbin:/sbin"\n`
+  );
+  // Found on PATH by the name `agent` (`cursor-agent` only in its install folder).
+  standIn('agent', { '--version': '2026.11.22-e9042b2', status: 'Logged in' });
+  standIn('amp', {
+    '--version': '0.0.1795507243-g81a840 (released 2026-11-24T08:00:43.000Z, 15d ago)',
+    usage: 'Signed in as the demo account',
+  });
+}
+
+/** The server's environment: the demo home, and none of the recording machine's tool roots. */
+const DEMO_ENV = {
+  HOME: DEMO_HOME,
+  SHELL: '/bin/zsh',
+  PATH: `${DEMO_BIN}:/usr/bin:/bin:/usr/sbin:/sbin`,
+  ZDOTDIR: undefined,
+  NVM_DIR: undefined,
+  FNM_DIR: undefined,
+  FNM_MULTISHELL_PATH: undefined,
+  VOLTA_HOME: undefined,
+  CODEX_HOME: undefined,
+};
 
 const show = (ref, file) => {
   try {
@@ -709,6 +763,43 @@ function shot(name) {
   ab('screenshot', path.join(OUT, `${name}.png`));
 }
 
+/**
+ * Scroll `testid` into view by scrolling only its nearest scrolling box, smoothly unless
+ * `behavior` says otherwise. Unlike `scrollIntoView` it never scrolls a box that only clips (a
+ * dialog's content box, whose hidden checkbox input reaches below its body), which would cut off
+ * the dialog's title.
+ */
+function reveal(testid, block = 'nearest', behavior = 'smooth') {
+  js(`(() => {
+    const el = document.querySelector('[data-testid="${testid}"]');
+    if (!el) return false;
+    let box = el.parentElement;
+    while (box && !(box.scrollHeight > box.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+    if (!box) return true;
+    const r = el.getBoundingClientRect();
+    const b = box.getBoundingClientRect();
+    const offset = { start: r.top - b.top, center: r.top - b.top - (b.height - r.height) / 2, end: r.bottom - b.bottom }['${block}']
+      ?? (r.top < b.top ? r.top - b.top : r.bottom > b.bottom ? r.bottom - b.bottom : 0);
+    box.scrollBy({ top: offset, behavior: '${behavior}' });
+    return true;
+  })()`);
+}
+
+/** A DOM click that scrolls nothing (the harness's `click` scrolls the element into view first). */
+function tap(testid) {
+  const ok = js(
+    `(() => { const el = document.querySelector('[data-testid="${testid}"]'); if (!el) return false; el.click(); return true; })()`
+  );
+  if (!ok) throw new Error(`no element ${testid}`);
+}
+
+/** Scroll the Settings section titled `title` to the top of the page, smoothly. */
+function section(title) {
+  js(
+    `[...document.querySelectorAll('section h2')].find((h) => h.textContent.trim() === ${JSON.stringify(title)})?.closest('section')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) || true`
+  );
+}
+
 /** Scroll the nearest scrolling box around `testid` down, a step at a time, to its end. */
 async function scrollThrough(testid, step = 110, everyMs = 450) {
   for (let i = 0; i < 80; i++) {
@@ -740,23 +831,41 @@ async function main() {
   rmSync(OUT, { recursive: true, force: true });
   mkdirSync(OUT, { recursive: true });
   makeProject();
+  makeDemoHome();
   const preview = await startPreview();
-  const server = await startServer(RULES, ['--demo-as', 'claude']);
+  const server = await startServer(RULES, ['--demo-as', 'claude'], DEMO_ENV);
   try {
     ab('set', 'viewport', '1920', '1080');
     await openProject(PROJECT);
     if (RECORD) ab('record', 'start', path.join(OUT, 'demo.mp4'));
     await pause(2000);
 
-    // A new task, with an agent per phase and plan review.
+    // A new task: the agents on this machine, an agent per phase (folded into one and back),
+    // and plan review.
     click('new-task-button');
     await until('the agent rows', () => exists('agent-phases'), Boolean, 60_000);
+    await until('the agent tiles', () => exists('agent-tile-cursor'), Boolean, 30_000);
     ab('type', '[data-testid="new-task-title"]', LIMITS);
     fill('new-task-description', LIMITS_DESCRIPTION);
-    click('new-task-plan-approval');
-    await pause(3000);
+    await pause(1500);
+    reveal('agent-grid', 'start');
+    await pause(3500);
+    reveal('agent-same', 'center');
+    await pause(1500);
+    tap('agent-same');
+    await pause(2500);
+    tap('agent-same');
+    await pause(2000);
+    reveal('new-task-plan-approval', 'center');
+    await pause(1000);
+    tap('new-task-plan-approval');
+    await pause(1500);
+    reveal('agent-grid', 'start', 'auto');
+    await pause(500);
     shot('new-task-agents');
-    click('new-task-submit');
+    reveal('new-task-plan-approval', 'end');
+    await pause(1200);
+    tap('new-task-submit');
     await until('the card', () => card(LIMITS));
 
     // Planning explores the code: watch its run.
@@ -891,13 +1000,43 @@ async function main() {
     await untilCard(LIMITS, 'done', (c) => c.phase === 'done', 30_000);
     await pause(1500);
 
-    ab('open', `${BASE}/settings`);
-    await until('the settings', () => exists('settings-mcp'));
-    js(
-      `document.querySelector('[data-testid="settings-mcp"]').closest('section').scrollIntoView({ block: 'start' }) || true`
-    );
+    // Settings, section by section: the agent CLIs, MCP servers, the memory the task just wrote,
+    // and the prompt templates, one customised and reset.
+    click('nav-settings');
+    await until('the settings', () => exists('agent-clis'));
+    await until('the agent tiles', () => exists('agent-tile-cursor'), Boolean, 30_000);
+    await pause(2500);
+    section('Agents');
     await pause(3000);
+    section('Agent CLIs on this computer');
+    await pause(4500);
+    shot('settings-agent-clis');
+    section('MCP servers for agents');
+    await pause(3500);
     shot('settings-mcp-memory');
+    section('Project memory');
+    await pause(4000);
+    section('Prompt templates');
+    await pause(3500);
+    for (const editor of ['subtasks', 'discussion', 'review']) {
+      reveal(`settings-prompt-${editor}`, 'center');
+      await pause(2200);
+    }
+    js(`(() => {
+      const el = document.querySelector('[data-testid="settings-prompt-review"]');
+      el.focus();
+      el.setSelectionRange(0, 0);
+      el.scrollTop = 0;
+      return true;
+    })()`);
+    ab('keyboard', 'type', 'Also check keyboard access on every UI change.');
+    ab('press', 'Enter');
+    ab('press', 'Enter');
+    await pause(1500);
+    shot('settings-prompts');
+    await pause(1500);
+    click('settings-prompt-review-reset');
+    await pause(2500);
     ab('open', `${BASE}/`);
     await until('the board', () => exists('kanban-column-planning'));
     await pause(3000);

@@ -155,17 +155,24 @@ export function TaskDetailModal({ taskId, open, onOpenChange }: TaskModalProps) 
                 .map((l) => (l.phase ? `${l.phase}: ${l.text}` : l.text))
                 .join(' · ')}
             </span>
-            {status.kind === 'working' && (
-              <span
-                data-testid="task-detail-activity"
-                className="flex items-center gap-1"
-                style={secondary}
-              >
-                <Loader2 className="w-3 h-3 animate-spin" />
-                {status.label}
-              </span>
-            )}
-            <div className="ml-auto flex items-center gap-2">
+          </div>
+          {/* A row of its own at a fixed height, the activity taking what the buttons leave: its
+              text changing, or going between steps, never moves the buttons. */}
+          <div className="flex min-h-8 items-center gap-2 text-xs">
+            <div className="flex min-w-0 flex-1 items-center">
+              {status.kind === 'working' && (
+                <span
+                  data-testid="task-detail-activity"
+                  className="flex min-w-0 items-center gap-1"
+                  style={secondary}
+                  title={status.label}
+                >
+                  <Loader2 className="w-3 h-3 shrink-0 animate-spin" />
+                  <span className="truncate">{status.label}</span>
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 data-testid="task-detail-edit"
                 variant="outline"
