@@ -64,9 +64,16 @@ describe('the start-up skeleton in index.html', () => {
     // The skeleton's sizes, and the board's own classes they copy, so a change on either side
     // fails here.
     expect(css).toMatch(/\.boot-col \{[^}]*width: 320px;/);
-    // Full height: the board's flex row stretches its columns, so neither side may opt out.
+    // Full height: the board's flex row stretches its columns, so neither side may opt out,
+    // in the columns or in the rows that hold them.
     expect(css).not.toMatch(/\.boot-col \{[^}]*align-self/);
-    expect(read('../components/kanban/column.tsx')).not.toMatch(/self-(start|center|end)/);
+    expect(css).not.toMatch(/\.boot-board \{[^}]*align-items/);
+    expect(read('../components/kanban/column.tsx')).not.toMatch(/self-(start|center|end|baseline)/);
+    const row = read('../components/kanban/board.tsx').match(
+      /data-testid="board-columns"\s+className="([^"]*)"/
+    );
+    expect(row?.[1]).toContain('flex');
+    expect(row?.[1]).not.toMatch(/items-(start|center|end|baseline)/);
     expect(read('../components/kanban/column.tsx')).toContain('w-80 rounded-lg border border-t-4');
     expect(css).toMatch(/\.boot-board \{[^}]*gap: 16px;[^}]*padding: 48px 16px 16px;/);
     expect(read('../components/kanban/board.tsx')).toContain('flex gap-4 p-4 overflow-x-auto');
