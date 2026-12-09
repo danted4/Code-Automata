@@ -118,12 +118,12 @@ function AgentTile({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium">{info.label}</span>
-        {/* The version and login, or what to fix, in its tooltip (keyboard: focus it). */}
+        {/* The version and login, or what to fix, in its tooltip (hover); screen readers read the
+            hidden copy. */}
         <span
-          className="flex shrink-0 cursor-help items-center gap-1 rounded-sm text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex shrink-0 cursor-help items-center gap-1 text-xs"
           style={{ color: r.ready ? 'var(--color-success)' : 'var(--color-warning)' }}
           title={detail ?? undefined}
-          tabIndex={detail ? 0 : undefined}
           data-testid={`agent-readiness-${info.provider}`}
           data-ready={r.ready}
         >
