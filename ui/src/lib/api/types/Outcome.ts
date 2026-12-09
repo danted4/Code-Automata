@@ -27,7 +27,8 @@ ownCostUsd?: number | null,
 denials?: Array<Denial>, 
 /**
  * What the run left running outside its process group, stopped when it ended
- * (`proc::stop_escaped`): "node serve.js (pid 4121)".
+ * (`proc::stop_escaped`), each with what became of it: "node serve.js (pid 4121): stopped",
+ * or that it could not be checked again and so was not stopped.
  */
 leftRunning?: Array<string>, } & ({ "kind": "completed" } | { "kind": "agent_error", message: string, } | { "kind": "stopped" } | { "kind": "timed_out" } | { "kind": "crashed", exitCode: number | null, } | { "kind": "rate_limited", resetsAt: number | null, message: string, 
 /**
