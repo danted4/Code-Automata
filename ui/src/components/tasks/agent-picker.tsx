@@ -1,12 +1,13 @@
 /**
- * The agents of a task, in the new-task and edit-task dialogs: "Agents on this machine" (the
- * grid: each CLI's readiness, file, login and fixes) above one row per phase (Planning,
+ * The agents of a task, in the new-task and edit-task dialogs: "Agents on this machine" (folded
+ * to a tick or warning per CLI; open, the grid: each CLI's readiness, file, login and fixes)
+ * above one row per phase (Planning,
  * Development, QA review), each a CLI, a model and, where the CLI takes one, an effort. "Use the
  * same agent…" folds the rows into one ("Agent"); unticking brings back the per-phase choices.
  */
 
-import { useEffect, useState } from 'react';
-import { Loader2, Lock } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Loader2, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -266,15 +267,6 @@ export function PhaseAgentPicker({
 
   return (
     <div className="space-y-3" data-testid="agent-picker">
-      <div className="flex items-baseline justify-between gap-2">
-        <Label>Agents on this machine</Label>
-        {providers && (
-          <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-            {list.filter((p) => readiness(p.preflight).ready).length} of {list.length} ready
-          </span>
-        )}
-      </div>
-
       {error ? (
         <div
           className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm"
@@ -305,7 +297,7 @@ export function PhaseAgentPicker({
           The server offers no agents.
         </p>
       ) : (
-        <AgentGrid providers={list} />
+        <MachineAgents list={list} />
       )}
 
       {/* Shown once the agents are known: the default (one agent, or one per phase) depends on
@@ -529,6 +521,81 @@ function NotReadyNote({ id, text, info }: { id: string; text: string; info?: Pro
           Log in
         </Button>
       )}
+    </div>
+  );
+}
+
+/**
+ * "Agents on this machine", folded by default: its header shows a tick or a warning per CLI and
+ * how many are ready; a click opens the tiles (and the header keeps only the count). It starts
+ * open when no CLI is ready, since then the tiles say what to do. Decided once, when the list
+ * first arrives, so it never folds under a login the user started from it.
+ */
+export function MachineAgents({ list }: { list: ProviderInfo[] }) {
+  const ready = list.filter((p) => readiness(p.preflight).ready).length;
+  const [open, setOpen] = useState(() => ready === 0);
+  const id = useId();
+  return (
+    <div>
+      <button
+        type="button"
+        className="flex w-full items-center justify-between gap-3 rounded-md py-1 text-left text-sm font-medium"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+        data-testid="agent-machine-toggle"
+      >
+        <span>Agents on this machine</span>
+        <span className="flex shrink-0 items-center gap-2">
+          {!open && (
+            <span className="flex items-center gap-1" data-testid="agent-machine-icons">
+              {list.map((p) => {
+                const r = readiness(p.preflight);
+                const Icon = r.ready ? CheckCircle2 : AlertTriangle;
+                return (
+                  <span
+                    key={p.provider}
+                    title={`${p.label}: ${r.label}`}
+                    data-testid={`agent-machine-icon-${p.provider}`}
+                    data-ready={r.ready}
+                  >
+                    <Icon
+                      aria-hidden
+                      className="h-4 w-4"
+                      style={{ color: r.ready ? 'var(--color-success)' : 'var(--color-warning)' }}
+                    />
+                  </span>
+                );
+              })}
+            </span>
+          )}
+          <span
+            className="text-xs font-normal"
+            style={{ color: 'var(--color-text-muted)' }}
+            data-testid="agent-machine-count"
+          >
+            {ready} of {list.length} ready
+          </span>
+          <ChevronDown
+            aria-hidden
+            className={`h-4 w-4 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
+            style={{ color: 'var(--color-text-muted)' }}
+          />
+        </span>
+      </button>
+      <div
+        id={id}
+        className="agent-row-fold"
+        data-folded={!open}
+        aria-hidden={!open || undefined}
+        inert={!open || undefined}
+      >
+        <div>
+          <div className="pt-2">
+            <AgentGrid providers={list} />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

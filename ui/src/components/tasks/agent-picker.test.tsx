@@ -5,7 +5,7 @@ import type { Preflight } from '@/lib/api/types/Preflight';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
 import { sameDrafts, type PhaseDrafts } from '@/lib/agent-form';
 import { useProviderStore } from '@/store/provider-store';
-import { ModeField, PhaseAgentPicker } from './agent-picker';
+import { MachineAgents, ModeField, PhaseAgentPicker } from './agent-picker';
 
 const mocks = vi.hoisted(() => ({
   choose: vi.fn(),
@@ -238,5 +238,34 @@ describe('ModeField', () => {
     expect((screen.getByTestId('m-other') as HTMLInputElement).value).toBe('turbo');
     fireEvent.change(screen.getByTestId('m-other'), { target: { value: 'turbo2' } });
     expect(onChange).toHaveBeenLastCalledWith('turbo2');
+  });
+});
+
+describe('MachineAgents', () => {
+  const out = info('codex', { loggedIn: false, problem: 'not logged in' });
+
+  it('starts folded to a tick or warning per CLI and the count, and opens on a click', () => {
+    render(<MachineAgents list={[info('claude'), out]} />);
+    const toggle = screen.getByTestId('agent-machine-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('agent-machine-count').textContent).toBe('1 of 2 ready');
+    expect(screen.getByTestId('agent-machine-icon-claude').dataset.ready).toBe('true');
+    expect(screen.getByTestId('agent-machine-icon-codex').title).toBe('Codex: Not logged in');
+    // Folded tiles stay out of reach (no tab stops, no screen reader).
+    const fold = screen.getByTestId('agent-grid').closest('.agent-row-fold') as HTMLElement;
+    expect(fold.dataset.folded).toBe('true');
+    expect(fold.hasAttribute('inert')).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByTestId('agent-machine-icons')).toBeNull();
+    expect(screen.getByTestId('agent-machine-count').textContent).toBe('1 of 2 ready');
+    expect(fold.dataset.folded).toBe('false');
+    expect(fold.hasAttribute('inert')).toBe(false);
+  });
+
+  it('starts open when no CLI is ready, since the tiles say what to do', () => {
+    render(<MachineAgents list={[out]} />);
+    expect(screen.getByTestId('agent-machine-toggle').getAttribute('aria-expanded')).toBe('true');
   });
 });

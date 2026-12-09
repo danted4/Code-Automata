@@ -4,6 +4,21 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.4.1
+
+Tidier dialogs and Settings, and a start-up placeholder the shape of the board. If you have an earlier 3.x installed, it offers this update when it starts.
+
+### Changed
+
+- **"Agents on this machine" starts folded** in the task dialogs: its header shows a tick or a warning for each CLI (its name and state in the tooltip) and how many are ready; a click opens the tiles, and the header then keeps only the count. It starts open when no CLI is ready, since the tiles say what to do. Settings' Agent CLIs section still shows the tiles.
+- **The MCP server fields line up.** Every field has its label above it, the name, kind and remove button share one row at one height, the command (often a long path) has a row of its own, and the arguments and variables sit side by side below it.
+
+### Fixed
+
+- **The start-up placeholder's columns were short boxes**, unlike the board's, which run the full height of the window. They now do too, so the board fades in over the same shape.
+
+---
+
 ## 3.4.0
 
 One place to choose a task's agents, logging a CLI in from the app, a task that waits for you when a CLI's login runs out, and agents you can change while a task is stopped. If you have an earlier 3.x installed, it offers this update when it starts.
