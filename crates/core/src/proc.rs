@@ -314,10 +314,14 @@ pub fn shared_helper(command: &str) -> bool {
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Run a listing program (by absolute path, not whatever the login `PATH` has), its output, or
-/// nothing if it cannot run or takes too long.
+/// nothing if it cannot run or takes too long. In the C locale: `ps` prints `lstart` in the
+/// locale's own format (four words in Japanese or Chinese, six in Korean, five in C), and the
+/// parsing here counts its words.
 #[cfg(all(unix, not(target_os = "linux")))]
 async fn listing(program: &str, args: &[&str]) -> Option<String> {
-    let out = tokio::time::timeout(LIST_TIMEOUT, command(program).args(args).output())
+    let mut cmd = command(program);
+    cmd.args(args).env("LC_ALL", "C");
+    let out = tokio::time::timeout(LIST_TIMEOUT, cmd.output())
         .await
         .ok()?
         .ok()?;
@@ -954,6 +958,16 @@ mod macos_tests {
             probe_from(Some("S x".into()), || true, |_| false),
             Probe::Gone
         );
+    }
+
+    /// `lstart` has five words whatever locale the app inherited (Japanese prints four).
+    #[tokio::test]
+    async fn lists_start_times_in_the_c_locale() {
+        let me = std::process::id().to_string();
+        let out = listing("/bin/ps", &["-o", "lstart=", "-p", &me])
+            .await
+            .unwrap();
+        assert_eq!(out.split_whitespace().count(), 5, "{out:?}");
     }
 
     #[tokio::test]
