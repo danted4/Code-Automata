@@ -15,6 +15,7 @@ Tidier dialogs and Settings, and a start-up placeholder the shape of the board. 
 
 ### Fixed
 
+- **On macOS 26, what a run left running kept running.** When a run ends, the app stops what the agent started and left behind (a dev server it detached), recognising it by the run's marker in its environment. macOS 26 hides the environment of some processes, so nothing was found. Those are now recognised by having left the run (launchd took them over, or one of them started them) since it began, inside the task's folder; a terminal you opened there is never one.
 - **The start-up placeholder's columns were short boxes**, unlike the board's, which run the full height of the window. They now do too, so the board fades in over the same shape.
 
 ---
