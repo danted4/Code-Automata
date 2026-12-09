@@ -534,11 +534,15 @@ function NotReadyNote({ id, text, info }: { id: string; text: string; info?: Pro
  */
 export function MachineAgents({ list }: { list: ProviderInfo[] }) {
   const ready = list.filter((p) => readiness(p.preflight).ready).length;
-  /** The listed CLIs whose login was started, or whose terminal could not be opened. */
+  /** Each login attempt of a listed CLI (its start time) and each terminal that could not be
+   * opened for one, so a second Log in on the same row counts as a new start. */
   const logins = useProviderStore((s) =>
     list
-      .filter((p) => p.provider in s.started || s.noTerminal.includes(p.provider))
-      .map((p) => p.provider)
+      .flatMap((p) => [
+        p.provider in s.started ? `${p.provider}@${s.started[p.provider]}` : '',
+        s.noTerminal.includes(p.provider) ? `${p.provider}!` : '',
+      ])
+      .filter(Boolean)
       .join(' ')
   );
   const [open, setOpen] = useState(() => ready === 0);

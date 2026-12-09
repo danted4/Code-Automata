@@ -288,6 +288,11 @@ describe('MachineAgents', () => {
     // A row's Log in (a browser, or no terminal): the tile shows the command, so the box opens.
     act(() => useProviderStore.getState().watchLogin('codex'));
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    // Folded again, and the same row's Log in clicked once more: it opens again.
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => useProviderStore.setState((s) => ({ started: { ...s.started, codex: 1 } })));
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('names each CLI and its state for screen readers while folded', () => {
