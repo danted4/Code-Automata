@@ -216,15 +216,14 @@ async fn terminate_group(pgid: u32, grace: Duration) {
 /// to stop what it started. Deliberately narrow: only processes of this user whose environment
 /// still names the run's scratch folder (`CODE_AUTOMATA_SCRATCH`), whose working folder is inside
 /// `within` (the task's worktree), and that are no shared helper ([`shared_helper`]: a build
-/// cache, a daemon, ssh, a browser another task or the user may be using). For a process whose
-/// environment the system does not show (macOS 26, for system binaries such as `/bin/sleep`), the
-/// environment test becomes: started since the scratch folder was made, and adopted by launchd
-/// (its parent gone, so it left the run) or started by a process already chosen
-/// ([`macos_escaped`]); a shell the user opened in the worktree has a live parent, its terminal,
-/// and is never one. They are stopped the
-/// same way as the group (SIGTERM, then SIGKILL after `grace`); returns what each was ("node
-/// serve.js (pid 4121)"). Members of `group`, the agent's own group already being stopped, are
-/// left to that. Windows needs none of this: the run's Job Object ends everything it started.
+/// cache, a daemon, ssh, a browser another task or the user may be using). On macOS 26, which
+/// shows no environment for Apple's own binaries (`/bin/sh`, `/bin/sleep`), such a process also
+/// counts when one that counts started it ([`macos_escaped`]). They are stopped the same way as
+/// the group (SIGTERM, then SIGKILL after `grace`), each checked again before each signal; returns
+/// what each was and what became of it ("node serve.js (pid 4121): stopped", or that it could not
+/// be checked again and so was not stopped). One gone before it was signalled is not listed.
+/// Members of `group`, the agent's own group already being stopped, are left to that. Windows
+/// needs none of this: the run's Job Object ends everything it started.
 pub async fn stop_escaped(
     scratch: &std::path::Path,
     group: Option<u32>,
@@ -238,17 +237,25 @@ pub async fn stop_escaped(
             return Vec::new();
         }
         let marks: Vec<(u32, Mark)> = found.iter().map(|(pid, _, m)| (*pid, m.clone())).collect();
-        stop_pids(&marks, grace).await;
+        let fates = stop_pids(&marks, grace).await;
         found
             .into_iter()
-            .map(|(pid, cmd, _)| {
+            .filter_map(|(pid, cmd, _)| {
+                let fate = fates.get(&pid)?;
                 let cmd: String = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
                 let cmd: String = cmd.chars().take(120).collect();
-                if cmd.is_empty() {
+                let what = if cmd.is_empty() {
                     format!("a process (pid {pid})")
                 } else {
                     format!("{cmd} (pid {pid})")
-                }
+                };
+                Some(match fate {
+                    Fate::Stopped => format!("{what}: stopped"),
+                    Fate::Unchecked => format!(
+                        "{what}: could not be checked again, so it was not stopped and may still \
+                         be running"
+                    ),
+                })
             })
             .collect()
     }
@@ -324,8 +331,8 @@ async fn listing(program: &str, args: &[&str]) -> Option<String> {
 enum Mark {
     /// Its environment holds this entry (`CODE_AUTOMATA_SCRATCH=<folder>`).
     Env(String),
-    /// Its start time as `ps -o lstart` prints it (macOS, a process whose environment is not
-    /// shown).
+    /// Its start time as `ps -o lstart` prints it (macOS: a process whose environment is not
+    /// shown, started by one that carries the entry).
     #[cfg(not(target_os = "linux"))]
     Started(String),
 }
@@ -333,7 +340,7 @@ enum Mark {
 /// This user's processes, other than this one and members of `group`, whose environment names
 /// `scratch` (`CODE_AUTOMATA_SCRATCH=<folder>`), whose working folder is inside `within`, and
 /// that are no shared helper, with their command lines and how to recognise each again (on
-/// macOS, also some whose environment is not shown: [`macos_escaped`]).
+/// macOS, also what those started whose environment is not shown: [`macos_escaped`]).
 #[cfg(unix)]
 async fn escaped(
     scratch: &std::path::Path,
@@ -389,37 +396,29 @@ async fn escaped(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        macos_escaped(scratch, needle, group, &within).await
+        macos_escaped(needle, group, &within).await
     }
 }
 
 /// macOS, from one `ps -E` listing (which adds the environment to each command, one word per
-/// variable): the processes whose environment holds `needle`; and, since macOS 26 shows no
-/// environment for some processes (system binaries such as `/bin/sleep`), those whose
-/// environment is not shown that started since `scratch` was made (the run's start) and were
-/// adopted by launchd (pid 1: the parent that started them is gone, as the run's are once its
-/// group is stopped) or started by a process already chosen. A process whose parent lives, such
-/// as a shell the user opened in the worktree, is never chosen that way. Then only those whose
-/// working folder is inside `within` and that are no shared helper.
+/// variable): the processes whose environment holds `needle`, and what they started, and so on,
+/// whose environment is not shown (macOS 26 shows none for Apple's own binaries, such as
+/// `/bin/sh` or `/bin/sleep`, even the user's own). Only those whose working folder is inside
+/// `within` and that are no shared helper count, and only one that counts can bring in what it
+/// started. Losing its parent is no evidence on its own: a job the user started in the worktree
+/// does too. A process whose command or folder cannot be read is left alone.
 #[cfg(all(unix, not(target_os = "linux")))]
 async fn macos_escaped(
-    scratch: &std::path::Path,
     needle: &str,
     group: Option<u32>,
     within: &std::path::Path,
 ) -> Vec<(u32, String, Mark)> {
     let mut found = Vec::new();
     // One word per variable: a scratch folder with a space in its path cannot be matched.
-    let by_env = !needle.contains(char::is_whitespace);
-    if !by_env {
-        log::warn!("{needle}: a path with a space; only processes started since are looked for");
+    if needle.contains(char::is_whitespace) {
+        log::warn!("{needle}: a path with a space; what the run left running is not looked for");
+        return found;
     }
-    // `etime` counts whole seconds: a second's slack. No creation time, no such processes.
-    let limit = std::fs::metadata(scratch)
-        .and_then(|m| m.created())
-        .ok()
-        .and_then(|c| c.elapsed().ok())
-        .map(|age| age.as_secs() + 1);
     let me = std::process::id();
     let uid = nix::unistd::getuid().as_raw();
     let Some(list) = listing(
@@ -429,7 +428,7 @@ async fn macos_escaped(
             "-ww",
             "-A",
             "-o",
-            "pid=,ppid=,pgid=,uid=,stat=,etime=,lstart=,command=",
+            "pid=,ppid=,pgid=,uid=,stat=,lstart=,command=",
         ],
     )
     .await
@@ -439,8 +438,8 @@ async fn macos_escaped(
     let mut rows = Vec::new();
     for line in list.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
-        // Six columns, the start time's five words, then the command and its environment.
-        if words.len() < 12 {
+        // Five columns, the start time's five words, then the command and its environment.
+        if words.len() < 11 {
             continue;
         }
         let num = |i: usize| words[i].parse::<u32>().ok();
@@ -451,34 +450,42 @@ async fn macos_escaped(
         if pid == me || owner != uid || group == Some(pgid) || words[4].starts_with('Z') {
             continue;
         }
-        let rest = &words[11..];
-        let carries = by_env && rest.contains(&needle);
+        let rest = &words[10..];
+        let carries = rest.contains(&needle);
         // Every run's processes inherit a HOME: without one, ps shows no environment for it.
         let hidden = !rest.iter().any(|w| w.starts_with("HOME="));
-        let young = limit.is_some_and(|l| etime_secs(words[5]).is_some_and(|e| e <= l));
-        if carries || (hidden && young) {
+        if carries || hidden {
             rows.push(PsRow {
                 pid,
                 ppid,
-                started: words[6..11].join(" "),
+                started: words[5..10].join(" "),
                 carries,
             });
         }
     }
+    // The candidates (most of the hidden ones are not), then each one's folder and command, read
+    // for all of them at once.
+    let candidates = chosen_rows(&rows);
+    rows.retain(|r| candidates.contains(&r.pid));
+    if rows.is_empty() {
+        return found;
+    }
+    let pids: Vec<String> = rows.iter().map(|r| r.pid.to_string()).collect();
+    let pids = pids.join(",");
+    let folders = working_folders(&pids).await;
+    let commands = commands(&pids).await;
+    rows.retain(|r| {
+        folders
+            .get(&r.pid)
+            .is_some_and(|f| std::path::Path::new(f).starts_with(within))
+            && commands
+                .get(&r.pid)
+                .is_some_and(|c| !c.is_empty() && !shared_helper(c))
+    });
+    // Again among those that passed: a parent left out brings in none of its children.
     let chosen = chosen_rows(&rows);
     for row in rows.into_iter().filter(|r| chosen.contains(&r.pid)) {
-        if !cwd_inside(row.pid, within).await {
-            continue;
-        }
-        // The command alone, without the environment.
-        let pid = row.pid.to_string();
-        let cmd = listing("/bin/ps", &["-ww", "-o", "command=", "-p", &pid])
-            .await
-            .map(|o| o.trim().to_string())
-            .unwrap_or_default();
-        if shared_helper(&cmd) {
-            continue;
-        }
+        let cmd = commands.get(&row.pid).cloned().unwrap_or_default();
         let mark = if row.carries {
             Mark::Env(needle.to_string())
         } else {
@@ -490,7 +497,7 @@ async fn macos_escaped(
 }
 
 /// A process `ps` listed that may be one the run left running: it carries the run's scratch
-/// folder in its environment, or shows no environment and started since the run began.
+/// folder in its environment, or shows no environment.
 #[cfg(all(unix, not(target_os = "linux")))]
 struct PsRow {
     pid: u32,
@@ -499,8 +506,8 @@ struct PsRow {
     carries: bool,
 }
 
-/// Which of `rows` the run left running: those carrying its folder, then, of the rest, those
-/// adopted by launchd (pid 1) or started by one already chosen, until none is added.
+/// Which of `rows` the run left running: those carrying its folder, then those started by one
+/// already chosen, until none is added.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn chosen_rows(rows: &[PsRow]) -> std::collections::HashSet<u32> {
     let mut chosen: std::collections::HashSet<u32> =
@@ -508,7 +515,7 @@ fn chosen_rows(rows: &[PsRow]) -> std::collections::HashSet<u32> {
     loop {
         let more: Vec<u32> = rows
             .iter()
-            .filter(|r| !chosen.contains(&r.pid) && (r.ppid == 1 || chosen.contains(&r.ppid)))
+            .filter(|r| !chosen.contains(&r.pid) && chosen.contains(&r.ppid))
             .map(|r| r.pid)
             .collect();
         if more.is_empty() {
@@ -518,31 +525,37 @@ fn chosen_rows(rows: &[PsRow]) -> std::collections::HashSet<u32> {
     }
 }
 
-/// Whether `pid`'s working folder is inside `within` (macOS, from `lsof`).
+/// The working folder of each of `pids` (comma-separated) that `lsof` could read (macOS).
 #[cfg(all(unix, not(target_os = "linux")))]
-async fn cwd_inside(pid: u32, within: &std::path::Path) -> bool {
-    let pid = pid.to_string();
-    listing("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "cwd", "-Fn"])
-        .await
-        .and_then(|out| {
-            out.lines()
-                .find_map(|l| l.strip_prefix('n').map(String::from))
-        })
-        .is_some_and(|c| std::path::Path::new(&c).starts_with(within))
+async fn working_folders(pids: &str) -> std::collections::HashMap<u32, String> {
+    let mut folders = std::collections::HashMap::new();
+    let Some(out) = listing("/usr/sbin/lsof", &["-a", "-p", pids, "-d", "cwd", "-Fpn"]).await
+    else {
+        return folders;
+    };
+    let mut pid = None;
+    for line in out.lines() {
+        if let Some(p) = line.strip_prefix('p') {
+            pid = p.parse::<u32>().ok();
+        } else if let (Some(p), Some(name)) = (pid, line.strip_prefix('n')) {
+            folders.insert(p, name.to_string());
+        }
+    }
+    folders
 }
 
-/// `ps`'s elapsed time (`[[dd-]hh:]mm:ss`) in seconds.
+/// The command of each of `pids` (comma-separated), without its environment (macOS).
 #[cfg(all(unix, not(target_os = "linux")))]
-fn etime_secs(text: &str) -> Option<u64> {
-    let (days, rest) = match text.split_once('-') {
-        Some((d, r)) => (d.parse::<u64>().ok()?, r),
-        None => (0, text),
-    };
-    let mut secs = 0u64;
-    for part in rest.split(':') {
-        secs = secs * 60 + part.parse::<u64>().ok()?;
-    }
-    Some(days * 86_400 + secs)
+async fn commands(pids: &str) -> std::collections::HashMap<u32, String> {
+    listing("/bin/ps", &["-ww", "-o", "pid=,command=", "-p", pids])
+        .await
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (pid, cmd) = line.trim_start().split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, cmd.trim().to_string()))
+        })
+        .collect()
 }
 
 /// Whether `pid`'s environment holds `needle` as a whole entry (Linux).
@@ -552,23 +565,44 @@ fn linux_carries(pid: u32, needle: &str) -> bool {
         .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v == needle.as_bytes()))
 }
 
+/// What a check of a found process said: still the process found, gone (or its pid now another
+/// process's), or not known because the check could not run.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Probe {
+    Ours,
+    Gone,
+    /// The check could not run (a listing that failed or timed out); Linux reads `/proc`, which
+    /// always answers.
+    #[cfg_attr(target_os = "linux", expect(dead_code))]
+    Unknown,
+}
+
+/// What became of a found process that was signalled.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fate {
+    Stopped,
+    /// Its check could not run: no further signal, and it may still be running.
+    Unchecked,
+}
+
 /// Whether `pid` is still the live process `mark` recognises, so a reused pid is never
 /// signalled.
 #[cfg(unix)]
-async fn still_ours(pid: u32, mark: &Mark) -> bool {
+async fn probe(pid: u32, mark: &Mark) -> Probe {
     let needle = match mark {
         Mark::Env(needle) => needle.as_str(),
         #[cfg(not(target_os = "linux"))]
         Mark::Started(started) => {
             let pid = pid.to_string();
-            return listing("/bin/ps", &["-o", "stat=,lstart=", "-p", &pid])
-                .await
-                .is_some_and(|out| {
-                    let words: Vec<&str> = out.split_whitespace().collect();
-                    words.len() == 6
-                        && !words[0].starts_with('Z')
-                        && words[1..].join(" ") == *started
-                });
+            let Some(out) = listing("/bin/ps", &["-o", "stat=,lstart=", "-p", &pid]).await else {
+                return Probe::Unknown;
+            };
+            let words: Vec<&str> = out.split_whitespace().collect();
+            let ours =
+                words.len() == 6 && !words[0].starts_with('Z') && words[1..].join(" ") == *started;
+            return if ours { Probe::Ours } else { Probe::Gone };
         }
     };
     #[cfg(target_os = "linux")]
@@ -580,27 +614,36 @@ async fn still_ours(pid: u32, mark: &Mark) -> bool {
                     .map(|(_, r)| r.trim_start().starts_with('Z'))
             })
             .unwrap_or(true);
-        !zombie && linux_carries(pid, needle)
+        if !zombie && linux_carries(pid, needle) {
+            Probe::Ours
+        } else {
+            Probe::Gone
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
         let pid = pid.to_string();
-        listing(
+        let Some(out) = listing(
             "/bin/ps",
             &["-E", "-ww", "-o", "stat=,command=", "-p", &pid],
         )
         .await
-        .is_some_and(|out| {
-            let mut words = out.split_whitespace();
-            words.next().is_some_and(|stat| !stat.starts_with('Z')) && words.any(|w| w == needle)
-        })
+        else {
+            return Probe::Unknown;
+        };
+        let mut words = out.split_whitespace();
+        let ours =
+            words.next().is_some_and(|stat| !stat.starts_with('Z')) && words.any(|w| w == needle);
+        if ours { Probe::Ours } else { Probe::Gone }
     }
 }
 
-/// SIGTERM to each, then SIGKILL to whichever still lives after `grace`. A pid is dropped once it
-/// is seen gone, and checked to still be the same process before either signal.
+/// SIGTERM to each, then SIGKILL to whichever still lives after `grace`. Each is checked to still
+/// be the same process before either signal. Returns what became of each that was signalled: one
+/// seen gone, or killed, is stopped; one whose check could not run gets no further signal and is
+/// reported as such. One already gone before the first signal is not in the result.
 #[cfg(unix)]
-async fn stop_pids(pids: &[(u32, Mark)], grace: Duration) {
+async fn stop_pids(pids: &[(u32, Mark)], grace: Duration) -> std::collections::HashMap<u32, Fate> {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
     use tokio::time::Instant;
@@ -610,11 +653,18 @@ async fn stop_pids(pids: &[(u32, Mark)], grace: Duration) {
             let _ = kill(Pid::from_raw(raw), s);
         }
     };
+    let mut fates = std::collections::HashMap::new();
     let mut alive: Vec<&(u32, Mark)> = Vec::new();
     for entry in pids {
-        if still_ours(entry.0, &entry.1).await {
-            signal(entry.0, Signal::SIGTERM);
-            alive.push(entry);
+        match probe(entry.0, &entry.1).await {
+            Probe::Ours => {
+                signal(entry.0, Signal::SIGTERM);
+                alive.push(entry);
+            }
+            Probe::Gone => {}
+            Probe::Unknown => {
+                fates.insert(entry.0, Fate::Unchecked);
+            }
         }
     }
     let deadline = Instant::now() + grace;
@@ -622,18 +672,26 @@ async fn stop_pids(pids: &[(u32, Mark)], grace: Duration) {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let mut left = Vec::new();
         for entry in alive {
-            if still_ours(entry.0, &entry.1).await {
-                left.push(entry);
+            match probe(entry.0, &entry.1).await {
+                Probe::Ours => left.push(entry),
+                Probe::Gone => {
+                    fates.insert(entry.0, Fate::Stopped);
+                }
+                Probe::Unknown => {
+                    fates.insert(entry.0, Fate::Unchecked);
+                }
             }
         }
         alive = left;
         if Instant::now() >= deadline {
             for entry in alive {
                 signal(entry.0, Signal::SIGKILL);
+                fates.insert(entry.0, Fate::Stopped);
             }
-            return;
+            break;
         }
     }
+    fates
 }
 
 /// The shell that runs a user's command line: `sh -c` on Unix, `cmd /D /S /C` on Windows.
@@ -814,27 +872,22 @@ mod macos_tests {
     }
 
     #[test]
-    fn chooses_carriers_adopted_processes_and_what_they_started() {
+    fn chooses_carriers_and_what_they_started_never_orphans_alone() {
         let rows = [
-            row(10, 4000, true), // carries the folder, its parent alive
+            row(10, 4000, true), // carries the run's folder
             row(11, 10, false),  // started by it, environment not shown
             row(12, 11, false),  // and by that one
-            row(20, 1, false),   // adopted by launchd: its parent left with the run
+            row(20, 1, false),   // adopted by launchd, but nothing ties it to the run
             row(21, 20, false),
-            row(30, 5000, false), // a parent that lives and was not chosen: a user's shell
+            row(30, 5000, false), // a user's shell and what it runs
             row(31, 30, false),
         ];
         let mut chosen: Vec<u32> = chosen_rows(&rows).into_iter().collect();
         chosen.sort();
-        assert_eq!(chosen, [10, 11, 12, 20, 21]);
-    }
-
-    #[test]
-    fn reads_ps_elapsed_times() {
-        assert_eq!(etime_secs("00:07"), Some(7));
-        assert_eq!(etime_secs("28:10"), Some(28 * 60 + 10));
-        assert_eq!(etime_secs("01:02:03"), Some(3723));
-        assert_eq!(etime_secs("2-01:02:03"), Some(2 * 86_400 + 3723));
-        assert_eq!(etime_secs("x"), None);
+        assert_eq!(chosen, [10, 11, 12]);
+        // A parent left out (its folder or command did not pass) brings in none of its children.
+        let mut chosen: Vec<u32> = chosen_rows(&rows[1..]).into_iter().collect();
+        chosen.sort();
+        assert!(chosen.is_empty(), "{chosen:?}");
     }
 }

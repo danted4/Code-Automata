@@ -324,53 +324,74 @@ async fn a_finished_agent_is_not_held_open_by_a_leftover_child() {
 
 /// A dev server started with `setsid` (or Node's `detached`) leaves the agent's process group, so
 /// stopping the group misses it; it still carries the run's scratch folder in its environment.
+/// What it starts in turn is stopped too, even where the system shows no environment for it
+/// (macOS 26, for Apple's own binaries such as `/bin/sleep`).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_process_that_left_the_agents_group_is_stopped_when_the_run_ends() {
     let m = Mock::new();
-    // A detached child (perl's setsid, then sleep) that writes its pid once it has left the
-    // group, started from `cd`: inside the run's folder, or outside it.
-    let detached = |dir: &str, pid_file: &std::path::Path| {
+    let mock = env!("CARGO_BIN_EXE_mock-agent");
+    // A detached server (perl's setsid, then the mock agent sleeping: not an Apple binary, so its
+    // environment shows) that first starts a `/bin/sleep` of its own, started from `cd`: inside
+    // the run's folder, or outside it. Each writes its pid once it is in place.
+    let detached = |dir: &str, pid_file: &Path, child_file: &Path| {
         format!(
-            "cd {dir} && perl -MPOSIX -e 'POSIX::setsid(); open(my $f, \">\", \"{}\"); \
-             print $f $$; close $f; exec \"sleep\", \"30\"' </dev/null >/dev/null 2>&1 &",
-            pid_file.display()
+            "cd {dir} && perl -MPOSIX -e 'POSIX::setsid(); \
+             if (fork() == 0) {{ open(my $c, \">\", \"{child}\"); print $c $$; close $c; \
+             exec \"sleep\", \"30\" }} \
+             exec \"{mock}\", \"--sleep-ms\", \"30000\", \"--pid-file\", \"{pid}\"' \
+             </dev/null >/dev/null 2>&1 &",
+            child = child_file.display(),
+            pid = pid_file.display(),
         )
     };
     let inside = m.path("inside.pid");
+    let inside_child = m.path("inside-child.pid");
     let outside = m.path("outside.pid");
+    let outside_child = m.path("outside-child.pid");
     let req = m.request(json!({ "steps": [
-        { "spawnChild": { "command": detached(".", &inside), "pidFile": m.path("sh1.pid").to_str().unwrap() } },
-        { "spawnChild": { "command": detached("/", &outside), "pidFile": m.path("sh2.pid").to_str().unwrap() } },
+        { "spawnChild": { "command": detached(".", &inside, &inside_child), "pidFile": m.path("sh1.pid").to_str().unwrap() } },
+        { "spawnChild": { "command": detached("/", &outside, &outside_child), "pidFile": m.path("sh2.pid").to_str().unwrap() } },
         { "waitFile": { "path": inside.to_str().unwrap() } },
+        { "waitFile": { "path": inside_child.to_str().unwrap() } },
         { "waitFile": { "path": outside.to_str().unwrap() } },
+        { "waitFile": { "path": outside_child.to_str().unwrap() } },
         { "result": { "text": "done" } }
     ]}));
     let o = start(req, &Mock::bins()).await.unwrap().wait().await;
     assert_eq!(o.kind, OutcomeKind::Completed);
     let pid = read_pid(&inside);
-    let other = read_pid(&outside);
-    let survived = alive(other);
+    let child = read_pid(&inside_child);
+    let others = [read_pid(&outside), read_pid(&outside_child)];
+    let survived = others.iter().all(|p| alive(*p));
     // Not the test's to leave behind, whatever the asserts say.
-    let _ = std::process::Command::new("kill")
-        .arg(other.to_string())
-        .status();
+    for p in others {
+        let _ = std::process::Command::new("kill")
+            .arg(p.to_string())
+            .status();
+    }
     assert!(
         wait_dead(pid).await,
         "the detached process in the worktree outlived the run"
     );
-    assert!(survived, "a process outside the run's folder was stopped");
     assert!(
-        o.left_running
-            .iter()
-            .any(|p| p.contains("sleep") && p.contains(&format!("(pid {pid})"))),
-        "{:?}",
-        o.left_running
+        wait_dead(child).await,
+        "what the detached process started outlived the run"
     );
+    assert!(survived, "a process outside the run's folder was stopped");
+    for p in [pid, child] {
+        assert!(
+            o.left_running
+                .iter()
+                .any(|l| l.contains(&format!("(pid {p}): stopped"))),
+            "{:?}",
+            o.left_running
+        );
+    }
     assert!(
         !o.left_running
             .iter()
-            .any(|p| p.contains(&format!("(pid {other})"))),
+            .any(|l| others.iter().any(|p| l.contains(&format!("(pid {p})")))),
         "{:?}",
         o.left_running
     );
