@@ -255,6 +255,7 @@ pub async fn stop_escaped(
                         "{what}: could not be checked again, so it was not stopped and may still \
                          be running"
                     ),
+                    Fate::Survived => format!("{what}: still running after SIGKILL"),
                 })
             })
             .collect()
@@ -313,14 +314,22 @@ pub fn shared_helper(command: &str) -> bool {
 #[cfg(all(unix, not(target_os = "linux")))]
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Run a listing program (by absolute path, not whatever the login `PATH` has), its output, or
-/// nothing if it cannot run or takes too long. In the C locale: `ps` prints `lstart` in the
-/// locale's own format (four words in Japanese or Chinese, six in Korean, five in C), and the
-/// parsing here counts its words.
+/// `ps` runs in the C locale: it prints `lstart` in the locale's own format (four words in
+/// Japanese or Chinese, six in Korean, five in C), and the parsing here counts its words.
 #[cfg(all(unix, not(target_os = "linux")))]
-async fn listing(program: &str, args: &[&str]) -> Option<String> {
+const PS_LOCALE: &str = "C";
+
+/// `lsof` runs in a UTF-8 locale: in C (also what a Dock launch has) it prints a folder's
+/// non-ASCII bytes as `\xe6\x97\xa5`, which no worktree path would match.
+#[cfg(all(unix, not(target_os = "linux")))]
+const LSOF_LOCALE: &str = "en_US.UTF-8";
+
+/// Run a listing program (by absolute path, not whatever the login `PATH` has) in `locale`, its
+/// output, or nothing if it cannot run or takes too long.
+#[cfg(all(unix, not(target_os = "linux")))]
+async fn listing(program: &str, locale: &str, args: &[&str]) -> Option<String> {
     let mut cmd = command(program);
-    cmd.args(args).env("LC_ALL", "C");
+    cmd.args(args).env("LC_ALL", locale);
     let out = tokio::time::timeout(LIST_TIMEOUT, cmd.output())
         .await
         .ok()?
@@ -407,7 +416,8 @@ async fn escaped(
 /// macOS, from one `ps -E` listing (which adds the environment to each command, one word per
 /// variable): the processes whose environment holds `needle`, and what they started, and so on,
 /// whose environment is not shown (macOS 26 shows none for Apple's own binaries, such as
-/// `/bin/sh` or `/bin/sleep`, even the user's own). Only those whose working folder is inside
+/// `/bin/sh` or `/bin/sleep`, even the user's own: `ps -E` prints the command alone). Only those
+/// whose working folder is inside
 /// `within` and that are no shared helper count, and only one that counts can bring in what it
 /// started. Losing its parent is no evidence on its own: a job the user started in the worktree
 /// does too. A process whose command or folder cannot be read is left alone.
@@ -427,6 +437,7 @@ async fn macos_escaped(
     let uid = nix::unistd::getuid().as_raw();
     let Some(list) = listing(
         "/bin/ps",
+        PS_LOCALE,
         &[
             "-E",
             "-ww",
@@ -439,6 +450,20 @@ async fn macos_escaped(
     else {
         return found;
     };
+    // Each command without its environment: where `ps -E` shows nothing more, the environment
+    // is hidden (an environment that is shown but lacks the marker, however bare, is not).
+    let Some(plain) = listing("/bin/ps", PS_LOCALE, &["-ww", "-A", "-o", "pid=,command="]).await
+    else {
+        return found;
+    };
+    let commands: std::collections::HashMap<u32, String> = plain
+        .lines()
+        .filter_map(|line| {
+            let (pid, cmd) = line.trim_start().split_once(char::is_whitespace)?;
+            let cmd = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some((pid.parse().ok()?, cmd))
+        })
+        .collect();
     let mut rows = Vec::new();
     for line in list.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -456,8 +481,7 @@ async fn macos_escaped(
         }
         let rest = &words[10..];
         let carries = rest.contains(&needle);
-        // Every run's processes inherit a HOME: without one, ps shows no environment for it.
-        let hidden = !rest.iter().any(|w| w.starts_with("HOME="));
+        let hidden = commands.get(&pid).is_some_and(|c| *c == rest.join(" "));
         if carries || hidden {
             rows.push(PsRow {
                 pid,
@@ -467,24 +491,22 @@ async fn macos_escaped(
             });
         }
     }
-    // The candidates (most of the hidden ones are not), then each one's folder and command, read
-    // for all of them at once.
+    // The candidates (most of the hidden ones are not), then each one's folder, read for all of
+    // them at once.
     let candidates = chosen_rows(&rows);
     rows.retain(|r| candidates.contains(&r.pid));
     if rows.is_empty() {
         return found;
     }
     let pids: Vec<String> = rows.iter().map(|r| r.pid.to_string()).collect();
-    let pids = pids.join(",");
-    let folders = working_folders(&pids).await;
-    let commands = commands(&pids).await;
+    let folders = working_folders(&pids.join(",")).await;
     rows.retain(|r| {
         folders
             .get(&r.pid)
             .is_some_and(|f| std::path::Path::new(f).starts_with(within))
             && commands
                 .get(&r.pid)
-                .is_some_and(|c| !c.is_empty() && !shared_helper(c))
+                .is_some_and(|c| readable_command(c) && !shared_helper(c))
     });
     // Again among those that passed: a parent left out brings in none of its children.
     let chosen = chosen_rows(&rows);
@@ -533,7 +555,12 @@ fn chosen_rows(rows: &[PsRow]) -> std::collections::HashSet<u32> {
 #[cfg(all(unix, not(target_os = "linux")))]
 async fn working_folders(pids: &str) -> std::collections::HashMap<u32, String> {
     let mut folders = std::collections::HashMap::new();
-    let Some(out) = listing("/usr/sbin/lsof", &["-a", "-p", pids, "-d", "cwd", "-Fpn"]).await
+    let Some(out) = listing(
+        "/usr/sbin/lsof",
+        LSOF_LOCALE,
+        &["-a", "-p", pids, "-d", "cwd", "-Fpn"],
+    )
+    .await
     else {
         return folders;
     };
@@ -548,18 +575,11 @@ async fn working_folders(pids: &str) -> std::collections::HashMap<u32, String> {
     folders
 }
 
-/// The command of each of `pids` (comma-separated), without its environment (macOS).
+/// Whether `ps` could read a command: it prints `(name)`, the process's name alone, when it
+/// cannot read the arguments, which no helper test recognises.
 #[cfg(all(unix, not(target_os = "linux")))]
-async fn commands(pids: &str) -> std::collections::HashMap<u32, String> {
-    listing("/bin/ps", &["-ww", "-o", "pid=,command=", "-p", pids])
-        .await
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let (pid, cmd) = line.trim_start().split_once(char::is_whitespace)?;
-            Some((pid.parse().ok()?, cmd.trim().to_string()))
-        })
-        .collect()
+fn readable_command(command: &str) -> bool {
+    !command.is_empty() && !(command.starts_with('(') && command.ends_with(')'))
 }
 
 /// Whether `pid`'s environment holds `needle` as a whole entry (Linux).
@@ -576,8 +596,8 @@ fn linux_carries(pid: u32, needle: &str) -> bool {
 enum Probe {
     Ours,
     Gone,
-    /// The check could not run (a listing that failed or timed out); Linux reads `/proc`, which
-    /// always answers.
+    /// The check could not run (a listing that failed or timed out), or could not read the
+    /// process; Linux reads `/proc`, which always answers.
     #[cfg_attr(target_os = "linux", expect(dead_code))]
     Unknown,
 }
@@ -586,9 +606,12 @@ enum Probe {
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Fate {
+    /// Seen gone after a signal.
     Stopped,
     /// Its check could not run: no further signal, and it may still be running.
     Unchecked,
+    /// Still there a moment after SIGKILL (a process in uninterruptible sleep).
+    Survived,
 }
 
 /// Whether `pid` is still the live process `mark` recognises, so a reused pid is never
@@ -600,15 +623,16 @@ async fn probe(pid: u32, mark: &Mark) -> Probe {
         #[cfg(not(target_os = "linux"))]
         Mark::Started(started) => {
             let text = pid.to_string();
-            let out = listing("/bin/ps", &["-o", "stat=,lstart=", "-p", &text]).await;
+            let out = listing("/bin/ps", PS_LOCALE, &["-o", "stat=,lstart=", "-p", &text]).await;
             return probe_from(
                 out,
                 || pid_exists(pid),
                 |out| {
                     let words: Vec<&str> = out.split_whitespace().collect();
-                    words.len() == 6
+                    let ours = words.len() == 6
                         && !words[0].starts_with('Z')
-                        && words[1..].join(" ") == *started
+                        && words[1..].join(" ") == *started;
+                    if ours { Probe::Ours } else { Probe::Gone }
                 },
             );
         }
@@ -633,6 +657,7 @@ async fn probe(pid: u32, mark: &Mark) -> Probe {
         let text = pid.to_string();
         let out = listing(
             "/bin/ps",
+            PS_LOCALE,
             &["-E", "-ww", "-o", "stat=,command=", "-p", &text],
         )
         .await;
@@ -640,9 +665,20 @@ async fn probe(pid: u32, mark: &Mark) -> Probe {
             out,
             || pid_exists(pid),
             |out| {
-                let mut words = out.split_whitespace();
-                words.next().is_some_and(|stat| !stat.starts_with('Z'))
-                    && words.any(|w| w == needle)
+                let (stat, rest) = out
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .unwrap_or((out, ""));
+                if stat.starts_with('Z') {
+                    Probe::Gone
+                } else if rest.split_whitespace().any(|w| w == needle) {
+                    Probe::Ours
+                } else if readable_command(rest.trim()) {
+                    Probe::Gone
+                } else {
+                    // A live process whose arguments (and so its environment) could not be read.
+                    Probe::Unknown
+                }
             },
         )
     }
@@ -651,12 +687,13 @@ async fn probe(pid: u32, mark: &Mark) -> Probe {
 /// A probe from `ps`'s output for one pid (macOS). No output at all means either that the pid is
 /// gone or that `ps` failed (it exits non-zero both ways, its error going to stderr), so the
 /// kernel is asked (`exists`): only a pid it does not know is gone, else the check is unknown.
-/// Output that does not match (`ours`) is another process or a zombie: the one found is gone.
+/// Output is read by `judge`: the process found, another one (or a zombie: the one found is
+/// gone), or one that could not be read.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn probe_from(
     out: Option<String>,
     exists: impl FnOnce() -> bool,
-    ours: impl FnOnce(&str) -> bool,
+    judge: impl FnOnce(&str) -> Probe,
 ) -> Probe {
     match out {
         None => Probe::Unknown,
@@ -667,8 +704,7 @@ fn probe_from(
                 Probe::Gone
             }
         }
-        Some(out) if ours(&out) => Probe::Ours,
-        Some(_) => Probe::Gone,
+        Some(out) => judge(&out),
     }
 }
 
@@ -685,9 +721,12 @@ fn pid_exists(pid: u32) -> bool {
 }
 
 /// SIGTERM to each, then SIGKILL to whichever still lives after `grace`. Each is checked to still
-/// be the same process before either signal. Returns what became of each that was signalled: one
-/// seen gone, or killed, is stopped; one whose check could not run gets no further signal and is
-/// reported as such. One already gone before the first signal is not in the result.
+/// be the same process right before each signal to it, so a reused pid is not signalled (a pid
+/// reused in the moment between that check and the signal still could be: macOS has no handle
+/// to a process that a signal could go through). Returns what became of each that was
+/// signalled: stopped only once it is seen gone; one whose check could not run gets no further
+/// signal; one still there a moment after SIGKILL survived it. One already gone before the first
+/// signal is not in the result.
 #[cfg(unix)]
 async fn stop_pids(pids: &[(u32, Mark)], grace: Duration) -> std::collections::HashMap<u32, Fate> {
     use nix::sys::signal::{Signal, kill};
@@ -730,15 +769,54 @@ async fn stop_pids(pids: &[(u32, Mark)], grace: Duration) -> std::collections::H
         }
         alive = left;
         if Instant::now() >= deadline {
-            for entry in alive {
+            break;
+        }
+    }
+    // What outlived the grace: checked once more right before its SIGKILL, then seen gone.
+    let mut killed = Vec::new();
+    for entry in alive {
+        match probe(entry.0, &entry.1).await {
+            Probe::Ours => {
                 signal(entry.0, Signal::SIGKILL);
+                killed.push(entry);
+            }
+            Probe::Gone => {
                 fates.insert(entry.0, Fate::Stopped);
+            }
+            Probe::Unknown => {
+                fates.insert(entry.0, Fate::Unchecked);
+            }
+        }
+    }
+    let deadline = Instant::now() + KILL_CONFIRM;
+    while !killed.is_empty() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut left = Vec::new();
+        for entry in killed {
+            match probe(entry.0, &entry.1).await {
+                Probe::Ours => left.push(entry),
+                Probe::Gone => {
+                    fates.insert(entry.0, Fate::Stopped);
+                }
+                Probe::Unknown => {
+                    fates.insert(entry.0, Fate::Unchecked);
+                }
+            }
+        }
+        killed = left;
+        if Instant::now() >= deadline {
+            for entry in killed {
+                fates.insert(entry.0, Fate::Survived);
             }
             break;
         }
     }
     fates
 }
+
+/// How long a process is watched after SIGKILL before it is reported as surviving it.
+#[cfg(unix)]
+const KILL_CONFIRM: Duration = Duration::from_secs(1);
 
 /// The shell that runs a user's command line: `sh -c` on Unix, `cmd /D /S /C` on Windows.
 pub(crate) fn shell_command(line: &str) -> Command {
@@ -940,7 +1018,7 @@ mod macos_tests {
 
     #[test]
     fn a_failed_ps_is_unknown_and_only_a_pid_the_kernel_lacks_is_gone() {
-        let never = |_: &str| -> bool { panic!("no output to match") };
+        let never = |_: &str| -> Probe { panic!("no output to judge") };
         // ps could not run or timed out.
         assert_eq!(probe_from(None, || true, never), Probe::Unknown);
         // No output: ps failed while the pid lives, or the pid is gone.
@@ -949,25 +1027,55 @@ mod macos_tests {
             Probe::Unknown
         );
         assert_eq!(probe_from(Some(" \n".into()), || false, never), Probe::Gone);
-        // Output: the process found, or another one now (or a zombie).
+        // Output: whatever the judge reads in it.
         assert_eq!(
-            probe_from(Some("S x".into()), || true, |_| true),
+            probe_from(Some("S x".into()), || true, |_| Probe::Ours),
             Probe::Ours
         );
         assert_eq!(
-            probe_from(Some("S x".into()), || true, |_| false),
+            probe_from(Some("S x".into()), || true, |_| Probe::Gone),
             Probe::Gone
         );
+    }
+
+    #[test]
+    fn a_command_in_parentheses_is_unreadable() {
+        assert!(readable_command("ssh -N host"));
+        assert!(readable_command("/bin/sleep 30"));
+        assert!(!readable_command("(ssh)"));
+        assert!(!readable_command(""));
     }
 
     /// `lstart` has five words whatever locale the app inherited (Japanese prints four).
     #[tokio::test]
     async fn lists_start_times_in_the_c_locale() {
         let me = std::process::id().to_string();
-        let out = listing("/bin/ps", &["-o", "lstart=", "-p", &me])
+        let out = listing("/bin/ps", PS_LOCALE, &["-o", "lstart=", "-p", &me])
             .await
             .unwrap();
         assert_eq!(out.split_whitespace().count(), 5, "{out:?}");
+    }
+
+    /// A worktree with non-ASCII characters in its path is matched literally, whatever locale the
+    /// app was started with (a Dock launch has none, in which `lsof` escapes them).
+    #[tokio::test]
+    async fn reads_a_non_ascii_working_folder_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("日本語 tâche");
+        std::fs::create_dir(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+        let mut child = command("/bin/sleep")
+            .arg("5")
+            .current_dir(&folder)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        let folders = working_folders(&pid.to_string()).await;
+        let _ = child.kill().await;
+        assert_eq!(
+            folders.get(&pid).map(std::path::PathBuf::from),
+            Some(folder)
+        );
     }
 
     #[tokio::test]

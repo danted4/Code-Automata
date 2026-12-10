@@ -6,7 +6,7 @@ All notable changes to Code-Automata are documented here.
 
 ## 3.4.1
 
-Tidier dialogs and Settings, and a start-up placeholder the shape of the board. If you have an earlier 3.x installed, it offers this update when it starts.
+Tidier dialogs and Settings, a start-up placeholder the shape of the board, and on macOS 26 the clean-up after a run stops everything it should. If you have an earlier 3.x installed, it offers this update when it starts, unless you turned off checking for updates at launch; then use Settings → Check for updates.
 
 ### Changed
 

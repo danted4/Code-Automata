@@ -334,15 +334,19 @@ async fn a_process_that_left_the_agents_group_is_stopped_when_the_run_ends() {
     // A detached server (perl's setsid, then the mock agent sleeping: not an Apple binary, so its
     // environment shows) that first starts a `/bin/sleep` of its own, started from `cd`: inside
     // the run's folder, or outside it. Each writes its pid once it is in place.
+    // The paths go to perl as arguments, quoted for the shell, so the program stays one constant
+    // whatever the checkout's path holds (an apostrophe, a space).
+    const PROGRAM: &str = "POSIX::setsid(); my ($mock, $pid, $child) = @ARGV; \
+        if (fork() == 0) { open(my $c, '>', $child); print $c $$; close $c; exec 'sleep', '30' } \
+        exec $mock, '--sleep-ms', '30000', '--pid-file', $pid";
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let detached = |dir: &str, pid_file: &Path, child_file: &Path| {
         format!(
-            "cd {dir} && perl -MPOSIX -e 'POSIX::setsid(); \
-             if (fork() == 0) {{ open(my $c, \">\", \"{child}\"); print $c $$; close $c; \
-             exec \"sleep\", \"30\" }} \
-             exec \"{mock}\", \"--sleep-ms\", \"30000\", \"--pid-file\", \"{pid}\"' \
-             </dev/null >/dev/null 2>&1 &",
-            child = child_file.display(),
-            pid = pid_file.display(),
+            "cd {dir} && perl -MPOSIX -e {} {} {} {} </dev/null >/dev/null 2>&1 &",
+            quote(PROGRAM),
+            quote(mock),
+            quote(&pid_file.display().to_string()),
+            quote(&child_file.display().to_string()),
         )
     };
     let inside = m.path("inside.pid");
