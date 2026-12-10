@@ -225,18 +225,21 @@ export function ModelField({
 
 /**
  * The agents part of the task dialogs. `lock` is the phase whose step is working (edit dialog):
- * its row cannot change, nor the merged row while it shows.
+ * its row cannot change, nor the merged row while it shows. `editing`: the task's agents are
+ * already chosen, so with no CLI installed its rows stay in sight, greyed out, rather than go.
  */
 export function PhaseAgentPicker({
   state,
   value,
   onChange,
   lock = null,
+  editing = false,
 }: {
   state: ProvidersState;
   value: PhaseDrafts;
   onChange: (value: PhaseDrafts) => void;
   lock?: AgentLock | null;
+  editing?: boolean;
 }) {
   const { providers, error, retry } = state;
   /** The per-phase choices held when the box was ticked, and whether the merged row changed. */
@@ -244,6 +247,7 @@ export function PhaseAgentPicker({
   const [mergedChanged, setMergedChanged] = useState(false);
   const list = providers ?? [];
   const noneInstalled = list.length > 0 && !anyInstalled(list);
+  const showRows = !noneInstalled || editing;
 
   const toggleSame = (checked: boolean) => {
     if (checked) {
@@ -302,8 +306,9 @@ export function PhaseAgentPicker({
 
       {/* Shown once the agents are known: the default (one agent, or one per phase) depends on
           which are ready, and the box must not flip under a click. With no CLI installed there
-          is nothing to choose: only the tiles, and a line saying so. */}
-      {providers && !noneInstalled && (
+          is nothing to choose: a new task shows only the tiles and a line saying so; an edited
+          one keeps its rows, greyed out, so its agents stay in sight. */}
+      {providers && showRows && (
         <div className="flex items-center gap-2 pt-1">
           <Checkbox
             id="agent-same"
@@ -311,7 +316,7 @@ export function PhaseAgentPicker({
             checked={value.same}
             // Ticking copies development's agent to every phase, which a working phase other
             // than development would not take.
-            disabled={!value.same && lock !== null && lock.phase !== 'dev'}
+            disabled={noneInstalled || (!value.same && lock !== null && lock.phase !== 'dev')}
             onCheckedChange={(checked) => toggleSame(checked === true)}
           />
           <Label htmlFor="agent-same" className="cursor-pointer text-sm">
@@ -331,15 +336,16 @@ export function PhaseAgentPicker({
 
       {providers && (
         <div data-testid="agent-phases">
-          {noneInstalled ? (
+          {noneInstalled && (
             <p
-              className="text-xs"
+              className={showRows ? 'pb-2 text-xs' : 'text-xs'}
               style={{ color: 'var(--color-warning)' }}
               data-testid="agent-none-installed"
             >
               No agent is installed: install one, or choose its file above.
             </p>
-          ) : (
+          )}
+          {showRows &&
             AGENT_PHASES.map((phase, i) => {
               const folded = value.same && phase !== 'dev';
               const merged = value.same && phase === 'dev';
@@ -362,6 +368,7 @@ export function PhaseAgentPicker({
                         merged={merged}
                         draft={draft}
                         providers={list}
+                        disabled={noneInstalled}
                         lockReason={locked ? lock.reason : null}
                         onChange={(d) => setPhase(phase, d)}
                       />
@@ -369,8 +376,7 @@ export function PhaseAgentPicker({
                   </div>
                 </div>
               );
-            })
-          )}
+            })}
         </div>
       )}
     </div>
@@ -384,6 +390,7 @@ function PhaseRow({
   merged,
   draft,
   providers,
+  disabled,
   lockReason,
   onChange,
 }: {
@@ -392,13 +399,14 @@ function PhaseRow({
   merged: boolean;
   draft: AgentDraft;
   providers: ProviderInfo[];
+  disabled: boolean;
   lockReason: string | null;
   onChange: (draft: AgentDraft) => void;
 }) {
   const choices = providerChoices(providers, draft.provider);
   const info = providers.find((p) => p.provider === draft.provider);
   const note = draft.provider ? notReadyText(info, draft.provider) : null;
-  const off = lockReason !== null;
+  const off = disabled || lockReason !== null;
   const hint = modeHint(draft.provider) ?? modelHint(draft.provider);
   return (
     <div className="space-y-1" data-testid={`agent-phase-${id}`}>

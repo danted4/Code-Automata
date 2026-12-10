@@ -221,6 +221,44 @@ describe('PhaseAgentPicker', () => {
     expect(screen.queryByTestId('agent-same')).toBeNull();
     expect(screen.getByTestId('agent-machine-toggle').getAttribute('aria-expanded')).toBe('true');
   });
+
+  it("keeps an edited task's rows in sight, greyed out, when no CLI is installed", () => {
+    const missing = info('claude', { binary: null, source: null, loggedIn: null, problem: 'x' });
+    const { rerender } = render(
+      <PhaseAgentPicker
+        state={state([missing])}
+        value={sameDrafts(draft('claude', 'opus'))}
+        onChange={vi.fn()}
+        lock={{ phase: 'dev', reason: 'The development agent cannot change.' }}
+        editing
+      />
+    );
+    expect(screen.getByTestId('agent-none-installed')).toBeTruthy();
+    const merged = screen.getByTestId('agent-provider-all') as HTMLSelectElement;
+    expect(merged.value).toBe('claude');
+    expect(merged.disabled).toBe(true);
+    expect(screen.getByTestId('agent-same').hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByTestId('agent-same-locked')).toBeNull();
+
+    rerender(
+      <PhaseAgentPicker
+        state={state([missing])}
+        value={{
+          same: false,
+          planning: draft('claude'),
+          dev: draft('codex'),
+          qa: draft('claude'),
+        }}
+        onChange={vi.fn()}
+        editing
+      />
+    );
+    for (const phase of ['planning', 'dev', 'qa']) {
+      const row = screen.getByTestId(`agent-provider-${phase}`) as HTMLSelectElement;
+      expect(row.disabled).toBe(true);
+    }
+    expect((screen.getByTestId('agent-provider-dev') as HTMLSelectElement).value).toBe('codex');
+  });
 });
 
 describe('ModeField', () => {
