@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Preflight } from '@/lib/api/types/Preflight';
 import type { ProviderInfo } from '@/lib/api/types/ProviderInfo';
 import { sameDrafts, type PhaseDrafts } from '@/lib/agent-form';
 import { useProviderStore } from '@/store/provider-store';
-import { ModeField, PhaseAgentPicker } from './agent-picker';
+import { MachineAgents, ModeField, PhaseAgentPicker } from './agent-picker';
 
 const mocks = vi.hoisted(() => ({
   choose: vi.fn(),
@@ -204,17 +204,60 @@ describe('PhaseAgentPicker', () => {
     expect(screen.getByTestId('agent-same').hasAttribute('disabled')).toBe(true);
   });
 
-  it('says when no CLI is installed', () => {
+  it('shows only the tiles and a line when no CLI is installed', () => {
     const missing = info('claude', { binary: null, source: null, loggedIn: null, problem: 'x' });
     render(
       <PhaseAgentPicker
         state={state([missing])}
         value={sameDrafts(draft('claude'))}
         onChange={vi.fn()}
+        lock={{ phase: 'dev', reason: 'The development agent cannot change.' }}
       />
     );
     expect(screen.getByTestId('agent-none-installed')).toBeTruthy();
-    expect((screen.getByTestId('agent-provider-all') as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.queryByTestId('agent-same-locked')).toBeNull();
+    // Nothing to choose: no phase rows and no same-agent box, only the open tiles.
+    expect(screen.queryByTestId('agent-provider-all')).toBeNull();
+    expect(screen.queryByTestId('agent-same')).toBeNull();
+    expect(screen.getByTestId('agent-machine-toggle').getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it("keeps an edited task's rows in sight, greyed out, when no CLI is installed", () => {
+    const missing = info('claude', { binary: null, source: null, loggedIn: null, problem: 'x' });
+    const { rerender } = render(
+      <PhaseAgentPicker
+        state={state([missing])}
+        value={sameDrafts(draft('claude', 'opus'))}
+        onChange={vi.fn()}
+        lock={{ phase: 'dev', reason: 'The development agent cannot change.' }}
+        editing
+      />
+    );
+    expect(screen.getByTestId('agent-none-installed')).toBeTruthy();
+    const merged = screen.getByTestId('agent-provider-all') as HTMLSelectElement;
+    expect(merged.value).toBe('claude');
+    expect(merged.disabled).toBe(true);
+    expect(screen.getByTestId('agent-same').hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByTestId('agent-same-locked')).toBeNull();
+
+    rerender(
+      <PhaseAgentPicker
+        state={state([missing])}
+        value={{
+          same: false,
+          planning: draft('claude'),
+          dev: draft('codex'),
+          qa: draft('claude'),
+        }}
+        onChange={vi.fn()}
+        editing
+      />
+    );
+    for (const phase of ['planning', 'dev', 'qa']) {
+      const row = screen.getByTestId(`agent-provider-${phase}`) as HTMLSelectElement;
+      expect(row.disabled).toBe(true);
+    }
+    expect((screen.getByTestId('agent-provider-dev') as HTMLSelectElement).value).toBe('codex');
   });
 });
 
@@ -238,5 +281,62 @@ describe('ModeField', () => {
     expect((screen.getByTestId('m-other') as HTMLInputElement).value).toBe('turbo');
     fireEvent.change(screen.getByTestId('m-other'), { target: { value: 'turbo2' } });
     expect(onChange).toHaveBeenLastCalledWith('turbo2');
+  });
+});
+
+describe('MachineAgents', () => {
+  const out = info('codex', { loggedIn: false, problem: 'not logged in' });
+
+  it('starts folded to a tick or warning per CLI and the count, and opens on a click', () => {
+    render(<MachineAgents list={[info('claude'), out]} />);
+    const toggle = screen.getByTestId('agent-machine-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('agent-machine-count').textContent).toBe('1 of 2 ready');
+    expect(screen.getByTestId('agent-machine-icon-claude').dataset.ready).toBe('true');
+    expect(screen.getByTestId('agent-machine-icon-codex').title).toBe('Codex: Not logged in');
+    // Folded tiles stay out of reach (no tab stops, no screen reader).
+    const fold = screen.getByTestId('agent-grid').closest('.agent-row-fold') as HTMLElement;
+    expect(fold.dataset.folded).toBe('true');
+    expect(fold.hasAttribute('inert')).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByTestId('agent-machine-icons')).toBeNull();
+    expect(screen.getByTestId('agent-machine-count').textContent).toBe('1 of 2 ready');
+    expect(fold.dataset.folded).toBe('false');
+    expect(fold.hasAttribute('inert')).toBe(false);
+  });
+
+  it('starts open when no CLI is ready, since the tiles say what to do', () => {
+    render(<MachineAgents list={[out]} />);
+    expect(screen.getByTestId('agent-machine-toggle').getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('opens when a check finds no CLI ready, and when a login starts from a row', () => {
+    useProviderStore.setState({ started: {}, noTerminal: [] });
+    const { rerender } = render(<MachineAgents list={[info('claude'), out]} />);
+    const toggle = screen.getByTestId('agent-machine-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    rerender(<MachineAgents list={[info('claude', { loggedIn: false }), out]} />);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(toggle);
+    rerender(<MachineAgents list={[info('claude'), out]} />);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // A row's Log in (a browser, or no terminal): the tile shows the command, so the box opens.
+    act(() => useProviderStore.getState().watchLogin('codex'));
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    // Folded again, and the same row's Log in clicked once more: it opens again.
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => useProviderStore.setState((s) => ({ started: { ...s.started, codex: 1 } })));
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('names each CLI and its state for screen readers while folded', () => {
+    render(<MachineAgents list={[info('claude'), out]} />);
+    expect(screen.getByTestId('agent-machine-toggle').textContent).toContain(
+      'Codex: Not logged in'
+    );
   });
 });

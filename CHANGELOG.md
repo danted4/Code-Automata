@@ -4,6 +4,22 @@ All notable changes to Code-Automata are documented here.
 
 ---
 
+## 3.4.1
+
+Tidier dialogs and Settings, a start-up placeholder the shape of the board, and on macOS 26 the clean-up after a run stops everything it should. If you have an earlier 3.x installed, it offers this update when it starts, unless you turned off checking for updates at launch; then use Settings → Check for updates.
+
+### Changed
+
+- **"Agents on this machine" starts folded** in the task dialogs, a box whose header shows a tick or a warning for each CLI (its name and state in the tooltip) and how many are ready; a click opens the tiles, and the header then keeps only the count. It opens on its own when no CLI is ready, since the tiles say what to do, and when you start a login from a phase row, since its tile shows the command and the progress; it never folds on its own. With no CLI installed at all, the new-task dialog shows only the tiles and a line saying so: no phase rows with nothing to choose. The edit dialog keeps the task's rows, greyed out, so you still see which agents it uses. Settings' Agent CLIs section still shows the tiles.
+- **The MCP server fields line up.** Every field has its label above it, the name, kind and remove button share one row at one height, the command (often a long path) has a row of its own, and the arguments and variables sit side by side below it.
+
+### Fixed
+
+- **On macOS 26, part of what a run left running kept running.** When a run ends, the app stops what the agent started and left behind (a dev server it detached), recognising it by the run's marker in its environment. macOS 26 hides the environment of Apple's own programs (`sh`, `sleep` and the like), so those were never found, even when the dev server that started them was. They are now stopped with the process that started them. The run's log also no longer calls a process stopped when it could not be checked again.
+- **The start-up placeholder's columns were short boxes**, unlike the board's, which run the full height of the window. They now do too, so the board fades in over the same shape.
+
+---
+
 ## 3.4.0
 
 One place to choose a task's agents, logging a CLI in from the app, a task that waits for you when a CLI's login runs out, and agents you can change while a task is stopped. If you have an earlier 3.x installed, it offers this update when it starts.

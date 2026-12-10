@@ -151,6 +151,7 @@ function EditTaskForm({
               set({ agents });
             }}
             lock={lock}
+            editing
           />
           {undone && (
             <p

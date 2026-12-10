@@ -7,10 +7,6 @@
    <style> of the page and adds it to style-src, and a nonce turns 'unsafe-inline' off, which
    blocks the <style> elements libraries inject (toasts, diagrams) and every style attribute. For
    the same reason the skeleton has no style attribute. */
-/* The start-up skeleton: the board's shape in the user's theme (boot.js sets the theme's
-   variables and the sidebar's width before the first paint), laid out with the board's own
-   sizes (kanban/board.tsx, column.tsx) so the real board fades in over it without a jump.
-   lib/boot.ts removes it once the first task list (or the project picker) is there. */
 /* The page's own colors from the first paint (here, not in a style attribute; see above). */
 body {
   background: var(--color-background);
@@ -85,9 +81,9 @@ body {
   padding: 48px 16px 16px;
   overflow: hidden;
 }
+/* Full height, like the board's columns (a flex row stretches them). */
 .boot-col {
   flex: none;
-  align-self: flex-start;
   width: 320px;
   box-sizing: border-box;
   border: 1px solid var(--color-border);

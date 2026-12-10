@@ -1,12 +1,13 @@
 /**
- * The agents of a task, in the new-task and edit-task dialogs: "Agents on this machine" (the
- * grid: each CLI's readiness, file, login and fixes) above one row per phase (Planning,
+ * The agents of a task, in the new-task and edit-task dialogs: "Agents on this machine" (folded
+ * to a tick or warning per CLI; open, the grid: each CLI's readiness, file, login and fixes)
+ * above one row per phase (Planning,
  * Development, QA review), each a CLI, a model and, where the CLI takes one, an effort. "Use the
  * same agent…" folds the rows into one ("Agent"); unticking brings back the per-phase choices.
  */
 
-import { useEffect, useState } from 'react';
-import { Loader2, Lock } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Loader2, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -224,18 +225,21 @@ export function ModelField({
 
 /**
  * The agents part of the task dialogs. `lock` is the phase whose step is working (edit dialog):
- * its row cannot change, nor the merged row while it shows.
+ * its row cannot change, nor the merged row while it shows. `editing`: the task's agents are
+ * already chosen, so with no CLI installed its rows stay in sight, greyed out, rather than go.
  */
 export function PhaseAgentPicker({
   state,
   value,
   onChange,
   lock = null,
+  editing = false,
 }: {
   state: ProvidersState;
   value: PhaseDrafts;
   onChange: (value: PhaseDrafts) => void;
   lock?: AgentLock | null;
+  editing?: boolean;
 }) {
   const { providers, error, retry } = state;
   /** The per-phase choices held when the box was ticked, and whether the merged row changed. */
@@ -243,6 +247,7 @@ export function PhaseAgentPicker({
   const [mergedChanged, setMergedChanged] = useState(false);
   const list = providers ?? [];
   const noneInstalled = list.length > 0 && !anyInstalled(list);
+  const showRows = !noneInstalled || editing;
 
   const toggleSame = (checked: boolean) => {
     if (checked) {
@@ -266,15 +271,6 @@ export function PhaseAgentPicker({
 
   return (
     <div className="space-y-3" data-testid="agent-picker">
-      <div className="flex items-baseline justify-between gap-2">
-        <Label>Agents on this machine</Label>
-        {providers && (
-          <span className="text-xs" style={{ color: 'var(--color-text-muted)' }}>
-            {list.filter((p) => readiness(p.preflight).ready).length} of {list.length} ready
-          </span>
-        )}
-      </div>
-
       {error ? (
         <div
           className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm"
@@ -305,12 +301,14 @@ export function PhaseAgentPicker({
           The server offers no agents.
         </p>
       ) : (
-        <AgentGrid providers={list} />
+        <MachineAgents list={list} />
       )}
 
       {/* Shown once the agents are known: the default (one agent, or one per phase) depends on
-          which are ready, and the box must not flip under a click. */}
-      {providers && (
+          which are ready, and the box must not flip under a click. With no CLI installed there
+          is nothing to choose: a new task shows only the tiles and a line saying so; an edited
+          one keeps its rows, greyed out, so its agents stay in sight. */}
+      {providers && showRows && (
         <div className="flex items-center gap-2 pt-1">
           <Checkbox
             id="agent-same"
@@ -318,7 +316,7 @@ export function PhaseAgentPicker({
             checked={value.same}
             // Ticking copies development's agent to every phase, which a working phase other
             // than development would not take.
-            disabled={!value.same && lock !== null && lock.phase !== 'dev'}
+            disabled={noneInstalled || (!value.same && lock !== null && lock.phase !== 'dev')}
             onCheckedChange={(checked) => toggleSame(checked === true)}
           />
           <Label htmlFor="agent-same" className="cursor-pointer text-sm">
@@ -326,7 +324,7 @@ export function PhaseAgentPicker({
           </Label>
         </div>
       )}
-      {providers && lock && value.same && (
+      {providers && !noneInstalled && lock && value.same && (
         <p
           className="text-xs"
           style={{ color: 'var(--color-text-muted)' }}
@@ -340,44 +338,45 @@ export function PhaseAgentPicker({
         <div data-testid="agent-phases">
           {noneInstalled && (
             <p
-              className="pb-2 text-xs"
+              className={showRows ? 'pb-2 text-xs' : 'text-xs'}
               style={{ color: 'var(--color-warning)' }}
               data-testid="agent-none-installed"
             >
-              No agent is installed: choose one&apos;s file above.
+              No agent is installed: install one, or choose its file above.
             </p>
           )}
-          {AGENT_PHASES.map((phase, i) => {
-            const folded = value.same && phase !== 'dev';
-            const merged = value.same && phase === 'dev';
-            // A folding row keeps showing its own choice while it goes.
-            const draft = folded ? (kept?.[phase] ?? value[phase]) : value[phase];
-            const locked = lock !== null && (value.same || lock.phase === phase);
-            return (
-              <div
-                key={phase}
-                className="agent-row-fold"
-                data-folded={folded}
-                aria-hidden={folded || undefined}
-                inert={folded || undefined}
-              >
-                <div>
-                  <div className={i === 0 ? '' : 'pt-2'}>
-                    <PhaseRow
-                      id={merged ? 'all' : phase}
-                      label={AGENT_PHASE_LABELS[phase]}
-                      merged={merged}
-                      draft={draft}
-                      providers={list}
-                      disabled={noneInstalled}
-                      lockReason={locked ? lock.reason : null}
-                      onChange={(d) => setPhase(phase, d)}
-                    />
+          {showRows &&
+            AGENT_PHASES.map((phase, i) => {
+              const folded = value.same && phase !== 'dev';
+              const merged = value.same && phase === 'dev';
+              // A folding row keeps showing its own choice while it goes.
+              const draft = folded ? (kept?.[phase] ?? value[phase]) : value[phase];
+              const locked = lock !== null && (value.same || lock.phase === phase);
+              return (
+                <div
+                  key={phase}
+                  className="agent-row-fold"
+                  data-folded={folded}
+                  aria-hidden={folded || undefined}
+                  inert={folded || undefined}
+                >
+                  <div>
+                    <div className={i === 0 ? '' : 'pt-2'}>
+                      <PhaseRow
+                        id={merged ? 'all' : phase}
+                        label={AGENT_PHASE_LABELS[phase]}
+                        merged={merged}
+                        draft={draft}
+                        providers={list}
+                        disabled={noneInstalled}
+                        lockReason={locked ? lock.reason : null}
+                        onChange={(d) => setPhase(phase, d)}
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
         </div>
       )}
     </div>
@@ -519,7 +518,8 @@ function NotReadyNote({ id, text, info }: { id: string; text: string; info?: Pro
           disabled={starting}
           onClick={async () => {
             setStarting(true);
-            // In a browser, or with no terminal, the tile above then shows the command to run.
+            // In a browser, or with no terminal, the tile above then shows the command to run
+            // (the box of tiles opens when a login starts: MachineAgents).
             if (!(await startLogin(info.provider, projectPath))) {
               useProviderStore.getState().watchLogin(info.provider);
             }
@@ -529,6 +529,105 @@ function NotReadyNote({ id, text, info }: { id: string; text: string; info?: Pro
           Log in
         </Button>
       )}
+    </div>
+  );
+}
+
+/**
+ * "Agents on this machine", folded by default: its header shows a tick or a warning per CLI and
+ * how many are ready; a click opens the tiles (and the header keeps only the count). It opens on
+ * its own when no CLI is ready (at first, or after a check), since then the tiles say what to
+ * do, and when a login starts from a phase row, since the tile is where its command and its
+ * progress show. It never folds on its own, so never under a login the user started.
+ */
+export function MachineAgents({ list }: { list: ProviderInfo[] }) {
+  const ready = list.filter((p) => readiness(p.preflight).ready).length;
+  /** Each login attempt of a listed CLI (its start time) and each terminal that could not be
+   * opened for one, so a second Log in on the same row counts as a new start. */
+  const logins = useProviderStore((s) =>
+    list
+      .flatMap((p) => [
+        p.provider in s.started ? `${p.provider}@${s.started[p.provider]}` : '',
+        s.noTerminal.includes(p.provider) ? `${p.provider}!` : '',
+      ])
+      .filter(Boolean)
+      .join(' ')
+  );
+  const [open, setOpen] = useState(() => ready === 0);
+  // What the last render saw, to open on a change (React's adjust-state-while-rendering).
+  const [seen, setSeen] = useState({ ready, logins });
+  if (seen.ready !== ready || seen.logins !== logins) {
+    const loginStarted = logins.split(' ').some((p) => p && !seen.logins.split(' ').includes(p));
+    setSeen({ ready, logins });
+    if ((ready === 0 && seen.ready !== 0) || loginStarted) setOpen(true);
+  }
+  const id = useId();
+  return (
+    <div
+      className="rounded-md border"
+      style={{ borderColor: 'var(--color-border)' }}
+      data-testid="agent-machine"
+    >
+      <button
+        type="button"
+        className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2.5 text-left text-sm font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+        data-testid="agent-machine-toggle"
+      >
+        <span>Agents on this machine</span>
+        <span className="flex shrink-0 items-center gap-2">
+          {!open && (
+            <span className="flex items-center gap-1" data-testid="agent-machine-icons">
+              {list.map((p) => {
+                const r = readiness(p.preflight);
+                const Icon = r.ready ? CheckCircle2 : AlertTriangle;
+                return (
+                  <span
+                    key={p.provider}
+                    title={`${p.label}: ${r.label}`}
+                    data-testid={`agent-machine-icon-${p.provider}`}
+                    data-ready={r.ready}
+                  >
+                    <span className="sr-only">{`${p.label}: ${r.label}`}</span>
+                    <Icon
+                      aria-hidden
+                      className="h-4 w-4"
+                      style={{ color: r.ready ? 'var(--color-success)' : 'var(--color-warning)' }}
+                    />
+                  </span>
+                );
+              })}
+            </span>
+          )}
+          <span
+            className="text-xs font-normal"
+            style={{ color: 'var(--color-text-muted)' }}
+            data-testid="agent-machine-count"
+          >
+            {ready} of {list.length} ready
+          </span>
+          <ChevronDown
+            aria-hidden
+            className={`h-4 w-4 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
+            style={{ color: 'var(--color-text-muted)' }}
+          />
+        </span>
+      </button>
+      <div
+        id={id}
+        className="agent-row-fold"
+        data-folded={!open}
+        aria-hidden={!open || undefined}
+        inert={!open || undefined}
+      >
+        <div>
+          <div className="px-3 pb-3 pt-1">
+            <AgentGrid providers={list} />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

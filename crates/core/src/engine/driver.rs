@@ -1448,7 +1448,7 @@ async fn execute(
                 record_finished(ctx, provider, kind, o).await;
                 for p in &o.left_running {
                     events_log
-                        .note(&format!("Stopped after the run, left running by it: {p}"))
+                        .note(&format!("Left running by the run: {p}"))
                         .await;
                 }
                 for d in &o.denials {

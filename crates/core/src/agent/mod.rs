@@ -206,7 +206,8 @@ pub struct Outcome {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denials: Vec<Denial>,
     /// What the run left running outside its process group, stopped when it ended
-    /// (`proc::stop_escaped`): "node serve.js (pid 4121)".
+    /// (`proc::stop_escaped`), each with what became of it: "node serve.js (pid 4121): stopped",
+    /// or that it could not be checked again and so was not stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_running: Vec<String>,
 }

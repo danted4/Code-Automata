@@ -848,7 +848,17 @@ async function main() {
     ab('type', '[data-testid="new-task-title"]', LIMITS);
     fill('new-task-description', LIMITS_DESCRIPTION);
     await pause(1500);
-    reveal('agent-grid', 'start');
+    // Folded to a tick or warning per CLI; opened to show the tiles.
+    reveal('agent-machine-toggle', 'start');
+    await pause(2000);
+    // It opens on its own when no CLI is ready; a tap then would fold it.
+    if (
+      js(
+        `document.querySelector('[data-testid="agent-machine-toggle"]').getAttribute('aria-expanded')`
+      ) !== 'true'
+    ) {
+      tap('agent-machine-toggle');
+    }
     await pause(3500);
     reveal('agent-same', 'center');
     await pause(1500);
@@ -860,7 +870,7 @@ async function main() {
     await pause(1000);
     tap('new-task-plan-approval');
     await pause(1500);
-    reveal('agent-grid', 'start', 'auto');
+    reveal('agent-machine-toggle', 'start', 'auto');
     await pause(500);
     shot('new-task-agents');
     reveal('new-task-plan-approval', 'end');

@@ -4,7 +4,7 @@
  * a CLI or in the project's `.mcp.json` into a new row.
  */
 
-import { useState } from 'react';
+import { type ReactNode, useId, useState } from 'react';
 import { AlertTriangle, Download, Loader2, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -19,6 +19,29 @@ import { EMPTY_MCP_ROW, type McpRow, mcpDroppedLines, mcpRow } from '@/lib/setti
 
 const muted = { color: 'var(--color-text-muted)' };
 const errorStyle = { color: 'var(--color-destructive)' };
+/** Inputs at the select's height, so a row's controls line up. */
+const FIELD = 'h-9';
+
+/** A labelled field: every control in a row has its label above it, so they align. */
+function Field({
+  label,
+  className,
+  children,
+}: {
+  label: string;
+  className?: string;
+  children: (id: string) => ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className={`space-y-1.5 ${className ?? ''}`}>
+      <Label htmlFor={id} className="text-xs">
+        {label}
+      </Label>
+      {children(id)}
+    </div>
+  );
+}
 
 export function McpServers({
   rows,
@@ -75,32 +98,41 @@ export function McpServers({
       {rows.map((row, i) => (
         <div
           key={i}
-          className="space-y-2 rounded-md border p-3"
+          className="space-y-3 rounded-md border p-3"
           style={{ borderColor: 'var(--color-border)' }}
           data-testid={`settings-mcp-row-${i}`}
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              aria-label="Name"
-              placeholder="name"
-              value={row.name}
-              onChange={(e) => set(i, { name: e.target.value })}
-              className="w-40"
-              data-testid={`settings-mcp-name-${i}`}
-            />
-            <NativeSelect
-              aria-label="Kind"
-              value={row.type}
-              onChange={(e) => set(i, { type: e.target.value === 'http' ? 'http' : 'stdio' })}
-              data-testid={`settings-mcp-type-${i}`}
-            >
-              <option value="stdio">Program (stdio)</option>
-              <option value="http">Address (HTTP)</option>
-            </NativeSelect>
+          <div className="flex items-end gap-3">
+            <Field label="Name" className="w-56 min-w-0">
+              {(id) => (
+                <Input
+                  id={id}
+                  placeholder="name"
+                  value={row.name}
+                  onChange={(e) => set(i, { name: e.target.value })}
+                  className={FIELD}
+                  data-testid={`settings-mcp-name-${i}`}
+                />
+              )}
+            </Field>
+            <Field label="Kind" className="w-48 shrink-0">
+              {(id) => (
+                <NativeSelect
+                  id={id}
+                  value={row.type}
+                  onChange={(e) => set(i, { type: e.target.value === 'http' ? 'http' : 'stdio' })}
+                  className="w-full"
+                  data-testid={`settings-mcp-type-${i}`}
+                >
+                  <option value="stdio">Program (stdio)</option>
+                  <option value="http">Address (HTTP)</option>
+                </NativeSelect>
+              )}
+            </Field>
             <Button
               variant="ghost"
               size="sm"
-              className="ml-auto"
+              className="ml-auto h-9 w-9 shrink-0 p-0"
               aria-label="Remove"
               onClick={() => onChange(rows.filter((_, j) => j !== i))}
               data-testid={`settings-mcp-remove-${i}`}
@@ -109,52 +141,70 @@ export function McpServers({
             </Button>
           </div>
           {row.type === 'stdio' ? (
-            <div className="grid gap-2 sm:grid-cols-3">
-              <div className="space-y-1">
-                <Label className="text-xs">Command</Label>
-                <Input
-                  placeholder="npx"
-                  value={row.command}
-                  onChange={(e) => set(i, { command: e.target.value })}
-                  data-testid={`settings-mcp-command-${i}`}
-                />
+            <>
+              <Field label="Command">
+                {(id) => (
+                  <Input
+                    id={id}
+                    placeholder="npx"
+                    value={row.command}
+                    onChange={(e) => set(i, { command: e.target.value })}
+                    title={row.command || undefined}
+                    className={`${FIELD} font-mono`}
+                    data-testid={`settings-mcp-command-${i}`}
+                  />
+                )}
+              </Field>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Arguments, one per line">
+                  {(id) => (
+                    <Textarea
+                      id={id}
+                      rows={3}
+                      value={row.args}
+                      onChange={(e) => set(i, { args: e.target.value })}
+                      className="font-mono"
+                    />
+                  )}
+                </Field>
+                <Field label="Variables, NAME=value per line">
+                  {(id) => (
+                    <Textarea
+                      id={id}
+                      rows={3}
+                      value={row.env}
+                      onChange={(e) => set(i, { env: e.target.value })}
+                      className="font-mono"
+                    />
+                  )}
+                </Field>
               </div>
-              <div className="space-y-1">
-                <Label className="text-xs">Arguments, one per line</Label>
-                <Textarea
-                  rows={2}
-                  value={row.args}
-                  onChange={(e) => set(i, { args: e.target.value })}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">Variables, NAME=value per line</Label>
-                <Textarea
-                  rows={2}
-                  value={row.env}
-                  onChange={(e) => set(i, { env: e.target.value })}
-                />
-              </div>
-            </div>
+            </>
           ) : (
-            <div className="grid gap-2 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label className="text-xs">Address</Label>
-                <Input
-                  placeholder="https://example.com/mcp"
-                  value={row.url}
-                  onChange={(e) => set(i, { url: e.target.value })}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">Headers, "Name: value" per line</Label>
-                <Textarea
-                  rows={2}
-                  value={row.headers}
-                  onChange={(e) => set(i, { headers: e.target.value })}
-                />
-              </div>
-            </div>
+            <>
+              <Field label="Address">
+                {(id) => (
+                  <Input
+                    id={id}
+                    placeholder="https://example.com/mcp"
+                    value={row.url}
+                    onChange={(e) => set(i, { url: e.target.value })}
+                    className={`${FIELD} font-mono`}
+                  />
+                )}
+              </Field>
+              <Field label={'Headers, "Name: value" per line'}>
+                {(id) => (
+                  <Textarea
+                    id={id}
+                    rows={3}
+                    value={row.headers}
+                    onChange={(e) => set(i, { headers: e.target.value })}
+                    className="font-mono"
+                  />
+                )}
+              </Field>
+            </>
           )}
           {errors?.[i] && (
             <p className="text-xs" style={errorStyle} data-testid={`settings-mcp-error-${i}`}>
