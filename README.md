@@ -191,3 +191,7 @@ cargo build && cd ui && yarn build && yarn e2e
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=danted4/Code-Automata&type=Date)](https://star-history.com/#danted4/Code-Automata&Date)
